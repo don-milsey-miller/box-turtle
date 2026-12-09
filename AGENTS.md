@@ -16,6 +16,8 @@ Pi Coding Agent, that does one specific task.
 ## Rules
 - Install nothing globally or system-wide. Every dependency goes inside the turtle's folder or the
   Box Turtle `runtime/` folder.
+- Use Pi Coding Agent from the npm package `@earendil-works/pi-coding-agent` (not the deprecated
+  `@mariozechner/pi-coding-agent`). It needs Node.js 22.19 or later.
 - Pin versions: commit the turtle's `package-lock.json`.
 - Avoid packages that need native build tools (Python, Visual Studio Build Tools) to install.
 - Give the turtle only the tools and instructions its job needs.

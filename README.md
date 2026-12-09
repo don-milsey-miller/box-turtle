@@ -1,7 +1,7 @@
 # Box Turtle 🐢
 
 A lightweight foundation for building small, single-purpose, **self-contained AI agents** ("turtles") on top of
-[Pi Coding Agent](https://github.com/badlogic/pi-mono).
+[Pi Coding Agent](https://github.com/earendil-works/pi).
 
 Box Turtle is meant to be used *by* an AI coding agent (Claude, Codex, …). It gives that agent documentation,
 standards, templates, and a repeatable methodology for building a new turtle that does one job, with
@@ -27,9 +27,14 @@ See [docs/architecture.md](docs/architecture.md).
 - Not a security sandbox (yet). Real isolation may be added later.
 
 ## Requirements
-- Windows 11 (Home or higher), macOS, or Linux; 8 GB RAM is enough.
+- **Reference platform:** Rocky Linux 10 (or another RHEL 10-compatible distribution) with SELinux enforcing.
+  Box Turtle is designed and tested against this minimum: 8 GB RAM, a 64-bit x86-64-v3 CPU, integrated
+  graphics. Everyday use needs no root.
+- Also intended to work on other Linux distributions, Windows 11, and macOS.
 - Git (on Windows, Git for Windows, which includes Git Bash).
-- Access to a hosted AI model that Pi Coding Agent supports. Models are not run locally.
+- Access to a hosted AI model that Pi Coding Agent supports: an API key (Anthropic, OpenAI, Google, and others)
+  or a subscription Pi can sign in with (for example ChatGPT Plus/Pro for Codex, or Claude Pro/Max).
+  Models are not run locally.
 
 ## For AI agents
 Start with [AGENTS.md](AGENTS.md).

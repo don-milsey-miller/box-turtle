@@ -13,6 +13,9 @@ The files every turtle folder must contain. See `templates/turtle/`.
 ## Dependencies
 - Nothing installed globally or system-wide.
 - Pi and packages installed locally in the turtle's folder; `package-lock.json` committed.
+- Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent`, at a pinned version. The older
+  `@mariozechner/pi-coding-agent` is deprecated; don't use it.
+- Node.js 22.19 or later.
 - No packages that need native build tools to install.
 
 ## Tools
