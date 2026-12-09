@@ -1,12 +1,12 @@
 # AGENTS.md: Building a turtle with Box Turtle
 
-You are an AI coding agent using Box Turtle to build a **turtle**: a small agent, built on Pi Coding Agent,
-that does one specific task inside a sandbox.
+You are an AI coding agent using Box Turtle to build a **turtle**: a small, self-contained agent, built on
+Pi Coding Agent, that does one specific task.
 
 ## Before you start
 1. Read [docs/methodology.md](docs/methodology.md). It is the process to follow.
 2. Read [docs/standards.md](docs/standards.md). Every turtle must meet it.
-3. Skim [docs/architecture.md](docs/architecture.md) to understand the sandbox boundary.
+3. Skim [docs/architecture.md](docs/architecture.md) to understand how dependencies are contained.
 
 ## Building a new turtle
 1. Copy `templates/turtle/` to `turtles/<turtle-name>/`.
@@ -14,7 +14,12 @@ that does one specific task inside a sandbox.
 3. Keep the turtle to one job. If it needs two jobs, it should be two turtles.
 
 ## Rules
-- Grant the minimum tools, files, and network access the task needs.
+- Install nothing globally or system-wide. Every dependency goes inside the turtle's folder or the
+  Box Turtle `runtime/` folder.
+- Pin versions: commit the turtle's `package-lock.json`.
+- Avoid packages that need native build tools (Python, Visual Studio Build Tools) to install.
+- Give the turtle only the tools and instructions its job needs.
+- A turtle is **not** sandboxed. Never describe it as secure or isolated.
 - Never put secrets in the repository.
 - Document every turtle in its own README.md.
 

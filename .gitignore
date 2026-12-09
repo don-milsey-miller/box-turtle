@@ -16,6 +16,10 @@ npm-debug.log*
 *.pem
 *.key
 
+# Portable runtime and caches (downloaded locally)
+runtime/
+.cache/
+
 # Turtle runtime data
 **/workspace/
 **/.turtle-state/

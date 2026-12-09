@@ -10,8 +10,14 @@ Turtle folder names: lowercase, hyphen-separated, describing the job (e.g. `chan
 ## Folder contract
 The files every turtle folder must contain. See `templates/turtle/`.
 
-## Permissions
-Least privilege: allow only what the job needs.
+## Dependencies
+- Nothing installed globally or system-wide.
+- Pi and packages installed locally in the turtle's folder; `package-lock.json` committed.
+- No packages that need native build tools to install.
+
+## Tools
+Give the turtle only the tools and instructions its job needs. This is guidance, not enforcement:
+turtles are not sandboxed.
 
 ## Inputs and outputs
 Where a turtle reads input and writes output.

@@ -11,8 +11,11 @@ What it receives and from where.
 ## Outputs
 What it produces and where.
 
-## Sandbox
-Files, tools, and network access allowed.
+## Scope
+Files and tools this turtle is meant to use. (Guidance only: turtles are not sandboxed.)
+
+## Dependencies
+Packages it needs beyond Pi Coding Agent. All installed locally in this folder.
 
 ## How to run
-To be defined once the sandbox approach is chosen.
+To be defined.
