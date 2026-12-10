@@ -10,8 +10,9 @@ optionally help (see [AGENTS.md](../AGENTS.md)).
 One sentence: what the turtle does, and what "done" looks like. If it needs two jobs, make two profiles.
 
 ## 2. Define inputs and outputs
-What it receives (task, input files, repositories) and what it produces. Results a turtle writes to `/work` are
-collected when it stops. Repository work goes on a branch and is proposed as a pull request; merging is yours to
+What it receives (task, input files in `/work/inputs`, repositories, files shared by other turtles in its workflow)
+and what it produces. Work stays in the turtle's workspace (`/work`) between runs; files meant for other turtles
+are published with `bt-artifact`. Repository work goes on a branch and is proposed as a pull request; merging is yours to
 approve.
 
 ## 3. Choose the access it needs

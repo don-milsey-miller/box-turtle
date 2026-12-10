@@ -40,12 +40,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - A **turtle** is a running instance of a profile. A profile's changes apply to turtles started afterwards.
 - **VM state and task state are separate:** a turtle's VM can be starting, running or stopped; its task can be
   idle, working, waiting for you, done or failed.
-- Current: one running turtle per profile; starting it again opens its terminal. Planned: several instances per
-  profile.
+- Current: each profile has one durable instance on the host (its workspace); starting it while it runs opens its
+  terminal. Planned: several instances per profile.
 - Built-in example profiles (planned: Planner, Developer, Tester) can be copied and edited. Custom profiles are
   supported.
 - Each new assignment starts with fresh model context. A turtle is told where relevant information lives and
-  fetches what it needs, within its access.
+  fetches what it needs, within its access. Pi's earlier sessions stay on the workspace, so an interrupted task can
+  be resumed (`/resume`).
 
 ## Working with a turtle
 - **Interactive:** the dashboard opens Pi's own terminal for a running turtle in the browser. Current.
@@ -75,10 +76,16 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - Firecracker runs without its `jailer`, which needs root at launch.
 
 ## Storage
-- Central command keeps profiles, history and activity on its data disk.
-- Current: a turtle keeps nothing after it stops except the `/work` files collected into history.
-- Planned: durable per-turtle workspaces kept across stops, plus a shared area for turtles to exchange documents
-  and files.
+- Central command keeps profiles, history and the launch queue on its data disk.
+- **Workspace:** each profile's turtle has a durable disk at `/work` (10 GB reserved), kept across stops until the
+  profile is deleted. Home folder and Pi's sessions live there; profile input files are refreshed in `/work/inputs`.
+  Current.
+- **Shared files:** turtles publish and fetch files through the host (`bt-artifact`). Each publish is a new version;
+  nothing is overwritten. Turtles in the same workflow share a group; a turtle on its own has a private one; only
+  the owner copies between groups. Current (workflows themselves are planned).
+- The host never mounts or reads a disk a turtle wrote; jobs hand back their results as a shared file.
+- Git work stays in each turtle's own clone; turtles exchange it through branches and pull requests.
+- Planned: a read-only library of reference files the owner curates.
 
 ## Resources
 Measured on the minimum spec (8 GB RAM):
@@ -89,9 +96,16 @@ Measured on the minimum spec (8 GB RAM):
 | Host supervisor | about 25 MB |
 | Each idle turtle | about 185–190 MB |
 
-Turtles run on demand: start when needed, stop when not. The number of turtles running at once is capped by the
-network devices created during setup. Planned: central command queues launches when memory is short and shows
-when the computer is under pressure.
+Turtles run on demand: a turtle with no terminal activity for 30 minutes is stopped cleanly (its workspace is kept).
+A launch starts only if a network slot is free (4 by default) and the memory budget has room: total RAM minus a
+reserve for the desktop (1.5 GB or 25%, whichever is larger) and central command. Otherwise central command queues it
+and starts it when capacity returns. Each turtle runs with its own memory, CPU and process limits, and all turtles
+yield CPU to the desktop. The dashboard shows memory and disk use, and says when more slots would fit. Current.
+
+Measured on the minimum spec: a working turtle (Express: clone, `npm install`, 1,290 tests, Pi summarising the
+code) completes at 256, 384, 512 and 1024 MB; a TypeScript build (`got`: install, build, tests) completes at 512 MB.
+The default is **512 MB**. Memory allows about eight such turtles at once on 8 GB; four were tested together, with
+4.4 GB still free.
 
 ## Scope
 - One user, one host. No multiple users or teams, and no turtles across computers.

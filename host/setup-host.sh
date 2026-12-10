@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # setup-host.sh: Box Turtle's ONLY root step. onboard.sh runs it with sudo when something below is missing.
 #
-#   sudo bash host/setup-host.sh <user> [slots]    # set up (default 2 slots); safe to re-run
+#   sudo bash host/setup-host.sh <user> [slots]    # set up (default 4 slots); safe to re-run
 #   sudo bash host/setup-host.sh --remove          # undo the network changes (packages are left installed)
 #
 # What it changes (all persistent and system-native):
@@ -28,7 +28,7 @@ if [ "${1:-}" = "--remove" ]; then
 fi
 
 USER_NAME=${1:?usage: sudo bash setup-host.sh <user> [slots]}
-COUNT=${2:-2}
+COUNT=${2:-4}
 [[ $COUNT =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ] && [ "$COUNT" -le 16 ] || { echo "slots must be 1..16" >&2; exit 1; }
 UID_NUM=$(id -u "$USER_NAME")
 

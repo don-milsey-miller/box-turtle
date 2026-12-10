@@ -20,8 +20,9 @@ fi
 OUT=$OUT_DIR/rootfs.ext4
 mkdir -p "$OUT_DIR"; chmod 700 "$OUT_DIR"
 
-# Source fingerprint: every file's path and content under images/NAME/
-STAMP=$(cd "$SRC" && find . -type f -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+# Source fingerprint: every file's path and content under images/NAME/, plus this script (it shapes the disk too)
+STAMP=$( { cd "$SRC" && find . -type f -not -path '*/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; \
+          sha256sum < "$ROOT/scripts/build-image.sh"; } | sha256sum | cut -d' ' -f1)
 if [ "$FORCE" != --force ] && [ -f "$OUT" ] && [ "$(cat "$OUT.source" 2>/dev/null)" = "$STAMP" ]; then
   echo "  $NAME: up to date"; exit 0
 fi
@@ -34,6 +35,9 @@ podman unshare bash -c '
   tmp=$(mktemp -d)
   trap "rm -rf \"$tmp\"; podman image unmount \"$1\" >/dev/null" EXIT
   cp -a "$m"/. "$tmp"/
+  # Podman supplies /etc/hosts and /etc/resolv.conf at run time and leaves them out of images; the guest init
+  # bind-mounts its own over them, so the files must exist
+  for f in etc/hosts etc/resolv.conf; do [ -e "$tmp/$f" ] || : > "$tmp/$f"; done
   : > "$2.new"
   mkfs.ext4 -q -F -L "$3" -d "$tmp" "$2.new" 1G
 ' _ "$IMAGE" "$OUT" "$LABEL"

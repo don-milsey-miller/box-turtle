@@ -31,7 +31,12 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 ## Turtles
 | Problem | Fix |
 |---|---|
-| "all slots are in use" | Stop a turtle, or allow more at once: `./onboard.sh --slots 4` |
+| Profile shows "queued" | Not enough free slots or memory right now. It starts by itself when another turtle stops. **Cancel** removes it from the queue |
+| "launches waited for a slot today; memory allows about N" | More turtles would fit in memory than you have slots: `./onboard.sh --slots N` |
+| A turtle stopped on its own | Turtles stop after 30 minutes without terminal activity (an open browser tab doesn't count). Its workspace is kept: start it again. Jobs stop after 4 hours |
+| "not enough disk for a 10 GB workspace" | Each turtle workspace reserves 10 GB. Free disk space, or delete profiles you no longer need (this deletes their workspace) |
+| "less than 2 GB of free disk" | Free disk space; turtles can't start until there is room |
+| `npm`/`git` complain about a read-only home | Old turtle image: run `./onboard.sh` (home is now on the workspace) |
 | "not signed in" | Use the dashboard's sign-in page |
 | Sign-in rejected / expired | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). Sign in again on the dashboard |
 | Terminal looks garbled after reconnecting | Press a key; Pi redraws the screen |
