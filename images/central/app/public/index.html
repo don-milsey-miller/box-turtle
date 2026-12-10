@@ -39,9 +39,9 @@
       <div class="card-head"><h2 id="ov-start-h">Get started</h2><button class="small secondary" id="ov-start-hide">Hide</button></div>
       <ol id="ov-start-list" class="checklist"></ol>
     </section>
+    <div class="ov-grid">
     <div class="stats" id="ov-counts"></div>
-    <div class="cols">
-      <div class="col-main">
+      <div class="ov-main">
         <section class="card" aria-labelledby="ov-work-h">
           <div class="card-head"><h2 id="ov-work-h">Current work</h2><a href="#turtles">All turtles</a></div>
           <div id="ov-work" class="list"><p class="hint">Loading…</p></div>
@@ -50,8 +50,12 @@
           <div class="card-head"><h2 id="ov-run-h">Running turtles</h2></div>
           <div id="ov-turtles" class="list"><p class="hint">Loading…</p></div>
         </section>
+        <section class="card" aria-labelledby="ov-recent-h">
+          <div class="card-head"><h2 id="ov-recent-h">Recent activity</h2><a href="#activity">All activity</a></div>
+          <div id="ov-recent" class="list"><p class="hint">Loading…</p></div>
+        </section>
       </div>
-      <aside class="col-side">
+      <aside class="ov-side">
         <section class="card" aria-labelledby="ov-qa-h">
           <h2 id="ov-qa-h">Quick actions</h2>
           <div class="quick">
@@ -65,10 +69,6 @@
           <div class="card-head"><h2>Connections</h2><a href="#connections">Manage</a></div>
           <div class="kv"><span>ChatGPT (model)</span><span id="ov-model" class="badge">…</span></div>
           <div class="kv"><span>GitHub</span><span id="ov-github" class="badge">…</span></div>
-        </section>
-        <section class="card" aria-labelledby="ov-recent-h">
-          <div class="card-head"><h2 id="ov-recent-h">Recent activity</h2><a href="#activity">All activity</a></div>
-          <div id="ov-recent" class="list"><p class="hint">Loading…</p></div>
         </section>
         <section class="card" aria-labelledby="ov-sys-h">
           <div class="card-head"><h2 id="ov-sys-h">This computer</h2><a href="#settings">Details</a></div>

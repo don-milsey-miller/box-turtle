@@ -106,7 +106,12 @@ function renderOverview(s) {
         <div class="bar" role="img" aria-label="${pct(c.committed_mb, c.budget_mb)} percent of turtle memory in use"><div style="width:${pct(c.committed_mb, c.budget_mb)}%"></div></div></div>
       <div class="meter"><span>Free memory on this computer: <b>${(c.available_mb / 1024).toFixed(1)} GB</b> · disk: <b>${esc(c.disk_free_gb)} GB</b> free</span></div>
       ${c.next_refusal ? `<p class="hint">A new turtle would wait right now: ${c.next_refusal === 'memory' ? 'not enough memory' : c.next_refusal === 'disk' ? 'not enough disk' : 'no free slot'}.</p>` : ''}`;
-    $('#ov-system').innerHTML = bars;
+    // Compact for the Overview's narrow column; Settings shows the full wording
+    $('#ov-system').innerHTML = `<div class="meter"><div class="kv"><span>Turtle memory</span><b>${(c.committed_mb / 1024).toFixed(1)} / ${(c.budget_mb / 1024).toFixed(1)} GB</b></div>
+        <div class="bar" role="img" aria-label="${pct(c.committed_mb, c.budget_mb)} percent of turtle memory in use"><div style="width:${pct(c.committed_mb, c.budget_mb)}%"></div></div></div>
+      <div class="kv"><span>Free memory</span><b>${(c.available_mb / 1024).toFixed(1)} GB</b></div>
+      <div class="kv"><span>Free disk</span><b>${esc(Math.round(c.disk_free_gb))} GB</b></div>
+      ${c.next_refusal ? `<p class="hint">New turtles would wait right now (${c.next_refusal === 'memory' ? 'memory' : c.next_refusal === 'disk' ? 'disk' : 'no free slot'}).</p>` : ''}`;
     $('#res-bars').innerHTML = bars;
     $('#res-facts').innerHTML = `<dt>Memory for turtles</dt><dd>${esc(c.committed_mb)} of ${esc(c.budget_mb)} MB in use (${esc(c.available_mb)} MB free on this computer)</dd>
       <dt>Disk</dt><dd>${esc(c.disk_free_gb)} GB free; each turtle workspace reserves 10 GB</dd>
