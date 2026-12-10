@@ -1,0 +1,24 @@
+# Box Turtle base turtle image: Pi Coding Agent on Node 22.
+# Built with Podman, converted to a read-only Firecracker root disk by scripts/build-image.sh.
+# Base image pinned by digest (node:22-slim); update deliberately.
+FROM docker.io/library/node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+# fd and rg on the PATH so Pi never downloads them; socat for the token channel (vsock);
+# git + ca-certificates for GitHub over HTTPS
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep fd-find socat git ca-certificates curl \
+ && ln -s /usr/bin/fdfind /usr/local/bin/fd && rm -rf /var/lib/apt/lists/*
+# GitHub CLI, pinned release, checksum from https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_checksums.txt
+ARG GH_VERSION=2.105.0
+ARG GH_SHA256=79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
+RUN curl -fsSLo /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+ && echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c - \
+ && mkdir -p /opt/gh && tar -xzf /tmp/gh.tgz -C /opt/gh --strip-components=1 && rm /tmp/gh.tgz \
+ && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+COPY gh-wrapper.sh /usr/local/bin/gh
+COPY git-credential-bt.sh /usr/local/bin/git-credential-bt
+WORKDIR /opt/turtle
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-fund --no-audit
+COPY init-turtle.sh /init-turtle.sh
+RUN chmod 755 /init-turtle.sh /usr/local/bin/gh /usr/local/bin/git-credential-bt && mkdir -p /work /agent
+ENV PATH=/opt/turtle/node_modules/.bin:$PATH
+WORKDIR /work

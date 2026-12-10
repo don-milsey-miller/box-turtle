@@ -1,0 +1,60 @@
+# Onboarding: setting up Box Turtle
+
+One command sets up Box Turtle on a Linux computer. It is safe to run again: each step skips what is already
+done, and re-running it is also how you update.
+
+## Before you start
+- **Rocky Linux 10** (or another RHEL 10-compatible distribution), SELinux enforcing, installed directly on the
+  computer (not inside a virtual machine).
+- **Hardware virtualization** turned on in the firmware settings (Intel VT-x or AMD-V), so `/dev/kvm` exists.
+- 8 GB RAM, a 64-bit x86-64-v3 CPU, about 20 GB free disk.
+- An account with `sudo`, used **once** for the system step.
+- A ChatGPT subscription for the model.
+
+## Set up
+```bash
+sudo dnf install -y git
+git clone https://github.com/don-milsey-miller/box-turtle.git
+cd box-turtle
+./onboard.sh
+```
+Run it as your normal user, not with `sudo`. It asks for your password once if the system step is needed.
+
+## What `onboard.sh` does
+| Step | What happens | Root? |
+|---|---|---|
+| 1. Check | Operating system, CPU, KVM, memory, disk, SELinux, cgroups v2, systemd user session, firewalld, NetworkManager, Podman user IDs. Stops on any failure with what to fix | No |
+| 2. System step | Only if something is missing: runs [`host/setup-host.sh`](../host/setup-host.sh) with `sudo`. It installs Podman and disk tools, creates the network devices turtles use (one per turtle that can run at once), and sets firewall rules so turtles reach the internet but not this computer or your local network. Read the script first if you like: it lists every change | **Yes, once** |
+| 3. Downloads | Firecracker and the guest Linux kernel, pinned versions, checked against SHA-256 checksums | No |
+| 4. Images | Builds the central command image and the base turtle image with Podman and turns each into a read-only VM disk. Skipped when unchanged | No |
+| 5. Service | Installs the host supervisor as a systemd user service (`bt-supervisor`), starts it, and waits for the dashboard | No |
+| 6. Sign-in | Checks whether the model sign-in is stored. If not, it prints the dashboard address and tells you to sign in there | No |
+| 7. Self-test | Starts a turtle with a one-line task. Checks that the model answers, the turtle reaches the internet, and it cannot reach this computer or your local network | No |
+
+## First visit to the dashboard
+1. Open the address in `~/.local/share/box-turtle/mgmt/app-url` in your browser **once**. It signs that browser in
+   to the dashboard (a cookie). Keep the address private: anyone with it, on this computer, can use the dashboard.
+2. Afterwards use `http://127.0.0.1:8770`. The dashboard is only reachable from this computer.
+3. On the **Sign-in** tab, choose **Sign in**. Pi opens in the Terminal tab: type `/login`, choose
+   **OpenAI (ChatGPT subscription)**, enter the code it shows at OpenAI in your browser, then type `/quit`. The
+   sign-in is stored on this computer, never in central command.
+4. Run `./onboard.sh` again to run the self-test.
+
+## Options
+| Option | Use |
+|---|---|
+| `--slots N` | How many turtles can run at once (default 2, up to 16). Each running turtle uses about 190 MB. Changing it runs the system step again |
+| `--rebuild` | Rebuild both images even if their sources haven't changed |
+| `--no-self-test` | Skip the self-test |
+| `--remove` | Stop and remove the service and the system network setup. Your profiles, history and sign-ins are kept |
+| `--remove --purge` | Also delete Box Turtle's data and stored sign-ins (asks first) |
+
+## Where things live
+| Path | Contents |
+|---|---|
+| `~/.local/share/box-turtle/` | Everything Box Turtle runs: `host/` (supervisor), `runtime/` (Firecracker, kernel), `mgmt/` (central command disks, dashboard address), `turtles/` (turtle images) |
+| `~/.local/share/box-turtle/mgmt/data.ext4` | Profiles and history. Back it up if you want to keep them |
+| `~/.config/box-turtle/credentials/` | Model sign-in and GitHub App key (only readable by you) |
+| `~/.config/systemd/user/bt-supervisor.service` | The service |
+
+Problems: see [troubleshooting.md](troubleshooting.md).

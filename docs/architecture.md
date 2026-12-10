@@ -1,7 +1,7 @@
 # Architecture
 
-> Status: draft. Describes the intended design. What exists today is marked **current** (working prototype, not
-> yet in this repository) or **planned**.
+> Status: draft. Describes the intended design. Each part is marked **current** (works today) or **planned**.
+> Interfaces and failure handling: [host-interface.md](host-interface.md).
 
 ## Overview
 Box Turtle runs on one Linux computer (the **host**) for one person. Three parts:
@@ -32,7 +32,7 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 | **Central command** | A persistent microVM running the web dashboard, with its own data disk for profiles, history and activity. No network device: it talks to the supervisor only over vsock. Never receives credentials | Current |
 | **Turtle** | A microVM running Pi Coding Agent with a profile's role prompt, `AGENTS.md` and input files | Current |
 | **Turtle image** | A container image built with Podman from a `Containerfile` and a `package-lock.json` (Node.js, Pi, `ripgrep`, `fd`, `socat`, guest init), converted to a read-only VM disk. Pi downloads nothing at run time | Current |
-| **Onboarding** | One command that checks the computer, runs the single `sudo` step, downloads Firecracker and the guest kernel, builds images, installs the supervisor and signs in | Planned |
+| **Onboarding** | `onboard.sh`: checks the computer, runs the single `sudo` step, downloads Firecracker and the guest kernel (pinned, checksummed), builds images, installs the supervisor, checks sign-in, runs a self-test. See [onboarding.md](onboarding.md) | Current |
 
 ## Profiles and turtles
 - A **profile** is a reusable definition: name, description, role prompt (added to Pi's system prompt), `AGENTS.md`,
@@ -70,8 +70,9 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   can't reach the supervisor's management requests.
 - A turtle can read its own access tokens, and code it runs could misuse them until they expire. Grant only what
   the job needs.
-- Current status: the runner works as a prototype outside this repository. **Until it ships here and is validated,
-  don't treat turtles as isolated.**
+- Onboarding's self-test checks the network rules on each computer. The design has not had an independent
+  security review yet: **don't treat turtles as isolated until it has.**
+- Firecracker runs without its `jailer`, which needs root at launch.
 
 ## Storage
 - Central command keeps profiles, history and activity on its data disk.

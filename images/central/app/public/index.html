@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Box Turtle</title>
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Box Turtle</h1>
+  <nav>
+    <button class="tab active" data-tab="profiles">Profiles</button>
+    <button class="tab" data-tab="turtles">Turtles</button>
+    <button class="tab" data-tab="runs">Jobs &amp; history</button>
+    <button class="tab" data-tab="terminal">Terminal</button>
+    <button class="tab" data-tab="signin">Sign-in</button>
+  </nav>
+  <span id="cred-badge" class="badge">…</span>
+</header>
+<main>
+  <section id="profiles" class="panel active">
+    <h2>Turtle profiles <small>always interactive; they keep running in the background until you stop them</small></h2>
+    <table><thead><tr><th>Profile</th><th>Description</th><th>Files</th><th>Status</th><th></th></tr></thead>
+      <tbody id="profile-rows"><tr><td colspan="5">Loading…</td></tr></tbody></table>
+    <p><button id="profile-new">New profile</button></p>
+  </section>
+  <dialog id="profile-dialog" aria-labelledby="profile-dialog-title">
+    <form id="profile-form">
+      <h2 id="profile-dialog-title" class="wide">Edit profile</h2>
+      <input type="hidden" name="id">
+      <label>Name <input name="name" maxlength="60" required placeholder="e.g. Planner"></label>
+      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="1024" step="64" value="256"></label>
+      <label class="wide">Description <input name="description" maxlength="300" placeholder="What this agent is for"></label>
+      <label class="wide">Role prompt — added to Pi's system prompt (APPEND_SYSTEM.md)
+        <textarea name="append_system" rows="10" placeholder="You are the team's planner. …"></textarea></label>
+      <label class="wide">AGENTS.md — instructions and conventions Pi reads at startup
+        <textarea name="agents_md" rows="10" placeholder="# Conventions&#10;- …"></textarea></label>
+      <div class="wide" id="profile-github-box">
+        <b>GitHub repositories</b> <span class="hint">cloned into /work at start; the agent gets a 1-hour token for these
+          repositories only, renewed automatically (needs the GitHub App, see the Sign-in tab)</span>
+        <textarea name="github_repos" rows="3" placeholder="owner/repository, one per line"></textarea>
+        <div id="github-suggest" class="hint"></div>
+        <label>Access <select name="github_access">
+          <option value="write">Push branches and open pull requests</option>
+          <option value="read">Read only</option></select></label>
+      </div>
+      <div class="wide" id="profile-files-box">
+        <b>Input files</b> <span class="hint">copied into /work every time this profile starts (10 MB total)</span>
+        <ul id="profile-files"></ul>
+        <input type="file" id="profile-file-input" multiple> <button type="button" id="profile-file-upload">Add files</button>
+      </div>
+      <p class="wide hint">Changes apply the next time the profile starts. A running agent keeps the prompt it started with.</p>
+      <div class="wide dialog-actions">
+        <button type="submit">Save</button>
+        <button type="button" id="profile-cancel" class="secondary">Close</button>
+        <span id="profile-msg" class="msg"></span>
+        <button type="button" id="profile-delete" class="danger">Delete profile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <section id="turtles" class="panel">
+    <h2>Running microVMs <small id="slots"></small></h2>
+    <table><thead><tr><th>ID</th><th>Turtle / profile</th><th>Mode</th><th>Slot</th><th>Started</th><th></th></tr></thead>
+      <tbody id="vm-rows"><tr><td colspan="6">Loading…</td></tr></tbody></table>
+    <h2>Launch a turtle</h2>
+    <form id="launch">
+      <label>Turtle <select name="turtle" id="turtle-select"></select></label>
+      <label>Mode
+        <select name="mode" id="mode-select">
+          <option value="job">Job: run one task, keep the answer and files</option>
+          <option value="interactive">Interactive: Pi in the Terminal tab</option>
+        </select></label>
+      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="1024" step="64" value="256"></label>
+      <label class="wide job-only">Task <textarea name="task" rows="4" placeholder="What should the turtle do?"></textarea></label>
+      <label class="wide job-only">Input files (copied into /work, 10 MB total) <input name="files" type="file" multiple></label>
+      <button type="submit">Launch</button>
+      <span id="launch-msg" class="msg"></span>
+    </form>
+  </section>
+
+  <section id="runs" class="panel">
+    <h2>Jobs and sessions</h2>
+    <table><thead><tr><th>When</th><th>Turtle</th><th>Mode</th><th>Task</th><th>Status</th><th>Answer</th></tr></thead>
+      <tbody id="run-rows"></tbody></table>
+    <div id="run-detail" hidden>
+      <h2 id="rd-title"></h2>
+      <p id="rd-meta"></p>
+      <h3>Task</h3><pre id="rd-task"></pre>
+      <h3>Answer</h3><pre id="rd-answer"></pre>
+      <p id="rd-files"></p>
+      <details><summary>Console log</summary><pre id="rd-console"></pre></details>
+    </div>
+  </section>
+
+  <section id="terminal" class="panel">
+    <h2>Terminal <small id="term-title">not attached</small></h2>
+    <p class="hint">Launch an interactive turtle or start a sign-in; it opens here. <code>/quit</code> in Pi stops the VM.</p>
+    <div id="term"></div>
+  </section>
+
+  <section id="signin" class="panel">
+    <h2>Sign-in and access</h2>
+    <p class="hint">Your secrets stay on the host. Each turtle gets short-lived tokens for only what it needs, renewed
+      automatically. This management app never sees them.</p>
+    <div class="cards">
+      <article class="card">
+        <div class="card-head"><h3>AI model</h3><span id="model-state" class="badge">…</span></div>
+        <dl id="model-facts" class="facts"></dl>
+        <div class="card-actions">
+          <button id="signin-start" class="secondary">Sign in again</button>
+          <span id="signin-msg" class="msg"></span>
+        </div>
+        <details>
+          <summary>How signing in works</summary>
+          <ol>
+            <li><b>Sign in again</b> opens Pi in the Terminal tab.</li>
+            <li>Type <code>/login</code> and choose your provider.</li>
+            <li>Finish signing in in your browser.</li>
+            <li>Type <code>/quit</code>. The host keeps the new sign-in.</li>
+          </ol>
+          <p class="hint">Only needed the first time, or if the sign-in stops working.</p>
+        </details>
+      </article>
+      <article class="card">
+        <div class="card-head"><h3>GitHub</h3><span id="gh-state" class="badge">…</span></div>
+        <div id="github-detail"></div>
+      </article>
+    </div>
+  </section>
+</main>
+<script src="/xterm.js"></script>
+<script src="/addon-fit.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
