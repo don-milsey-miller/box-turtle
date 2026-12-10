@@ -2,24 +2,26 @@
 """bt-supervisor.py: Box Turtle host supervisor. Python standard library only, no root.
 
 Runs on the host as the user (systemd --user). It:
-  * keeps the persistent management microVM running (no network device; vsock only);
-  * relays the browser:  http://127.0.0.1:8770  ->  management VM vsock port 8080  (web app);
-  * serves a small control API to the management VM on vsock port 1024 (host side: <uds_path>_1024):
-      list | launch | stop | attach | result | cred_status | github_status | login_start | selftest
-      (one JSON line in, one JSON line out; attach then switches the connection to a raw console byte stream)
-  * launches ephemeral turtle microVMs (one per free bt-tapN slot) with an access token only (ADR 0009);
-  * never gives a refresh token to any VM, and gives the management VM no credentials at all.
+  * keeps the persistent central command microVM running (no network device; vsock only);
+  * relays the browser:  http://127.0.0.1:8770  ->  central command vsock port 8080  (web app);
+  * serves a fixed control API to central command on vsock port 1024 (host side: <uds_path>_1024),
+    one JSON line in, one JSON line out (attach then switches to a raw terminal byte stream);
+  * starts turtle microVMs on demand: admission against slots, memory and disk; per-VM cgroup limits;
+    clean stop; stop after 30 minutes without terminal activity; boot timeout;
+  * keeps turtle instances (durable workspace disks) and the shared artifact store, per group;
+  * never gives a refresh token to any VM, and gives central command no credentials at all;
+  * never mounts or parses a disk a guest could have written.
 
   python3 -I bt-supervisor.py run                 # run in the foreground (what the systemd unit does)
   python3 -I bt-supervisor.py call '{"op":"list"}' # talk to the control API from the host
   python3 -I bt-supervisor.py selftest            # boot a turtle, check the model answers and the network rules
 
-Installed and started by onboard.sh. See docs/host-interface.md.
+Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016.
 """
-import asyncio, base64, glob, importlib.util, io, json, os, pty, re, secrets, shutil, signal, socket, subprocess, \
-    sys, tarfile, tempfile, time, tty, fcntl
+import asyncio, base64, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, socket, \
+    subprocess, sys, tempfile, time, tty, fcntl
 
-API_VERSION = 1
+API_VERSION = 2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BT_HOME = os.environ.get("BT_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "box-turtle")
@@ -27,6 +29,11 @@ RT = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}
 FIRECRACKER = os.path.join(BT_HOME, "runtime/firecracker/firecracker")
 KERNEL = os.path.join(BT_HOME, "runtime/kernel/vmlinux")  # symlink to the pinned kernel (onboard.sh)
 TURTLES = os.path.join(BT_HOME, "turtles")
+INSTANCES = os.path.join(BT_HOME, "instances")
+ARTIFACTS = os.path.join(BT_HOME, "artifacts")
+JOBS = os.path.join(BT_HOME, "jobs")                  # job work disks (on disk, not in RAM); deleted after each job
+LIMITS_FILE = os.path.join(BT_HOME, "limits.json")
+CAPACITY_FILE = os.path.join(BT_HOME, "capacity.json")
 MGMT = os.path.join(BT_HOME, "mgmt")
 MGMT_ROOTFS, MGMT_DATA = os.path.join(MGMT, "rootfs.ext4"), os.path.join(MGMT, "data.ext4")
 MGMT_VSOCK, MGMT_API = os.path.join(RT, "mgmt.vsock"), os.path.join(RT, "mgmt.api")
@@ -35,13 +42,26 @@ RELAY = ("127.0.0.1", int(os.environ.get("BT_PORT", "8770")))
 BT_CRED = os.environ.get("BT_CRED") or os.path.join(HERE, "bt-cred.py")
 BT_GITHUB = os.environ.get("BT_GITHUB") or os.path.join(HERE, "bt-github.py")
 
+MB, GB = 1024 * 1024, 1024 * 1024 * 1024
 MGMT_MEM_MB, MGMT_VCPUS = 384, 2
-LIMITS = dict(mem_min=128, mem_max=1024, task_max=20000, files_max=50, files_bytes=10 * 1024 * 1024,
-              console_max=1024 * 1024, ring_max=128 * 1024, tar_max=20 * 1024 * 1024, keep_unfetched_s=24 * 3600,
-              prompt_max=100_000, profile_name_max=60, token_min_interval_s=30, token_min_minutes=20)
+VMM_OVERHEAD_MB = 64            # Firecracker's own memory on top of guest memory (cgroup limit and admission)
+SUPERVISOR_MB = 64
+IDLE_STOP_S = 30 * 60           # absolute (owner, ADR 0016): no terminal activity for 30 minutes -> clean stop
+JOB_MAX_S = 4 * 3600           # jobs print nothing until they finish, so they get a time cap instead of the idle rule
+BOOT_TIMEOUT_S = 30
+STOP_GRACE_S = 15
+MIN_FREE_MEM_MB = 1024          # MemAvailable must stay above this after a launch
+MIN_FREE_DISK_LAUNCH = 2 * GB
+MIN_FREE_DISK_RESERVE = 5 * GB
+JOB_WORK_SIZE = "4G"
+LIMITS = dict(mem_min=128, task_max=20000, files_max=50, files_bytes=10 * MB,
+              console_max=1024 * 1024, ring_max=128 * 1024, tar_max=20 * MB, keep_unfetched_s=24 * 3600,
+              prompt_max=100_000, profile_name_max=60, token_min_interval_s=30, token_min_minutes=20,
+              ws_min_gb=1, ws_max_gb=50, ws_default_gb=10, artifact_req_interval_s=1.0, artifact_fetch_ctl_max=20 * MB)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")
 ID_RE = re.compile(r"^[a-z0-9-]{1,40}$")
+INST_RE = re.compile(r"^i-[0-9a-f]{8}$")
 
 
 def log(*a):
@@ -59,6 +79,13 @@ btcred = load_module("btcred", BT_CRED)
 btgithub = load_module("btgithub", BT_GITHUB)
 
 
+class Refused(Exception):
+    """A request refused for a reason central command can act on (queue and retry, or show the user)."""
+    def __init__(self, reason, msg):
+        super().__init__(msg)
+        self.reason = reason
+
+
 def run(*cmd):
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
@@ -66,6 +93,36 @@ def run(*cmd):
 def make_disk(path, label, src_dir, size):
     open(path, "w").close()
     run("mkfs.ext4", "-q", "-F", "-L", label, "-d", src_dir, path, size)
+
+
+def write_private(path, data):
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+        fh.write(data)
+
+
+def write_json_atomic(path, obj):
+    tmp = path + ".tmp"
+    write_private(tmp, json.dumps(obj, indent=1))
+    os.replace(tmp, path)
+
+
+def disk_used(path):
+    """Bytes actually allocated (sparse files count only written blocks)."""
+    total = 0
+    if os.path.isfile(path):
+        return os.stat(path).st_blocks * 512
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_blocks * 512
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def disk_free(path=BT_HOME):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
 
 
 def tap_slots():
@@ -88,17 +145,34 @@ def host_memory():
     return {"mem_total_mb": info.get("MemTotal"), "mem_available_mb": info.get("MemAvailable")}
 
 
+def rss_mb(pid):
+    try:
+        with open(f"/proc/{pid}/status") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    return 0
+
+
 def sweep_stale():
-    """Remove per-run files left in the runtime folder by a supervisor that stopped without cleaning up."""
+    """Remove per-run files left by a supervisor that stopped without cleaning up."""
     n = 0
-    for pat in ("work-*.ext4", "secrets-*.ext4", "vm-*.json", "tv-*.sock*", "token-*", "signin-*"):
+    for pat in ("work-*.ext4", "secrets-*.ext4", "vm-*.json", "tv-*.sock*", "api-*.sock", "token-*", "signin-*"):
         for p in glob.glob(os.path.join(RT, pat)):
             os.unlink(p)
             n += 1
-    for pat in ("stage-*", "harvest-*", "tmp*"):
+    for pat in ("stage-*", "tmp*"):
         for p in glob.glob(os.path.join(RT, pat)):
             shutil.rmtree(p, ignore_errors=True)
             n += 1
+    for p in glob.glob(os.path.join(JOBS, "*")):
+        os.unlink(p)
+        n += 1
+    for p in glob.glob(os.path.join(ARTIFACTS, "job-*")):
+        shutil.rmtree(p, ignore_errors=True)
+        n += 1
     if n:
         log(f"removed {n} leftover runtime files")
 
@@ -116,19 +190,189 @@ def tcp_open(host, port, timeout=2):
         return False
 
 
+# ---------------------------------------------------------------- limits (D10 overrides, clamped)
+def limit_bounds(total_mb):
+    """Safe bounds for every adjustable limit. A request outside them is clamped, never applied as is."""
+    return {
+        "reserve_mb": (max(1024, total_mb * 15 // 100), total_mb // 2),
+        "vm_mem_max_mb": (256, 4096),
+        "artifact_max_mb": (1, 1024),
+        "artifact_group_mb": (10, 20 * 1024),
+        "artifact_total_mb": (100, 100 * 1024),
+    }
+
+
+def default_limits(total_mb):
+    return {"reserve_mb": max(1536, total_mb * 25 // 100), "vm_mem_max_mb": 2048,
+            "artifact_max_mb": 100, "artifact_group_mb": 1024, "artifact_total_mb": 5 * 1024}
+
+
+def clamp_limits(req, total_mb):
+    out = default_limits(total_mb)
+    bounds = limit_bounds(total_mb)
+    for k, v in (req or {}).items():
+        if k in bounds and isinstance(v, int) and not isinstance(v, bool):
+            lo, hi = bounds[k]
+            out[k] = min(max(v, lo), hi)
+    return out
+
+
+# ---------------------------------------------------------------- cgroups (one child per VM)
+class Cgroups:
+    """Per-VM cgroup limits inside the supervisor's own (delegated) service cgroup. No root needed; if the service
+    isn't delegated, VMs run without per-VM limits and a warning is logged."""
+    def __init__(self):
+        self.base = None
+        try:
+            rel = open("/proc/self/cgroup").read().strip().split("::", 1)[1]
+            base = "/sys/fs/cgroup" + rel
+            if os.path.basename(base) == "supervisor":   # already moved (restart within the same cgroup)
+                base = os.path.dirname(base)
+            if not os.access(os.path.join(base, "cgroup.subtree_control"), os.W_OK):
+                raise PermissionError("service cgroup not delegated")
+            os.makedirs(os.path.join(base, "supervisor"), exist_ok=True)
+            with open(os.path.join(base, "supervisor", "cgroup.procs"), "w") as fh:
+                fh.write(str(os.getpid()))
+            with open(os.path.join(base, "cgroup.subtree_control"), "w") as fh:
+                fh.write("+cpu +memory +pids")
+            for d in glob.glob(os.path.join(base, "vm-*")) + glob.glob(os.path.join(base, "central")):
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    pass
+            self.base = base
+            log(f"per-VM limits: {base}")
+        except Exception as e:
+            log(f"warning: no per-VM cgroup limits ({e}); install with onboard.sh (Delegate=yes)")
+
+    def create(self, name, mem_mb, vcpus):
+        if not self.base:
+            return None
+        d = os.path.join(self.base, name)
+        os.makedirs(d, exist_ok=True)
+        for f, v in (("memory.max", str((mem_mb + VMM_OVERHEAD_MB) * MB)), ("cpu.max", f"{vcpus * 100000} 100000"),
+                     ("pids.max", "64")):
+            with open(os.path.join(d, f), "w") as fh:
+                fh.write(v)
+        return d
+
+    @staticmethod
+    def wrap(cgdir, argv):
+        """Start argv inside cgdir: a tiny shell joins the cgroup, then execs (same pid, no preexec_fn)."""
+        if not cgdir:
+            return argv
+        return ["/bin/sh", "-c", 'echo $$ > "$0/cgroup.procs" && exec "$@"', cgdir] + argv
+
+    @staticmethod
+    def remove(cgdir):
+        if cgdir:
+            try:
+                os.rmdir(cgdir)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------- instances (durable workspaces, D5/D7)
+def inst_dir(iid):
+    return os.path.join(INSTANCES, iid)
+
+
+def inst_load(iid):
+    if not isinstance(iid, str) or not INST_RE.match(iid):
+        return None
+    try:
+        with open(os.path.join(inst_dir(iid), "meta.json")) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def inst_all():
+    out = []
+    for iid in sorted(os.listdir(INSTANCES)) if os.path.isdir(INSTANCES) else []:
+        m = inst_load(iid)
+        if m:
+            out.append(m)
+    return out
+
+
+# ---------------------------------------------------------------- artifact store (D5)
+def group_dir(group):
+    return os.path.join(ARTIFACTS, group)
+
+
+def artifact_list(group):
+    gd = group_dir(group)
+    out = []
+    for name in sorted(os.listdir(gd)) if os.path.isdir(gd) else []:
+        if not FILE_RE.match(name):
+            continue
+        versions = []
+        for mf in glob.glob(os.path.join(gd, name, "*.json")):
+            try:
+                with open(mf) as fh:
+                    versions.append(json.load(fh))
+            except (OSError, ValueError):
+                pass
+        versions.sort(key=lambda v: v["version"])
+        if versions:
+            out.append({"name": name, "versions": versions})
+    return out
+
+
+def artifact_path(group, name, version=0):
+    """(bin path, meta) of a version; version 0 = latest."""
+    d = os.path.join(group_dir(group), name)
+    if not FILE_RE.match(name) or not os.path.isdir(d):
+        return None, None
+    nums = sorted(int(os.path.basename(p)[:-4]) for p in glob.glob(os.path.join(d, "*.bin")) if os.path.basename(p)[:-4].isdigit())
+    if not nums:
+        return None, None
+    v = nums[-1] if not version else version
+    if v not in nums:
+        return None, None
+    with open(os.path.join(d, f"{v}.json")) as fh:
+        return os.path.join(d, f"{v}.bin"), json.load(fh)
+
+
+def artifact_store(group, name, src_path, by):
+    """Move a fully received file into the store as the next version. Returns its metadata."""
+    d = os.path.join(group_dir(group), name)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    existing = [int(os.path.basename(p)[:-4]) for p in glob.glob(os.path.join(d, "*.bin")) if os.path.basename(p)[:-4].isdigit()]
+    v = max(existing, default=0) + 1
+    h = hashlib.sha256()
+    with open(src_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(MB), b""):
+            h.update(chunk)
+    meta = {"name": name, "version": v, "size": os.path.getsize(src_path), "sha256": h.hexdigest(), "by": by,
+            "time": int(time.time() * 1000)}
+    os.replace(src_path, os.path.join(d, f"{v}.bin"))
+    write_json_atomic(os.path.join(d, f"{v}.json"), meta)
+    return meta
+
+
 class Turtle:
     def __init__(self, tid, turtle, mode, slot, lockfd):
         self.id, self.turtle, self.mode, self.slot, self.lockfd = tid, turtle, mode, slot, lockfd
         self.started, self.ended, self.proc, self.master = int(time.time() * 1000), None, None, None
         self.console, self.ring, self.clients = bytearray(), bytearray(), set()
         self.files, self.tar, self.note = [], None, None
-        self.paths = []
+        self.paths, self.servers = [], []
         self.profile, self.profile_name = None, None
-        self.token_server, self.token_last = None, 0.0
-        self.github, self.gh_server, self.gh_last = None, None, 0.0
-        self.probe_server = None
+        self.token_last = 0.0
+        self.github, self.gh_last = None, 0.0
+        self.instance, self.group, self.mem, self.vcpus = None, None, 0, 2
+        self.state, self.booted, self.last_activity = "starting", False, time.time()
+        self.api, self.cgroup, self.art_last = None, None, 0.0
+        self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
+        self.last_activity = time.time()
+        if not self.booted and b"BT: boot-done" in self.console[-4096:] + data:
+            self.booted = True
+            if self.state == "starting":
+                self.state = "running"
         if len(self.console) < LIMITS["console_max"]:
             self.console += data[: LIMITS["console_max"] - len(self.console)]
         self.ring += data
@@ -141,9 +385,10 @@ class Turtle:
                 self.clients.discard(w)
 
     def summary(self):
-        return {"id": self.id, "turtle": self.turtle, "mode": self.mode, "slot": self.slot,
+        return {"id": self.id, "turtle": self.turtle, "mode": self.mode, "slot": self.slot, "state": self.state,
                 "started": self.started, "ended": self.ended, "profile": self.profile, "profile_name": self.profile_name,
-                "github": self.github}
+                "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
+                "idle_s": int(time.time() - self.last_activity)}
 
 
 class Supervisor:
@@ -151,8 +396,96 @@ class Supervisor:
         self.turtles = {}
         self.stopping = False
         self.mgmt_proc = None
+        self.cg = None
+        self.limits = clamp_limits(self.load_limits_file(), host_memory()["mem_total_mb"])
+        self.capacity = self.load_capacity()
+        self.inst_lock = asyncio.Lock()
 
-    # ---------------- turtle VMs ----------------
+    # ---------------- limits and capacity ----------------
+    @staticmethod
+    def load_limits_file():
+        try:
+            with open(LIMITS_FILE) as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return {}
+
+    def set_limits(self, req):
+        total = host_memory()["mem_total_mb"]
+        merged = {**self.load_limits_file(), **{k: v for k, v in (req or {}).items() if k in limit_bounds(total)}}
+        self.limits = clamp_limits(merged, total)
+        write_json_atomic(LIMITS_FILE, self.limits)
+        log(f"limits set: {self.limits}")
+        return {"ok": True, "limits": self.limits, "bounds": limit_bounds(total)}
+
+    @staticmethod
+    def load_capacity():
+        try:
+            with open(CAPACITY_FILE) as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return {}
+
+    def cap_today(self):
+        day = time.strftime("%Y-%m-%d")
+        d = self.capacity.setdefault(day, {"peak_running": 0, "peak_committed_mb": 0, "peak_used_mb": 0, "refused": {}})
+        for old in sorted(self.capacity)[:-30]:     # keep 30 days
+            del self.capacity[old]
+        return d
+
+    def cap_sample(self):
+        d = self.cap_today()
+        running = [t for t in self.turtles.values() if t.ended is None]
+        d["peak_running"] = max(d["peak_running"], len(running))
+        d["peak_committed_mb"] = max(d["peak_committed_mb"], self.committed_mb())
+        used = sum(rss_mb(t.proc.pid) for t in running if t.proc)
+        d["peak_used_mb"] = max(d["peak_used_mb"], used)
+        try:
+            write_json_atomic(CAPACITY_FILE, self.capacity)
+        except OSError:
+            pass
+
+    def cap_refused(self, reason):
+        d = self.cap_today()
+        d["refused"][reason] = d["refused"].get(reason, 0) + 1
+        self.cap_sample()
+
+    def budget_mb(self):
+        total = host_memory()["mem_total_mb"]
+        return total - self.limits["reserve_mb"] - (MGMT_MEM_MB + VMM_OVERHEAD_MB) - SUPERVISOR_MB
+
+    def committed_mb(self):
+        return sum(t.mem + VMM_OVERHEAD_MB for t in self.turtles.values() if t.ended is None)
+
+    def admit(self, mem):
+        """Raise Refused if a VM with `mem` MB can't start now. Order: memory, disk (slots are checked at take)."""
+        need = mem + VMM_OVERHEAD_MB
+        if self.committed_mb() + need > self.budget_mb():
+            raise Refused("memory", f"not enough memory budget for another {mem} MB turtle; it will start when one stops")
+        if host_memory()["mem_available_mb"] - need < MIN_FREE_MEM_MB:
+            raise Refused("memory", "this computer is low on free memory; the turtle will start when memory frees up")
+        if disk_free() < MIN_FREE_DISK_LAUNCH:
+            raise Refused("disk", "less than 2 GB of free disk; free some space")
+
+    def capacity_report(self, probe_mb=512):
+        mem = host_memory()
+        budget, committed = self.budget_mb(), self.committed_mb()
+        try:
+            self.admit(probe_mb)
+            nxt = None if self.free_slots() else "no_slot"
+        except Refused as e:
+            nxt = e.reason
+        per = probe_mb + VMM_OVERHEAD_MB
+        fit = max(budget // per, 0)
+        today = self.cap_today()
+        slots = len(tap_slots())
+        return {"budget_mb": budget, "committed_mb": committed, "available_mb": mem["mem_available_mb"],
+                "total_mb": mem["mem_total_mb"], "disk_free_gb": round(disk_free() / GB, 1),
+                "next_refusal": nxt, "probe_mb": probe_mb, "memory_fits": fit, "slots": slots,
+                "more_slots_would_fit": fit > slots and today["refused"].get("no_slot", 0) > 0,
+                "today": today}
+
+    # ---------------- slots ----------------
     def take_slot(self):
         for n in tap_slots():
             fd = os.open(os.path.join(RT, f"slot-{n}.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -177,24 +510,97 @@ class Supervisor:
                 os.close(fd)
         return free
 
+    # ---------------- instances ----------------
+    async def instance_create(self, req):
+        size = req.get("size_gb")
+        size = LIMITS["ws_default_gb"] if size is None else size
+        group = req.get("group")
+        if not isinstance(size, int) or isinstance(size, bool) or not LIMITS["ws_min_gb"] <= size <= LIMITS["ws_max_gb"]:
+            return {"ok": False, "error": f"size_gb must be {LIMITS['ws_min_gb']}..{LIMITS['ws_max_gb']}"}
+        if not isinstance(group, str) or not ID_RE.match(group) or group.startswith("job-"):
+            return {"ok": False, "error": "bad group"}
+        async with self.inst_lock:
+            insts = inst_all()
+            alloc = sum(m["size_gb"] for m in insts) * GB
+            used = sum(disk_used(os.path.join(inst_dir(m["id"]), "work.ext4")) for m in insts) + disk_used(ARTIFACTS)
+            headroom = disk_free() + used - alloc - self.limits["artifact_total_mb"] * MB - size * GB
+            if headroom < MIN_FREE_DISK_RESERVE:
+                self.cap_refused("disk")
+                return {"ok": False, "reason": "disk", "error": f"not enough disk for a {size} GB workspace "
+                        f"(all workspaces and the shared file quota must leave 5 GB free)"}
+            iid = "i-" + secrets.token_hex(4)
+            d = inst_dir(iid)
+            os.makedirs(d, mode=0o700)
+            try:
+                empty = tempfile.mkdtemp(dir=RT)
+                try:
+                    await asyncio.to_thread(make_disk, os.path.join(d, "work.ext4"), "bt-work", empty, f"{size}G")
+                finally:
+                    os.rmdir(empty)
+                meta = {"id": iid, "size_gb": size, "group": group, "created": int(time.time() * 1000)}
+                write_json_atomic(os.path.join(d, "meta.json"), meta)
+            except Exception as e:
+                shutil.rmtree(d, ignore_errors=True)
+                return {"ok": False, "error": f"could not create the workspace: {e}"}
+        log(f"instance {iid} created ({size} GB, group {group})")
+        return {"ok": True, "instance": meta}
+
+    def instance_busy(self, iid):
+        return any(t.instance == iid and t.ended is None for t in self.turtles.values())
+
+    async def instance_delete(self, req):
+        iid = req.get("id")
+        if not inst_load(iid):
+            return {"ok": False, "error": "no such instance"}
+        if self.instance_busy(iid):
+            return {"ok": False, "reason": "instance_busy", "error": "stop the turtle first"}
+        async with self.inst_lock:
+            shutil.rmtree(inst_dir(iid), ignore_errors=True)
+        log(f"instance {iid} deleted")
+        return {"ok": True}
+
+    def instance_list(self):
+        out = []
+        for m in inst_all():
+            out.append({**m, "used_mb": disk_used(os.path.join(inst_dir(m["id"]), "work.ext4")) // MB,
+                        "running": self.instance_busy(m["id"])})
+        return {"ok": True, "instances": out}
+
+    # ---------------- turtle VMs ----------------
     async def launch(self, req, netcheck=None):
         """Start a turtle VM. netcheck (self-test only, never from the control API): list of "ip:port" targets the
         guest tries to connect to; "HOST" is replaced by this slot's host-side tap address."""
+        try:
+            return await self._launch(req, netcheck)
+        except Refused as e:
+            self.cap_refused(e.reason)
+            return {"ok": False, "reason": e.reason, "error": str(e)}
+
+    async def _launch(self, req, netcheck):
         turtle = req.get("turtle") or "pi-base"
         mode = req.get("mode")
         if turtle not in turtle_names():
             return {"ok": False, "error": f"unknown turtle {turtle!r}"}
         if mode not in ("job", "interactive", "login"):
             return {"ok": False, "error": "mode must be job or interactive"}
-        mem = req.get("mem_mb") or 256
-        if not isinstance(mem, int) or not LIMITS["mem_min"] <= mem <= LIMITS["mem_max"]:
-            return {"ok": False, "error": f"mem_mb must be {LIMITS['mem_min']}..{LIMITS['mem_max']}"}
+        mem = req.get("mem_mb") or 512
+        if not isinstance(mem, int) or not LIMITS["mem_min"] <= mem <= self.limits["vm_mem_max_mb"]:
+            return {"ok": False, "error": f"mem_mb must be {LIMITS['mem_min']}..{self.limits['vm_mem_max_mb']}"}
         rows, cols = req.get("rows") or 24, req.get("cols") or 80
         if not (isinstance(rows, int) and isinstance(cols, int) and 5 <= rows <= 300 and 20 <= cols <= 500):
             return {"ok": False, "error": "bad terminal size"}
         task = req.get("task") or ""
         files = req.get("files") or []
         profile = req.get("profile")
+        iid = req.get("instance")
+        inst = None
+        if iid is not None:
+            inst = inst_load(iid)
+            if not inst or mode != "interactive":
+                return {"ok": False, "error": "unknown instance (instances run in interactive mode)"}
+            for t in self.turtles.values():
+                if t.instance == iid and t.ended is None:
+                    return {"ok": False, "reason": "instance_busy", "error": "this turtle is already running", "running_id": t.id}
         decoded = []
         if profile is not None:
             if mode != "interactive" or not isinstance(profile, dict):
@@ -207,9 +613,10 @@ class Supervisor:
             for k in ("append_system", "agents_md"):
                 if not isinstance(profile.get(k) or "", str) or len(profile.get(k) or "") > LIMITS["prompt_max"]:
                     return {"ok": False, "error": f"{k} must be text of at most {LIMITS['prompt_max']} characters"}
-            for t in self.turtles.values():
-                if t.profile == pid and t.ended is None:
-                    return {"ok": False, "error": f"profile {pname!r} is already running", "running_id": t.id}
+            if inst is None:
+                for t in self.turtles.values():
+                    if t.profile == pid and t.ended is None:
+                        return {"ok": False, "error": f"profile {pname!r} is already running", "running_id": t.id}
             gh = profile.get("github")
             if gh:
                 if not isinstance(gh, dict) or gh.get("access") not in ("read", "write"):
@@ -224,7 +631,7 @@ class Supervisor:
         if mode == "job" or profile is not None:
             if not isinstance(files, list) or len(files) > LIMITS["files_max"]:
                 return {"ok": False, "error": "too many files"}
-            decoded, total = [], 0
+            total = 0
             for f in files:
                 name = f.get("name") if isinstance(f, dict) else None
                 if not isinstance(name, str) or not FILE_RE.match(name) or name == "task.txt":
@@ -237,11 +644,15 @@ class Supervisor:
                 if total > LIMITS["files_bytes"]:
                     return {"ok": False, "error": "input files over 10 MB"}
                 decoded.append((name, data))
+        self.admit(mem)
         slot, lockfd = self.take_slot()
         if slot is None:
-            return {"ok": False, "error": "all slots are in use; stop a turtle first"}
+            raise Refused("no_slot", "all slots are in use; the turtle will start when one stops")
         tid = f"{turtle[:12]}-{secrets.token_hex(3)}"
         t = Turtle(tid, turtle, mode, slot, lockfd)
+        t.mem = mem
+        t.instance = iid
+        t.group = inst["group"] if inst else (f"job-{tid}" if mode == "job" else None)
         stage = tempfile.mkdtemp(dir=RT, prefix=f"stage-{tid}-")
         try:
             sdir, wdir = os.path.join(stage, "secrets"), os.path.join(stage, "work")
@@ -251,15 +662,21 @@ class Supervisor:
                     await asyncio.to_thread(btcred.cmd_issue, os.path.join(sdir, "auth.json"), 45)
                 except btcred.CredError as e:
                     raise RuntimeError("not signed in: use the Sign-in page first" if e.code == 3 else f"credentials: {e}")
-            seed = os.path.join(TURTLES, turtle, "work-seed")
-            if os.path.isdir(seed):
-                shutil.copytree(seed, wdir, dirs_exist_ok=True)
-            if mode == "job":
-                with open(os.path.join(wdir, "task.txt"), "w") as fh:
-                    fh.write(task + "\n")
-            for name, data in decoded:
-                with open(os.path.join(wdir, name), "wb") as fh:
-                    fh.write(data)
+            if inst is None:
+                seed = os.path.join(TURTLES, turtle, "work-seed")
+                if os.path.isdir(seed):
+                    shutil.copytree(seed, wdir, dirs_exist_ok=True)
+                if mode == "job":
+                    with open(os.path.join(wdir, "task.txt"), "w") as fh:
+                        fh.write(task + "\n")
+                for name, data in decoded:
+                    with open(os.path.join(wdir, name), "wb") as fh:
+                        fh.write(data)
+            elif decoded:  # durable workspace: inputs travel on the seed disk; the guest copies them to /work/inputs
+                os.makedirs(os.path.join(sdir, "inputs"))
+                for name, data in decoded:
+                    with open(os.path.join(sdir, "inputs", name), "wb") as fh:
+                        fh.write(data)
             if profile is not None:
                 t.profile, t.profile_name = profile["id"], profile["name"]
                 for k, fname in (("append_system", "APPEND_SYSTEM.md"), ("agents_md", "AGENTS.md")):
@@ -282,17 +699,25 @@ class Supervisor:
                         fh.write(f"[user]\n\tname = {ident['name']}\n\temail = {ident['email']}\n"
                                  "[credential \"https://github.com\"]\n\thelper = bt\n"
                                  "[init]\n\tdefaultBranch = main\n[push]\n\tautoSetupRemote = true\n")
-            t.work = os.path.join(RT, f"work-{tid}.ext4")
             t.secrets = os.path.join(RT, f"secrets-{tid}.ext4")
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
-            t.paths = [t.work, t.secrets, t.cfg, t.vsock, t.vsock + "_1025", t.vsock + "_1026"]
+            t.api = os.path.join(RT, f"api-{tid}.sock")
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1029)]
+            seed_mb = 8 + 2 * sum(len(d) for _, d in decoded) // MB
+            await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
+            if inst is not None:
+                t.work = os.path.join(inst_dir(iid), "work.ext4")
+            else:
+                os.makedirs(JOBS, mode=0o700, exist_ok=True)
+                t.work = os.path.join(JOBS, f"work-{tid}.ext4")
+                t.paths.append(t.work)
+                await asyncio.to_thread(make_disk, t.work, "bt-work", wdir, JOB_WORK_SIZE)
             if netcheck:  # a listener on the host's side of this tap; the firewall must keep the guest out
-                t.probe_server = await asyncio.start_server(lambda r, w: w.close(), f"10.200.{slot}.1", 0)
-                port = t.probe_server.sockets[0].getsockname()[1]
+                srv = await asyncio.start_server(lambda r, w: w.close(), f"10.200.{slot}.1", 0)
+                t.servers.append(srv)
+                port = srv.sockets[0].getsockname()[1]
                 netcheck = [x.replace("HOST", f"10.200.{slot}.1:{port}") for x in netcheck]
-            await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, "4M")
-            await asyncio.to_thread(make_disk, t.work, "bt-work", wdir, "64M")
         except Exception as e:
             self.cleanup(t)
             return {"ok": False, "error": str(e)}
@@ -309,40 +734,65 @@ class Supervisor:
             "drives": [
                 {"drive_id": "rootfs", "path_on_host": os.path.join(TURTLES, turtle, "rootfs.ext4"), "is_root_device": True, "is_read_only": True},
                 {"drive_id": "work", "path_on_host": t.work, "is_root_device": False, "is_read_only": False},
-                {"drive_id": "secrets", "path_on_host": t.secrets, "is_root_device": False, "is_read_only": mode != "login"},
+                {"drive_id": "secrets", "path_on_host": t.secrets, "is_root_device": False, "is_read_only": True},
             ],
             "network-interfaces": [{"iface_id": "eth0", "guest_mac": f"06:00:AC:10:{slot:02x}:02", "host_dev_name": f"bt-tap{slot}"}],
-            "machine-config": {"vcpu_count": 2, "mem_size_mib": mem},
+            "machine-config": {"vcpu_count": t.vcpus, "mem_size_mib": mem},
+            # Each VM has its own vsock socket. The host answers only the ports below on it; the management API
+            # (mgmt.vsock_1024) is a different socket no turtle can reach.
+            "vsock": {"guest_cid": 3, "uds_path": t.vsock},
         }
-        if mode != "login":
-            # Token-only channel: this VM's own vsock socket; the host answers only port 1025 with an access-token-only
-            # auth.json. The management API (mgmt.vsock_1024) is a different socket this VM cannot reach.
-            cfg["vsock"] = {"guest_cid": 3, "uds_path": t.vsock}
-            t.token_server = await asyncio.start_unix_server(lambda r, w, t=t: self.handle_token(t, r, w), path=t.vsock + "_1025")
-            os.chmod(t.vsock + "_1025", 0o600)
-            if t.github:  # port 1026: GitHub token for this turtle's repositories only
-                t.gh_server = await asyncio.start_unix_server(lambda r, w, t=t: self.handle_gh_token(t, r, w), path=t.vsock + "_1026")
-                os.chmod(t.vsock + "_1026", 0o600)
-        with open(os.open(t.cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-            json.dump(cfg, fh)
-        argv = [FIRECRACKER, "--no-api", "--config-file", t.cfg]
-        loop = asyncio.get_running_loop()
-        if mode == "job":
-            t.proc = await asyncio.create_subprocess_exec(*argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                                          stderr=subprocess.STDOUT, start_new_session=True)
-            asyncio.create_task(self.pump_pipe(t))
+        handlers = []
+        if mode == "login":
+            handlers.append((1029, self.handle_signin))           # sign-in VMs: hand the new sign-in back, nothing else
         else:
-            master, slave = pty.openpty()
-            tty.setraw(slave)  # keys reach Pi unchanged (Enter stays \r)
-            t.proc = await asyncio.create_subprocess_exec(*argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
-            os.close(slave)
-            t.master = master
-            os.set_blocking(master, False)
-            loop.add_reader(master, self.pump_pty, t)
+            handlers.append((1025, self.handle_token))            # fresh model access token
+            if t.github:
+                handlers.append((1026, self.handle_gh_token))     # GitHub token for this turtle's repositories
+            if t.group:
+                handlers.append((1027, self.handle_artifact))     # shared files of this turtle's group
+        try:
+            for port, h in handlers:
+                srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
+                                                      limit=64 * 1024)
+                os.chmod(t.vsock + f"_{port}", 0o600)
+                t.servers.append(srv)
+            write_private(t.cfg, json.dumps(cfg))
+            t.cgroup = self.cg.create(f"vm-{tid}", mem, t.vcpus) if self.cg else None
+            argv = Cgroups.wrap(t.cgroup, [FIRECRACKER, "--api-sock", t.api, "--config-file", t.cfg])
+            if mode == "job":
+                t.proc = await asyncio.create_subprocess_exec(*argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                              stderr=subprocess.STDOUT, start_new_session=True)
+                asyncio.create_task(self.pump_pipe(t))
+            else:
+                master, slave = pty.openpty()
+                tty.setraw(slave)  # keys reach Pi unchanged (Enter stays \r)
+                t.proc = await asyncio.create_subprocess_exec(*argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+                os.close(slave)
+                t.master = master
+                os.set_blocking(master, False)
+                asyncio.get_running_loop().add_reader(master, self.pump_pty, t)
+        except Exception as e:
+            self.cleanup(t)
+            return {"ok": False, "error": f"could not start the VM: {e}"}
         self.turtles[tid] = t
         asyncio.create_task(self.watch(t))
-        log(f"launched {tid} ({mode}, {turtle}, slot {slot}, {mem} MB{', profile ' + t.profile if t.profile else ''})")
+        asyncio.create_task(self.boot_watchdog(t))
+        self.cap_sample()
+        log(f"launched {tid} ({mode}, {turtle}, slot {slot}, {mem} MB"
+            f"{', instance ' + iid if iid else ''}{', profile ' + t.profile if t.profile else ''})")
         return {"ok": True, "id": tid, "slot": slot}
+
+    async def boot_watchdog(self, t):
+        await asyncio.sleep(BOOT_TIMEOUT_S)
+        if t.ended is None and not t.booted:
+            t.state = "failed"
+            t.note = f"did not start within {BOOT_TIMEOUT_S} s"
+            log(f"{t.id}: {t.note}; killing")
+            try:
+                t.proc.kill()
+            except ProcessLookupError:
+                pass
 
     async def handle_token(self, t, reader, writer):
         """Answer a turtle's token request: an auth.json with a fresh access token and blank refresh tokens."""
@@ -385,6 +835,126 @@ class Supervisor:
         finally:
             writer.close()
 
+    async def handle_signin(self, t, reader, writer):
+        """A sign-in VM hands back Pi's auth.json once, when Pi exits. Validated and stored by bt-cred."""
+        try:
+            if t.note:
+                return
+            data = b""
+            while len(data) <= 256 * 1024:
+                chunk = await asyncio.wait_for(reader.read(65536), 30)
+                if not chunk:
+                    break
+                data += chunk
+            if len(data) > 256 * 1024:
+                t.note = "sign-in not stored: too large"
+                return
+            fd, tmp = tempfile.mkstemp(dir=RT, prefix="signin-")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                try:
+                    empty = not json.loads(data or b"{}")
+                except ValueError:
+                    empty = False
+                if empty:
+                    t.note = "no sign-in was made"
+                else:
+                    await asyncio.to_thread(btcred.cmd_import, tmp)
+                    t.note = "sign-in stored on the host"
+            except btcred.CredError as e:
+                t.note = f"sign-in not stored: {e}"
+            finally:
+                os.unlink(tmp)
+            log(f"{t.id}: {t.note}")
+        except Exception as e:
+            log(f"sign-in channel error ({t.id}): {e!r}")
+        finally:
+            writer.close()
+
+    async def handle_artifact(self, t, reader, writer):
+        """Shared files for the turtle's own group: publish | list | fetch. Header: one JSON line; publish then
+        sends exactly `size` bytes; fetch answers a JSON line followed by the bytes."""
+        tmp = None
+        try:
+            if t.ended is not None:
+                return
+            try:
+                req = json.loads(await asyncio.wait_for(reader.readline(), 30))
+                op = req.get("op")
+            except Exception:
+                writer.write(b'{"ok": false, "error": "malformed request"}\n')
+                return
+            now = time.time()
+            if now - t.art_last < LIMITS["artifact_req_interval_s"]:
+                writer.write(b'{"ok": false, "error": "too many requests; wait a second"}\n')
+                return
+            t.art_last = now
+            group = t.group
+            if op == "list":
+                writer.write(json.dumps({"ok": True, "group": group, "artifacts": artifact_list(group)}).encode() + b"\n")
+            elif op == "fetch":
+                name, version = req.get("name"), req.get("version") or 0
+                if not isinstance(name, str) or not FILE_RE.match(name) or not isinstance(version, int) or version < 0:
+                    writer.write(b'{"ok": false, "error": "bad name or version"}\n')
+                    return
+                path, meta = artifact_path(group, name, version)
+                if not path:
+                    writer.write(b'{"ok": false, "error": "no such artifact"}\n')
+                    return
+                writer.write(json.dumps({"ok": True, **meta}).encode() + b"\n")
+                with open(path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(MB), b""):
+                        writer.write(chunk)
+                        await writer.drain()
+            elif op == "publish":
+                name, size = req.get("name"), req.get("size")
+                lim = self.limits
+                if not isinstance(name, str) or not FILE_RE.match(name):
+                    writer.write(b'{"ok": false, "error": "bad name"}\n')
+                    return
+                if not isinstance(size, int) or not 0 <= size <= lim["artifact_max_mb"] * MB:
+                    writer.write(json.dumps({"ok": False, "error": f"size must be 0..{lim['artifact_max_mb']} MB"}).encode() + b"\n")
+                    return
+                if disk_used(group_dir(group)) + size > lim["artifact_group_mb"] * MB:
+                    writer.write(b'{"ok": false, "error": "this group\'s shared file quota is full"}\n')
+                    return
+                if disk_used(ARTIFACTS) + size > lim["artifact_total_mb"] * MB:
+                    writer.write(b'{"ok": false, "error": "the shared file store is full"}\n')
+                    return
+                os.makedirs(group_dir(group), mode=0o700, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(dir=group_dir(group), prefix=".upload-")
+                left = size
+                with os.fdopen(fd, "wb") as fh:
+                    while left:
+                        chunk = await asyncio.wait_for(reader.read(min(left, MB)), 120)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        left -= len(chunk)
+                if left:
+                    writer.write(b'{"ok": false, "error": "upload ended early"}\n')
+                    return
+                meta = await asyncio.to_thread(artifact_store, group, name, tmp, t.instance or t.id)
+                tmp = None
+                log(f"{t.id} published {name} v{meta['version']} ({meta['size']} bytes) to {group}")
+                writer.write(json.dumps({"ok": True, **meta}).encode() + b"\n")
+            else:
+                writer.write(b'{"ok": false, "error": "unknown op"}\n')
+        except Exception as e:
+            log(f"artifact channel error ({t.id}): {e!r}")
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            try:
+                await writer.drain()
+            except Exception:
+                pass
+            writer.close()
+
     async def pump_pipe(self, t):
         while True:
             data = await t.proc.stdout.read(65536)
@@ -415,13 +985,13 @@ class Supervisor:
                 pass
             t.master = None
         t.ended = int(time.time() * 1000)
-        try:
-            if t.mode == "login":
-                t.note = await asyncio.to_thread(self.harvest_login, t)
-            else:
-                await asyncio.to_thread(self.harvest_work, t)
-        except Exception as e:
-            t.note = f"could not collect results: {e}"
+        if t.state != "failed":
+            t.state = "stopped"
+        if t.mode == "job":
+            try:
+                self.collect_job_result(t)
+            except Exception as e:
+                t.note = f"could not collect results: {e}"
         for w in list(t.clients):
             try:
                 w.close()
@@ -429,57 +999,25 @@ class Supervisor:
                 pass
         t.clients.clear()
         self.cleanup(t)
+        t.done.set()
         log(f"stopped {t.id} (firecracker exit {rc}){' - ' + t.note if t.note else ''}")
 
-    def harvest_work(self, t):
-        out = tempfile.mkdtemp(dir=RT, prefix=f"harvest-{t.id}-")
-        try:
-            ls = subprocess.run(["debugfs", "-R", "ls -p /", t.work], capture_output=True, text=True).stdout
-            for name in [l.split("/")[5] for l in ls.splitlines() if l.count("/") >= 6]:
-                if name in (".", "..", "lost+found", ""):
-                    continue
-                subprocess.run(["debugfs", "-R", f"rdump /{name} {out}", t.work], capture_output=True)
-            buf, size = io.BytesIO(), 0
-            with tarfile.open(fileobj=buf, mode="w") as tf:
-                for root, dirs, fnames in os.walk(out):
-                    for fn in sorted(fnames):
-                        p = os.path.join(root, fn)
-                        rel = os.path.relpath(p, out)
-                        size += os.path.getsize(p)
-                        if size > LIMITS["tar_max"]:
-                            t.note = "output files over 20 MB; not all were kept"
-                            break
-                        tf.add(p, arcname=rel)
-                        t.files.append(rel)
-            t.tar = buf.getvalue() if t.files else None
-        finally:
-            shutil.rmtree(out, ignore_errors=True)
-
-    def harvest_login(self, t):
-        got = subprocess.run(["debugfs", "-R", "cat /auth.json", t.secrets], capture_output=True).stdout
-        try:
-            empty = not json.loads(got or b"{}")
-        except ValueError:
-            empty = False
-        if empty:
-            return "no sign-in was made"
-        fd, tmp = tempfile.mkstemp(dir=RT, prefix="signin-")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(got)
-            btcred.cmd_import(tmp)
-            return "sign-in stored on the host"
-        except btcred.CredError as e:
-            return f"sign-in not stored: {e}"
-        finally:
-            os.unlink(tmp)
+    def collect_job_result(self, t):
+        """A job publishes /work as result.tar to its private job group before powering off. Keep those bytes
+        (never parsed here) until central command fetches the result, then drop the group."""
+        path, meta = artifact_path(t.group, "result.tar")
+        if path:
+            if meta["size"] > LIMITS["tar_max"]:
+                t.note = "output files over 20 MB; not kept"
+            else:
+                with open(path, "rb") as fh:
+                    t.tar = fh.read()
+        shutil.rmtree(group_dir(t.group), ignore_errors=True)
 
     def cleanup(self, t):
-        for attr in ("token_server", "gh_server", "probe_server"):
-            srv = getattr(t, attr)
-            if srv is not None:
-                srv.close()
-                setattr(t, attr, None)
+        for srv in t.servers:
+            srv.close()
+        t.servers = []
         for p in t.paths:
             try:
                 os.unlink(p)
@@ -488,36 +1026,77 @@ class Supervisor:
         if t.lockfd is not None:
             os.close(t.lockfd)
             t.lockfd = None
+        Cgroups.remove(t.cgroup)
+        t.cgroup = None
 
     def result(self, tid):
         t = self.turtles.get(tid)
         if not t:
             return {"ok": False, "error": "unknown id (already collected or expired)"}
         if t.ended is None:
-            return {"ok": True, "done": False}
+            return {"ok": True, "done": False, "state": t.state}
         text = t.console.decode("utf-8", "replace").replace("\r", "")
         answer = "\n".join(l[8:] for l in text.splitlines() if l.startswith("BT-OUT: "))
         m = re.search(r"BT: job exit=(\d+)", text)
         del self.turtles[tid]
-        return {"ok": True, "done": True, "mode": t.mode, "ended": t.ended,
+        return {"ok": True, "done": True, "mode": t.mode, "ended": t.ended, "state": t.state, "instance": t.instance,
                 "exit_code": int(m.group(1)) if m else None, "answer": answer if t.mode == "job" else None,
-                "console": text[-200_000:], "files": t.files, "note": t.note,
+                "console": text[-200_000:], "note": t.note,
                 "tar_b64": base64.b64encode(t.tar).decode() if t.tar else None}
 
-    async def stop(self, tid):
+    async def api_put(self, sock, path, body):
+        r, w = await asyncio.open_unix_connection(sock)
+        data = json.dumps(body).encode()
+        w.write(f"PUT {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+        await w.drain()
+        await asyncio.wait_for(r.readline(), 5)
+        w.close()
+
+    async def stop(self, tid, note=None):
+        """Clean stop: Ctrl+Alt+Del (the guest saves and unmounts /work, then powers off); killed after 15 s."""
         t = self.turtles.get(tid)
         if not t or t.ended is not None:
             return {"ok": False, "error": "not running"}
-        t.proc.terminate()
+        if note and not t.note:
+            t.note = note
+        t.state = "stopping"
         try:
-            await asyncio.wait_for(t.proc.wait(), 5)
+            await self.api_put(t.api, "/actions", {"action_type": "SendCtrlAltDel"})
+            await asyncio.wait_for(asyncio.shield(t.proc.wait()), STOP_GRACE_S)
+        except Exception:
+            try:
+                t.proc.terminate()
+                await asyncio.wait_for(asyncio.shield(t.proc.wait()), 5)
+            except asyncio.TimeoutError:
+                t.proc.kill()
+            except ProcessLookupError:
+                pass
+        try:  # reply only once the slot is free again, so an immediate launch can use it
+            await asyncio.wait_for(t.done.wait(), 10)
         except asyncio.TimeoutError:
-            t.proc.kill()
+            pass
         return {"ok": True}
+
+    async def idle_loop(self):
+        while True:
+            await asyncio.sleep(60)
+            now = time.time()
+            for t in list(self.turtles.values()):
+                if t.ended is not None or t.state not in ("running", "starting"):
+                    continue
+                if t.mode == "job":
+                    if now - t.started / 1000 >= JOB_MAX_S:
+                        log(f"{t.id}: job ran for {JOB_MAX_S // 3600} hours; stopping")
+                        asyncio.create_task(self.stop(t.id, f"stopped after {JOB_MAX_S // 3600} hours (job time limit)"))
+                elif now - t.last_activity >= IDLE_STOP_S:
+                    log(f"{t.id}: no terminal activity for {IDLE_STOP_S // 60} minutes; stopping")
+                    asyncio.create_task(self.stop(t.id, f"stopped after {IDLE_STOP_S // 60} minutes without terminal activity"))
+            self.cap_sample()
 
     async def selftest(self):
         """Boot a job turtle with a fixed one-line task. Checks: the model answers through the subscription; the
-        guest reaches the internet; it cannot reach this host or the local network."""
+        guest reaches the internet; it cannot reach this host or the local network; shared files work."""
         checks = []
         lan = None
         gw = await asyncio.to_thread(default_gateway)
@@ -527,13 +1106,13 @@ class Supervisor:
                     lan = f"{gw}:{port}"
                     break
         targets = ["1.1.1.1:443", "HOST"] + ([lan] if lan else [])
-        r = await self.launch({"turtle": "pi-base", "mode": "job", "mem_mb": 256,
+        r = await self.launch({"turtle": "pi-base", "mode": "job", "mem_mb": 512,
                                "task": "Reply with the single word OK and nothing else."}, netcheck=targets)
         if not r.get("ok"):
             return {"ok": False, "error": r.get("error"), "checks": checks}
         t = self.turtles[r["id"]]
         try:
-            await asyncio.wait_for(t.proc.wait(), 180)
+            await asyncio.wait_for(asyncio.shield(t.proc.wait()), 180)
         except asyncio.TimeoutError:
             await self.stop(t.id)
         for _ in range(100):  # watch() collects results after the VM exits
@@ -546,6 +1125,8 @@ class Supervisor:
         host_target = next((k for k in conn if k.startswith("10.200.")), None)
         checks.append({"name": "Turtle boots and the model answers", "pass": res.get("exit_code") == 0 and bool((res.get("answer") or "").strip()),
                        "detail": (res.get("answer") or "").strip()[:200] or "no answer"})
+        checks.append({"name": "Turtle publishes its results", "pass": bool(res.get("tar_b64")),
+                       "detail": "result.tar received" if res.get("tar_b64") else (res.get("note") or "nothing published")})
         checks.append({"name": "Turtle reaches the internet", "pass": conn.get("1.1.1.1:443") == "OPEN",
                        "detail": f"1.1.1.1:443 {conn.get('1.1.1.1:443', 'not tested')}"})
         checks.append({"name": "Turtle cannot reach this computer", "pass": bool(host_target) and conn.get(host_target) != "OPEN",
@@ -558,7 +1139,51 @@ class Supervisor:
                            "detail": "not verifiable: no open port found on the default gateway"})
         return {"ok": all(c["pass"] is not False for c in checks), "checks": checks}
 
-    # ---------------- control API (from the management VM) ----------------
+    # ---------------- control API (from central command) ----------------
+    async def artifact_control(self, op, req):
+        group = req.get("group")
+        if not isinstance(group, str) or not ID_RE.match(group):
+            return {"ok": False, "error": "bad group"}
+        if op == "artifact_list":
+            return {"ok": True, "group": group, "artifacts": artifact_list(group)}
+        name, version = req.get("name"), req.get("version") or 0
+        if op == "artifact_delete" and name is None:
+            shutil.rmtree(group_dir(group), ignore_errors=True)
+            return {"ok": True}
+        if not isinstance(name, str) or not FILE_RE.match(name) or not isinstance(version, int) or version < 0:
+            return {"ok": False, "error": "bad name or version"}
+        path, meta = artifact_path(group, name, version)
+        if not path:
+            return {"ok": False, "error": "no such artifact"}
+        if op == "artifact_fetch":
+            if meta["size"] > LIMITS["artifact_fetch_ctl_max"]:
+                return {"ok": False, "error": "too large to fetch through central command (over 20 MB)"}
+            with open(path, "rb") as fh:
+                return {"ok": True, **meta, "b64": base64.b64encode(fh.read()).decode()}
+        if op == "artifact_copy":
+            to = req.get("to_group")
+            if not isinstance(to, str) or not ID_RE.match(to) or to.startswith("job-"):
+                return {"ok": False, "error": "bad to_group"}
+            if disk_used(group_dir(to)) + meta["size"] > self.limits["artifact_group_mb"] * MB or \
+                    disk_used(ARTIFACTS) + meta["size"] > self.limits["artifact_total_mb"] * MB:
+                return {"ok": False, "error": "shared file quota is full"}
+            os.makedirs(group_dir(to), mode=0o700, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=group_dir(to), prefix=".copy-")
+            os.close(fd)
+            shutil.copyfile(path, tmp)
+            new = await asyncio.to_thread(artifact_store, to, name, tmp, f"copy of {group}/{name} v{meta['version']}")
+            log(f"copied {group}/{name} v{meta['version']} to {to}")
+            return {"ok": True, **new}
+        if op == "artifact_delete":
+            os.unlink(path)
+            os.unlink(path[:-4] + ".json")
+            try:
+                os.rmdir(os.path.dirname(path))
+            except OSError:
+                pass
+            return {"ok": True}
+        return {"ok": False, "error": "unknown op"}
+
     async def handle_control(self, reader, writer):
         try:
             line = await asyncio.wait_for(reader.readline(), 30)
@@ -573,15 +1198,26 @@ class Supervisor:
                 resp = {"ok": True, "turtles": turtle_names(),
                         "vms": [t.summary() for t in self.turtles.values() if t.ended is None],
                         "slots": {"total": len(tap_slots()), "free": self.free_slots()},
-                        "api": API_VERSION, "host": host_memory()}
+                        "api": API_VERSION, "host": host_memory(), "capacity": self.capacity_report(),
+                        "limits": self.limits}
             elif op == "launch":
-                resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
+                resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
             elif op == "login_start":
-                resp = await self.launch({"turtle": "pi-base", "mode": "login", "rows": req.get("rows"), "cols": req.get("cols")})
+                resp = await self.launch({"turtle": "pi-base", "mode": "login", "mem_mb": 512, "rows": req.get("rows"), "cols": req.get("cols")})
             elif op == "stop" and isinstance(req.get("id"), str):
                 resp = await self.stop(req["id"])
             elif op == "result" and isinstance(req.get("id"), str):
                 resp = self.result(req["id"])
+            elif op == "instance_create":
+                resp = await self.instance_create(req)
+            elif op == "instance_delete":
+                resp = await self.instance_delete(req)
+            elif op == "instance_list":
+                resp = self.instance_list()
+            elif op in ("artifact_list", "artifact_fetch", "artifact_copy", "artifact_delete"):
+                resp = await self.artifact_control(op, req)
+            elif op == "set_limits":
+                resp = self.set_limits(req.get("limits") if isinstance(req.get("limits"), dict) else {})
             elif op == "selftest":
                 resp = await self.selftest()
             elif op == "github_status":
@@ -617,6 +1253,7 @@ class Supervisor:
                 data = await reader.read(4096)
                 if not data or t.master is None:
                     break
+                t.last_activity = time.time()
                 os.write(t.master, data)
         except (OSError, ConnectionError):
             pass
@@ -631,10 +1268,10 @@ class Supervisor:
             vwriter.write(b"CONNECT 8080\n")
             ack = await asyncio.wait_for(vreader.readline(), 5)
             if not ack.startswith(b"OK"):
-                raise ConnectionError("management VM not ready")
+                raise ConnectionError("central command not ready")
         except Exception:
             cwriter.write(b"HTTP/1.1 503 Service Unavailable\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n"
-                          b"The Box Turtle management VM is starting. Reload in a few seconds.\n")
+                          b"Box Turtle central command is starting. Reload in a few seconds.\n")
             await cwriter.drain()
             cwriter.close()
             return
@@ -650,7 +1287,7 @@ class Supervisor:
                 w.close()
         await asyncio.gather(pipe(creader, vwriter), pipe(vreader, cwriter))
 
-    # ---------------- management VM ----------------
+    # ---------------- central command VM ----------------
     def mgmt_prepare(self):
         os.makedirs(MGMT, mode=0o700, exist_ok=True)
         tok_path = os.path.join(MGMT, "app-token")
@@ -658,13 +1295,12 @@ class Supervisor:
             with open(os.open(tok_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
                 fh.write(secrets.token_urlsafe(32))
         token = open(tok_path).read().strip()
-        with open(os.open(os.path.join(MGMT, "app-url"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-            fh.write(f"http://{RELAY[0]}:{RELAY[1]}/login?token={token}\n")
+        write_private(os.path.join(MGMT, "app-url"), f"http://{RELAY[0]}:{RELAY[1]}/login?token={token}\n")
         if not os.path.exists(MGMT_DATA):
             empty = tempfile.mkdtemp(dir=RT)
             make_disk(MGMT_DATA, "bt-mgmt-data", empty, "1G")
             os.rmdir(empty)
-            log(f"created management data disk {MGMT_DATA}")
+            log(f"created central command data disk {MGMT_DATA}")
         cfg = {
             "boot-source": {"kernel_image_path": KERNEL, "boot_args":
                 f"console=ttyS0 reboot=k panic=1 pci=off quiet init=/mgmt-init.sh bt_app_token={token}"},
@@ -674,10 +1310,9 @@ class Supervisor:
             ],
             "vsock": {"guest_cid": 3, "uds_path": MGMT_VSOCK},
             "machine-config": {"vcpu_count": MGMT_VCPUS, "mem_size_mib": MGMT_MEM_MB},
-        }  # no "network-interfaces": the management VM has no network device
+        }  # no "network-interfaces": central command has no network device
         path = os.path.join(RT, "mgmt.json")
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-            json.dump(cfg, fh)
+        write_private(path, json.dumps(cfg))
         return path
 
     async def mgmt_loop(self):
@@ -689,15 +1324,17 @@ class Supervisor:
                     os.unlink(p)
             consolelog = open(os.path.join(MGMT, "console.log"), "ab")
             t0 = time.time()
+            cgdir = self.cg.create("central", MGMT_MEM_MB, MGMT_VCPUS) if self.cg else None
             self.mgmt_proc = await asyncio.create_subprocess_exec(
-                FIRECRACKER, "--api-sock", MGMT_API, "--config-file", cfg,
+                *Cgroups.wrap(cgdir, [FIRECRACKER, "--api-sock", MGMT_API, "--config-file", cfg]),
                 stdin=subprocess.DEVNULL, stdout=consolelog, stderr=subprocess.STDOUT, start_new_session=True)
-            log(f"management VM started (pid {self.mgmt_proc.pid})")
+            log(f"central command VM started (pid {self.mgmt_proc.pid})")
             rc = await self.mgmt_proc.wait()
             consolelog.close()
+            Cgroups.remove(cgdir)
             if self.stopping:
                 break
-            log(f"management VM exited ({rc}); restarting in {backoff}s")
+            log(f"central command VM exited ({rc}); restarting in {backoff}s")
             await asyncio.sleep(backoff)
             backoff = 2 if time.time() - t0 > 60 else min(backoff * 2, 60)
 
@@ -706,21 +1343,18 @@ class Supervisor:
         if not p or p.returncode is not None:
             return
         try:  # clean stop: Ctrl+Alt+Del -> guest init unmounts /data and powers off
-            r, w = await asyncio.open_unix_connection(MGMT_API)
-            body = b'{"action_type": "SendCtrlAltDel"}'
-            w.write(b"PUT /actions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
-                    b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-            await w.drain()
-            w.close()
+            await self.api_put(MGMT_API, "/actions", {"action_type": "SendCtrlAltDel"})
             await asyncio.wait_for(p.wait(), 15)
-            log("management VM stopped cleanly")
+            log("central command VM stopped cleanly")
         except Exception:
             p.kill()
-            log("management VM killed")
+            log("central command VM killed")
 
     async def serve(self):
         os.makedirs(RT, mode=0o700, exist_ok=True)
         os.chmod(RT, 0o700)
+        for d in (INSTANCES, ARTIFACTS, JOBS):
+            os.makedirs(d, mode=0o700, exist_ok=True)
         missing = [p for p in (FIRECRACKER, KERNEL, MGMT_ROOTFS) if not os.path.exists(p)]
         if missing:
             sys.exit(f"bt-supervisor: missing {', '.join(missing)}. Run ./onboard.sh in the box-turtle folder.")
@@ -732,6 +1366,7 @@ class Supervisor:
         except BlockingIOError:
             sys.exit("bt-supervisor: another supervisor is already running")
         sweep_stale()
+        self.cg = Cgroups()
         if not tap_slots():
             log("warning: no bt-tapN network devices; turtles cannot start. Run ./onboard.sh.")
         if os.path.exists(CONTROL):
@@ -742,20 +1377,20 @@ class Supervisor:
             relay = await asyncio.start_server(self.handle_relay, *RELAY)
         except OSError as e:
             sys.exit(f"bt-supervisor: cannot listen on {RELAY[0]}:{RELAY[1]} ({e.strerror}). Is another program using it?")
-        log(f"relay on http://{RELAY[0]}:{RELAY[1]}  (sign-in address: {os.path.join(MGMT, 'app-url')})")
+        log(f"relay on http://{RELAY[0]}:{RELAY[1]}  (sign-in address: {os.path.join(MGMT, 'app-url')}); "
+            f"memory budget {self.budget_mb()} MB, limits {self.limits}")
         loop = asyncio.get_running_loop()
         done = asyncio.Event()
         for s in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(s, done.set)
         mgmt = asyncio.create_task(self.mgmt_loop())
         asyncio.create_task(self.expire())
+        asyncio.create_task(self.idle_loop())
         await done.wait()
         log("shutting down")
         self.stopping = True
         relay.close()
-        for t in list(self.turtles.values()):
-            if t.ended is None:
-                await self.stop(t.id)
+        await asyncio.gather(*(self.stop(t.id) for t in list(self.turtles.values()) if t.ended is None))
         await self.mgmt_stop()
         control.close()
         await asyncio.wait([mgmt], timeout=5)

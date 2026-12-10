@@ -7,7 +7,7 @@ done, and re-running it is also how you update.
 - **Rocky Linux 10** (or another RHEL 10-compatible distribution), SELinux enforcing, installed directly on the
   computer (not inside a virtual machine).
 - **Hardware virtualization** turned on in the firmware settings (Intel VT-x or AMD-V), so `/dev/kvm` exists.
-- 8 GB RAM, a 64-bit x86-64-v3 CPU, about 20 GB free disk.
+- 8 GB RAM, a 64-bit x86-64-v3 CPU, **60 GB free disk** (each turtle workspace reserves 10 GB).
 - An account with `sudo`, used **once** for the system step.
 - A ChatGPT subscription for the model.
 
@@ -43,7 +43,7 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 ## Options
 | Option | Use |
 |---|---|
-| `--slots N` | How many turtles can run at once (default 2, up to 16). Each running turtle uses about 190 MB. Changing it runs the system step again |
+| `--slots N` | Network slots: the most turtles that can run at once (default 4, up to 16). Memory usually limits it first; the dashboard says when more slots would fit. Changing it runs the system step again |
 | `--rebuild` | Rebuild both images even if their sources haven't changed |
 | `--no-self-test` | Skip the self-test |
 | `--remove` | Stop and remove the service and the system network setup. Your profiles, history and sign-ins are kept |
@@ -53,7 +53,10 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 | Path | Contents |
 |---|---|
 | `~/.local/share/box-turtle/` | Everything Box Turtle runs: `host/` (supervisor), `runtime/` (Firecracker, kernel), `mgmt/` (central command disks, dashboard address), `turtles/` (turtle images) |
-| `~/.local/share/box-turtle/mgmt/data.ext4` | Profiles and history. Back it up if you want to keep them |
+| `~/.local/share/box-turtle/mgmt/data.ext4` | Profiles, history and the launch queue. Back it up if you want to keep them |
+| `~/.local/share/box-turtle/instances/` | Each turtle's durable workspace (`work.ext4`, 10 GB reserved, sparse) |
+| `~/.local/share/box-turtle/artifacts/` | Files turtles shared with their group |
+| `~/.local/share/box-turtle/limits.json`, `capacity.json` | Adjusted limits; daily peaks and refused launches |
 | `~/.config/box-turtle/credentials/` | Model sign-in and GitHub App key (only readable by you) |
 | `~/.config/systemd/user/bt-supervisor.service` | The service |
 

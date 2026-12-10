@@ -31,7 +31,7 @@
       <h2 id="profile-dialog-title" class="wide">Edit profile</h2>
       <input type="hidden" name="id">
       <label>Name <input name="name" maxlength="60" required placeholder="e.g. Planner"></label>
-      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="1024" step="64" value="256"></label>
+      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="4096" step="64" value="512"></label>
       <label class="wide">Description <input name="description" maxlength="300" placeholder="What this agent is for"></label>
       <label class="wide">Role prompt — added to Pi's system prompt (APPEND_SYSTEM.md)
         <textarea name="append_system" rows="10" placeholder="You are the team's planner. …"></textarea></label>
@@ -73,7 +73,7 @@
           <option value="job">Job: run one task, keep the answer and files</option>
           <option value="interactive">Interactive: Pi in the Terminal tab</option>
         </select></label>
-      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="1024" step="64" value="256"></label>
+      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="4096" step="64" value="512"></label>
       <label class="wide job-only">Task <textarea name="task" rows="4" placeholder="What should the turtle do?"></textarea></label>
       <label class="wide job-only">Input files (copied into /work, 10 MB total) <input name="files" type="file" multiple></label>
       <button type="submit">Launch</button>

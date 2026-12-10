@@ -45,7 +45,10 @@ async function refreshStatus() {
   try {
     const s = await api('/api/status');
     lastStatus = s;
-    $('#slots').textContent = `(${s.slots?.free ?? '?'} of ${s.slots?.total ?? '?'} slots free)`;
+    const c = s.capacity;
+    $('#slots').textContent = `(${s.slots?.free ?? '?'} of ${s.slots?.total ?? '?'} slots free` +
+      (c ? ` · memory ${c.committed_mb} of ${c.budget_mb} MB in use · ${c.disk_free_gb} GB disk free` : '') + ')' +
+      (c?.more_slots_would_fit ? ` · launches waited for a slot today; memory allows about ${c.memory_fits}: run ./onboard.sh --slots ${c.memory_fits}` : '');
     $('#vm-rows').innerHTML = s.vms.length ? s.vms.map((v) => `<tr>
       <td>${esc(v.id)}</td><td>${v.profile_name ? `<b>${esc(v.profile_name)}</b>` : esc(v.turtle)}</td><td>${esc(v.profile ? 'profile' : v.mode)}</td><td>${esc(v.slot)}</td><td>${esc(when(v.started))}</td>
       <td>${v.mode !== 'job' ? `<button class="small go attach" data-id="${esc(v.id)}" data-label="${esc(v.profile_name || v.turtle)}">Open terminal</button> ` : ''}
@@ -138,9 +141,11 @@ function renderProfiles() {
     const run = runningFor(p.id);
     return `<tr>
       <td><b>${esc(p.name)}</b></td><td>${esc(p.description)}</td><td>${esc(p.file_count)}</td>
-      <td>${run ? `<span class="running">running</span> (slot ${esc(run.slot)}, since ${esc(new Date(run.started).toLocaleTimeString())})` : 'stopped'}</td>
+      <td>${run ? `<span class="running">${esc(run.state || 'running')}</span> (slot ${esc(run.slot)}, since ${esc(new Date(run.started).toLocaleTimeString())})`
+                : p.queued ? `queued <span class="hint">(${p.queued === 'memory' ? 'waiting for memory' : 'waiting for a free slot'})</span>` : 'stopped'}</td>
       <td>${run ? `<button class="small go attach" data-id="${esc(run.id)}" data-label="${esc(p.name)}">Open terminal</button>
                    <button class="small stop" data-id="${esc(run.id)}">Stop</button>`
+                : p.queued ? `<button class="small secondary profile-dequeue" data-pid="${esc(p.id)}">Cancel</button>`
                 : `<button class="small go profile-start" data-pid="${esc(p.id)}" data-label="${esc(p.name)}">Start</button>`}
           <button class="small secondary profile-edit" data-pid="${esc(p.id)}">Edit</button></td></tr>`;
   }).join('') : '<tr><td colspan="5">No profiles yet. Create one with "New profile".</td></tr>';
@@ -216,9 +221,13 @@ document.addEventListener('click', async (e) => {
     b.disabled = true;
     try {
       const r = await api(`/api/profiles/${encodeURIComponent(b.dataset.pid)}/start`, termSize());
-      attach(r.id, b.dataset.label);
+      if (r.queued) alert(`Queued: ${r.message}`); else attach(r.id, b.dataset.label);
     } catch (er) { showTab('profiles'); alert(er.message); }
-    refreshStatus();
+    refreshStatus(); refreshProfiles();
+  }
+  if (b.classList.contains('profile-dequeue')) {
+    try { await api(`/api/profiles/${encodeURIComponent(b.dataset.pid)}/dequeue`, {}); } catch (er) { alert(er.message); }
+    refreshProfiles();
   }
 });
 

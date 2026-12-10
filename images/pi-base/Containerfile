@@ -15,10 +15,11 @@ RUN curl -fsSLo /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v${GH_
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 COPY gh-wrapper.sh /usr/local/bin/gh
 COPY git-credential-bt.sh /usr/local/bin/git-credential-bt
+COPY bt-artifact.sh /usr/local/bin/bt-artifact
 WORKDIR /opt/turtle
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-fund --no-audit
 COPY init-turtle.sh /init-turtle.sh
-RUN chmod 755 /init-turtle.sh /usr/local/bin/gh /usr/local/bin/git-credential-bt && mkdir -p /work /agent
+RUN chmod 755 /init-turtle.sh /usr/local/bin/gh /usr/local/bin/git-credential-bt /usr/local/bin/bt-artifact && mkdir -p /work /agent
 ENV PATH=/opt/turtle/node_modules/.bin:$PATH
 WORKDIR /work

@@ -21,52 +21,86 @@ can start virtual machines or read credentials, so this interface is deliberatel
 | Central command | Supervisor | vsock CID 2, port 1024 (host socket `mgmt.vsock_1024`, mode 600) | Control API below |
 | Turtle | Supervisor | Its own vsock socket, port 1025 | Fresh model access token (refresh token blanked), at most once per 30 s |
 | Turtle with GitHub access | Supervisor | Its own vsock socket, port 1026 | Fresh GitHub token for its own repositories, at most once per 30 s |
+| Turtle | Supervisor | Its own vsock socket, port 1027 | Shared files of its own group only: publish, list, fetch (`bt-artifact`), at most one request per second |
+| Sign-in turtle | Supervisor | Its own vsock socket, port 1029 | Hands back the new sign-in once, when Pi exits. Sign-in turtles get no other port |
 | Host user | Supervisor | Same control socket: `bt-supervisor.py call '<json>'` | Control API below, for testing and onboarding |
 
 Runtime sockets live in `$XDG_RUNTIME_DIR/box-turtle/` (mode 700).
 
-## Control API (version 1)
+## Control API (version 2)
 One JSON object per line in, one per line out. Every reply has `"ok": true|false`; failures carry `"error"`.
 
 | Request | Parameters and limits | Reply |
 |---|---|---|
-| `list` | none | Registered turtle images, running VMs, slots (total, free), `api` version, host memory |
-| `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `mem_mb`: 128–1024; `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`). One running instance per profile | `id`, `slot` |
-| `stop` | `id` | ok |
+| `list` | none | Registered turtle images, running VMs (with state and idle time), slots (total, free), `api` version, host memory, capacity (memory budget, committed, disk free, why the next launch would be refused, how many turtles memory allows, today's peaks and refusals), effective limits |
+| `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `instance`: an instance id (interactive only); `mem_mb`: 128 up to the memory limit (default 2048); `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`). One running VM per instance or profile. Refusals carry a `reason`: `no_slot`, `memory`, `disk` (central command queues the first two) or `instance_busy` (with `running_id`) | `id`, `slot` |
+| `stop` | `id` | Clean stop (see lifecycle) |
 | `attach` | `id` of a running interactive turtle | Switches the connection to the turtle's terminal (raw bytes both ways) |
 | `result` | `id` | When finished: exit code, answer (jobs), console (last 200,000 characters), output files as a tar (≤ 20 MB). Results not fetched within 24 hours are dropped |
 | `cred_status` | none | Whether a model sign-in is stored and when its token expires. Never secrets |
 | `github_status` | none | GitHub App, account and installed repositories. Never secrets |
 | `login_start` | `rows`, `cols` | Starts a sign-in turtle; its new sign-in is imported into the host store when it stops |
 | `selftest` | none | Starts a job turtle with a fixed task and fixed network checks; returns each check's result |
+| `instance_create` | `size_gb`: 1–50 (default 10); `group`: `[a-z0-9-]{1,40}`, not starting with `job-` | The new instance. Refused with `reason: disk` if all workspaces plus the shared file quota would leave under 5 GB free |
+| `instance_delete` | `id` (`i-` + 8 hex) | Deletes the workspace. Refused while it runs |
+| `instance_list` | none | Instances with size, space used, group, running |
+| `artifact_list` | `group` | Files and versions in a group |
+| `artifact_fetch` | `group`, `name`, `version` (0 = latest) | Metadata and the bytes (base64), up to 20 MB |
+| `artifact_copy` | `group`, `name`, `version`, `to_group` | New version in `to_group` (the owner's way to move files between groups) |
+| `artifact_delete` | `group`, optional `name` and `version` | Deletes one version, or the whole group |
+| `set_limits` | `limits`: any of `reserve_mb`, `vm_mem_max_mb`, `artifact_max_mb`, `artifact_group_mb`, `artifact_total_mb` | Effective limits. Every value is clamped to safe bounds (for example the host reserve never drops below 1 GB or 15% of RAM); stored on the host |
 
 Anything else returns `unknown or malformed request`.
 
 ## Turtle lifecycle
-1. **Launch:** take a free slot (one network device); issue an access token (renewing on the host if fewer than
-   45 minutes remain); build the turtle's disks in RAM: a seed disk (token, prompts), a work disk (input files);
-   start Firecracker with the read-only image, 2 vCPUs and the requested memory.
-2. **Run:** a job runs one task and powers off; an interactive turtle runs Pi on its terminal until stopped or
-   `/quit`. The token helper inside renews the access token every 5 minutes over port 1025.
-3. **Stop:** `stop` terminates Firecracker (killed after 5 s). When the VM exits, the supervisor collects `/work`
-   files (and, for sign-in turtles, the new sign-in), then deletes the turtle's disks and sockets and frees the
-   slot.
+**Instances** are a profile's durable turtles: each has a workspace disk (default 10 GB) mounted at `/work`, kept
+across stops and restarts until the instance is deleted. **Jobs** run one task on a scratch disk that is deleted
+afterwards.
+
+1. **Admission:** a launch starts only if a slot is free, the memory budget has room, and at least 2 GB of disk is
+   free. Memory budget = total RAM − host reserve (1.5 GB or 25% of RAM, whichever is larger) − central command −
+   supervisor; each turtle counts its configured memory plus 64 MB. Free memory must also stay above 1 GB.
+   Otherwise the launch is refused at once with a reason, and central command queues it and retries in order.
+2. **Launch:** issue an access token (renewing on the host if fewer than 45 minutes remain); build a seed disk in RAM
+   (token, prompts, input files); start Firecracker with the read-only image, the workspace or job disk, 2 vCPUs and
+   the configured memory, in its own cgroup: memory limit (memory + 64 MB), CPU limit (its vCPU count) and process
+   limit. The whole service has a lower CPU weight than the desktop.
+3. **Boot:** if the guest doesn't report it has booted within 30 s, the VM is killed and marked failed.
+4. **Run:** `HOME` and Pi's sessions are on `/work`, so tool caches work and an interrupted task can be resumed with
+   Pi's `/resume`. Profile input files are refreshed in `/work/inputs` at each start. The token helper renews the
+   access token every 5 minutes.
+5. **Stop:** Ctrl+Alt+Del; the guest stops Pi, unmounts `/work` and powers off. Killed after 15 s if it hasn't.
+   - An interactive or sign-in turtle with **no terminal activity for 30 minutes** is stopped this way. This is
+     absolute: an open browser tab doesn't keep it running, and there is no override.
+   - A job is stopped after 4 hours.
+6. **Results:** a job publishes `/work` as `result.tar` to its own private group before powering off; the
+   supervisor hands those bytes to central command. The host never mounts or reads a disk a guest wrote.
+
+## Shared files
+- Stored by the supervisor in `~/.local/share/box-turtle/artifacts/<group>/`, outside every VM. Each publish is a
+  new, numbered version; turtles can't overwrite or delete.
+- **A group is a workflow:** all turtles in the same workflow share one group and can read everything in it. A turtle
+  running on its own has a private group. Nothing crosses groups unless the owner copies it.
+- Limits: 100 MB per file, 1 GB per group, 5 GB in total (adjustable within bounds).
+- Inside a turtle: `bt-artifact publish FILE [NAME]`, `bt-artifact list`, `bt-artifact fetch NAME [VERSION] [OUT]`.
 
 ## Failure handling
 | Situation | Behaviour |
 |---|---|
 | Central command VM exits | Restarted with backoff (2 s, doubling to 60 s) |
-| Supervisor stopped normally | Stops all turtles, shuts central command down cleanly (its data disk is unmounted) |
+| Supervisor stopped normally | Stops all turtles cleanly, shuts central command down cleanly (its data disk is unmounted). Workspaces are kept |
 | Supervisor crashes | systemd stops the remaining VMs and restarts the supervisor (up to 5 times in 5 minutes); leftover runtime files are removed at start |
 | Second supervisor started | Refuses to start |
 | Missing Firecracker, kernel or image | Refuses to start and says to run `./onboard.sh` |
 | `/dev/kvm` not usable, port 8770 in use | Refuses to start with the reason |
-| No free slot, not signed in, bad request | The request fails with a plain message; nothing is started |
+| No free slot, not enough memory or disk | Refused with a reason; central command queues it and retries in order |
+| Not signed in, bad request | The request fails with a plain message; nothing is started |
+| Service not delegated (per-VM limits unavailable) | Turtles still run, without per-VM cgroup limits; a warning is logged |
 
 ## Known limits
 - Firecracker runs without its `jailer` (which needs root at launch), so the Firecracker process itself is not
   confined by SELinux or seccomp beyond Firecracker's built-in filters.
 - Turtles currently reach the whole internet (but not this computer or the local network).
-- Nothing in a turtle persists after it stops except collected `/work` files. Durable workspaces, shared storage,
-  queueing and resource budgets are planned.
-- The number of turtles at once is capped by slots, not yet by memory.
+- "Idle" means no terminal activity. A turtle working silently for 30 minutes inside a long command is stopped too.
+- Admission counts configured memory, not memory in use, so mostly idle turtles leave RAM unused (deliberate on
+  8 GB).

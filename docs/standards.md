@@ -26,7 +26,10 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
 - Images become read-only VM disks. Don't rely on changing the image at run time.
 
 ## Inputs and outputs
-- Input files go into `/work` at launch.
+- A profile's input files are refreshed in `/work/inputs` each time its turtle starts. A job's go into `/work`.
+- `/work` is the turtle's durable workspace. Keep work there, not in `/tmp` (RAM, lost at stop).
+- Share files with the other turtles in the same workflow with `bt-artifact publish`; fetch theirs with
+  `bt-artifact fetch`.
 - Results are files the turtle writes to `/work`, or branches and pull requests in repositories it has write
   access to.
 - Merging into `main` needs the owner's approval.

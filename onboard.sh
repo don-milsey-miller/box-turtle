@@ -3,7 +3,7 @@
 # Safe to re-run: every step skips what is already done. See docs/onboarding.md.
 #
 #   ./onboard.sh                  set up or update; asks for sudo once if the system step is needed
-#   ./onboard.sh --slots N        number of turtles that can run at once (default 2; system step)
+#   ./onboard.sh --slots N        network slots: most turtles that can run at once (default 4; system step)
 #   ./onboard.sh --rebuild        rebuild the central command and turtle images even if unchanged
 #   ./onboard.sh --no-self-test   skip the final self-test
 #   ./onboard.sh --remove         stop and remove the service and the system network setup (keeps your data)
@@ -25,7 +25,7 @@ KERNEL_VERSION=6.1.155
 KERNEL_URL=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/x86_64/vmlinux-$KERNEL_VERSION
 KERNEL_SHA256=e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2
 
-SLOTS=2 REBUILD= SELFTEST=1 REMOVE= PURGE=
+SLOTS=4 REBUILD= SELFTEST=1 REMOVE= PURGE=
 while [ $# -gt 0 ]; do
   case "$1" in
     --slots) SLOTS=${2:?--slots needs a number}; shift ;;
@@ -85,9 +85,9 @@ mem=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
 [ "$mem" -ge 6800 ] && ok "memory ${mem} MB" || fail "memory ${mem} MB: 8 GB is the minimum"
 mkdir -p "$BT_HOME"; chmod 700 "$BT_HOME"
 free_gb=$(df -BG --output=avail "$BT_HOME" | tail -1 | tr -dc 0-9)
-if [ "$free_gb" -ge 20 ]; then ok "${free_gb} GB free disk"
-elif [ -f "$BT_HOME/mgmt/rootfs.ext4" ]; then warn "${free_gb} GB free disk (20 GB recommended)"
-else fail "${free_gb} GB free disk: 20 GB needed"; fi
+if [ "$free_gb" -ge 60 ]; then ok "${free_gb} GB free disk"
+elif [ -f "$BT_HOME/mgmt/rootfs.ext4" ]; then warn "${free_gb} GB free disk (60 GB recommended: each turtle workspace reserves 10 GB)"
+else fail "${free_gb} GB free disk: 60 GB needed (each turtle workspace reserves 10 GB)"; fi
 se=$(getenforce 2>/dev/null || echo unknown)
 [ "$se" = Enforcing ] && ok "SELinux enforcing" || warn "SELinux is $se (Box Turtle is designed for enforcing)"
 [ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] && ok "cgroups v2" || fail "cgroups v2 required"
@@ -171,6 +171,9 @@ StartLimitBurst=5
 Type=simple
 ExecStart=/usr/bin/python3 -I $BT_HOME/host/bt-supervisor.py run
 Environment=BT_HOME=$BT_HOME
+# Per-VM memory, CPU and process limits in child cgroups (no root); turtles yield CPU to the desktop
+Delegate=yes
+CPUWeight=50
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM

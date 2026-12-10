@@ -1,46 +1,57 @@
 #!/bin/sh
-# PID 1 inside a Box Turtle turtle microVM. Nothing persists: /agent and /tmp are RAM.
-# Kernel arguments (set by the host launcher):
+# PID 1 inside a Box Turtle turtle microVM.
+# Kernel arguments (set by the host supervisor):
 #   bt_mode=interactive|job|measure  bt_cred=inject|login  bt_tokens=1  bt_dns=<ip>  bt_rows/bt_cols
 #   bt_netcheck=<ip:port,...>  (self-test only) report whether each target accepts a TCP connection
-# GitHub (ADR 0012): if the seed disk has github-token/github-repos/gitconfig, repos are cloned into /work at boot and
-# the token is refreshed over vsock port 1026.
+# Disks (found by ext4 label): bt-work (/work: an instance's durable workspace, or a job's scratch disk),
+# bt-secrets (read-only seed: access token, prompts, GitHub token, inputs/). /agent and /tmp are RAM.
+# Host channels over vsock (CID 2): 1025 model token, 1026 GitHub token, 1027 shared files (bt-artifact),
+# 1029 sign-in hand-back (sign-in VMs only). The host answers only the ports it opened for this VM.
+# Clean stop: the host sends Ctrl+Alt+Del; this script stops Pi, unmounts /work and powers off.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /tmp
 arg() { tr ' ' '\n' < /proc/cmdline | sed -n "s/^$1=//p"; }
-poweroff_now() { sync; umount /tmp/secrets /work 2>/dev/null; echo b > /proc/sysrq-trigger; }
+CHILD=
+poweroff_now() { sync; umount /work 2>/dev/null; echo b > /proc/sysrq-trigger; }
+stop_now() {
+  echo "BT: stopping"
+  if [ -n "$CHILD" ]; then
+    kill -TERM -"$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
+    n=0; while kill -0 "$CHILD" 2>/dev/null && [ $n -lt 25 ]; do sleep 0.2; n=$((n+1)); done
+  fi
+  poweroff_now
+}
+echo 0 > /proc/sys/kernel/ctrl-alt-del   # Ctrl+Alt+Del from the host becomes SIGINT for PID 1
+trap stop_now INT TERM
 # Find a disk by its ext4 label (superblock offset 1024 + 120, 16 bytes); disk order can change between launches
 disk() { for d in /dev/vd[b-z]; do [ -b "$d" ] || continue
   [ "$(dd if="$d" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\000')" = "$1" ] && { echo "$d"; return; }; done; }
-WORK_DEV=$(disk bt-work); SECRETS_DEV=$(disk bt-secrets); AGENT_DEV=$(disk pi-agent)
+WORK_DEV=$(disk bt-work); SECRETS_DEV=$(disk bt-secrets)
 
-# Pi's agent directory: RAM only, unless the host attaches a persistent disk (label pi-agent)
-if [ -n "$AGENT_DEV" ]; then mount "$AGENT_DEV" /agent; else mount -t tmpfs -o mode=0700 tmpfs /agent; fi
+# Pi's agent directory: RAM only (credentials never touch a disk)
+mount -t tmpfs -o mode=0700 tmpfs /agent
 
-# Agent seed disk (label bt-secrets), built by the host in RAM for this run only.
-#   inject: copy its files into /agent (auth.json with an access token only, and a profile's APPEND_SYSTEM.md and
-#           AGENTS.md), then detach the disk.
-#   login:  /agent/auth.json links to the writable disk, so the host can collect the new sign-in afterwards.
+[ -n "$WORK_DEV" ] && mount -o noatime "$WORK_DEV" /work
+
+# Seed disk (read-only, built by the host in RAM for this run): copy into /agent; inputs/ go to /work/inputs
 if [ -n "$SECRETS_DEV" ]; then
   mkdir -p /tmp/secrets
-  if [ "$(arg bt_cred)" = login ]; then
-    mount -o nodev,nosuid,noexec "$SECRETS_DEV" /tmp/secrets
-    rm -f /agent/auth.json; ln -s /tmp/secrets/auth.json /agent/auth.json
-    echo "BT: credentials: sign-in mode (new sign-in is handed back to the host)"
-  else
-    mount -o ro,nodev,nosuid,noexec "$SECRETS_DEV" /tmp/secrets
-    cp -r /tmp/secrets/. /agent/ 2>/dev/null; rm -rf /agent/lost+found; chmod 600 /agent/auth.json 2>/dev/null
-    umount /tmp/secrets
-    chmod 600 /agent/github-token 2>/dev/null
-    echo "BT: credentials: $( [ -s /agent/auth.json ] && echo 'access token injected' || echo none)$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -s /agent/github-token ] && echo ', GitHub token')"
+  mount -o ro,nodev,nosuid,noexec "$SECRETS_DEV" /tmp/secrets
+  for f in /tmp/secrets/*; do
+    case "$(basename "$f")" in lost+found|inputs) ;; *) cp -r "$f" /agent/ ;; esac
+  done
+  if [ -d /tmp/secrets/inputs ] && [ -n "$WORK_DEV" ]; then
+    rm -rf /work/inputs; mkdir -p /work/inputs; cp -r /tmp/secrets/inputs/. /work/inputs/
   fi
+  umount /tmp/secrets
+  chmod 600 /agent/auth.json /agent/github-token 2>/dev/null
+  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -d /work/inputs ] && echo ', inputs')"
 fi
+[ "$(arg bt_cred)" = login ] && echo "BT: sign-in mode (the new sign-in is handed back to the host when Pi exits)"
 
-[ -n "$WORK_DEV" ] && mount "$WORK_DEV" /work
-
-# Token helper: ask the host for a fresh access token over vsock (CID 2, port 1025; the host answers only this) and
-# write it to /agent/auth.json under Pi's own lock directory. Pi re-reads auth.json before it would renew, so a
-# long-running Pi keeps working without ever holding a refresh token.
+# Token helper: ask the host for a fresh access token over vsock port 1025 and write it to /agent/auth.json under
+# Pi's own lock directory. Pi re-reads auth.json before it would renew, so a long-running Pi keeps working without
+# ever holding a refresh token. Same for the GitHub token (port 1026).
 if [ "$(arg bt_tokens)" = 1 ]; then
   (
     while true; do
@@ -62,15 +73,27 @@ if [ "$(arg bt_tokens)" = 1 ]; then
     done
   ) &
 fi
+
+# Home and Pi sessions live on /work, so tool caches (npm, git) are writable and an interrupted task can be resumed
+# (Pi's /resume). Sign-in VMs keep everything in RAM.
+if [ -n "$WORK_DEV" ] && [ "$(arg bt_cred)" != login ]; then
+  mkdir -p /work/.turtle/home /work/.turtle/sessions
+  export HOME=/work/.turtle/home PI_CODING_AGENT_SESSION_DIR=/work/.turtle/sessions
+else
+  mkdir -p /tmp/home; export HOME=/tmp/home
+fi
 export NODE_OPTIONS=--no-network-family-autoselection   # IPv4-only VM; Node's IPv6/IPv4 racing fails on slow links
-export HOME=/root PATH=/opt/turtle/node_modules/.bin:/usr/local/bin:/usr/bin:/bin TERM=xterm-256color
+export PATH=/opt/turtle/node_modules/.bin:/usr/local/bin:/usr/bin:/bin TERM=xterm-256color
 export PI_CODING_AGENT_DIR=/agent PI_SKIP_VERSION_CHECK=1
 export GIT_CONFIG_GLOBAL=/agent/gitconfig GH_CONFIG_DIR=/agent/gh   # the root disk is read-only
 dns=$(arg bt_dns)
 if [ -n "$dns" ]; then echo "nameserver $dns" > /tmp/resolv.conf; mount --bind /tmp/resolv.conf /etc/resolv.conf; fi
+# The image has no /etc/hosts entries (container runtimes add them at run time); without them `localhost` doesn't resolve
+printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n127.0.1.1\tturtle\n' > /tmp/hosts; mount --bind /tmp/hosts /etc/hosts
+hostname turtle 2>/dev/null
 echo "BT: boot-done uptime=$(cut -d' ' -f1 /proc/uptime)s ip=$(awk '/32 host/{print f} {f=$2}' /proc/net/fib_trie | sort -u | grep -v '^127' | tr '\n' ' ')"
 
-# Clone the profile's GitHub repositories into /work (the token is used through the git credential helper)
+# Clone the profile's GitHub repositories into /work (skipped if already there: the workspace is durable)
 if [ -s /agent/github-repos ] && [ -n "$WORK_DEV" ]; then
   while read -r repo; do
     [ -n "$repo" ] || continue
@@ -95,13 +118,23 @@ case "$(arg bt_mode)" in
   interactive)
     stty -F /dev/ttyS0 rows "$(arg bt_rows)" cols "$(arg bt_cols)" 2>/dev/null
     echo "BT: starting pi (/quit stops the VM)"
-    setsid sh -c 'exec pi </dev/ttyS0 >/dev/ttyS0 2>&1'
+    setsid sh -c 'exec pi </dev/ttyS0 >/dev/ttyS0 2>&1' &
+    CHILD=$!
+    wait "$CHILD"
+    if [ "$(arg bt_cred)" = login ]; then
+      if [ -s /agent/auth.json ]; then socat -u -T 20 OPEN:/agent/auth.json VSOCK-CONNECT:2:1029 2>/dev/null
+      else echo '{}' | socat -u -T 20 - VSOCK-CONNECT:2:1029 2>/dev/null; fi
+    fi
     echo "BT: pi exited, powering off"; poweroff_now ;;
   job)
-    # One task from /work/task.txt, answer printed to the console, then power off
+    # One task from /work/task.txt; the answer goes to the console; /work is published as result.tar
     echo "BT: job start"
-    pi -p "$(cat /work/task.txt)" </dev/null >/tmp/job.out 2>&1; rc=$?
+    pi -p "$(cat /work/task.txt)" </dev/null >/tmp/job.out 2>&1 &
+    CHILD=$!
+    wait "$CHILD"; rc=$?
     sed 's/^/BT-OUT: /' /tmp/job.out
+    tar -C /work --exclude=./.turtle --exclude=./lost+found -cf /tmp/result.tar . 2>/dev/null &&
+      bt-artifact publish /tmp/result.tar result.tar >/dev/null 2>&1 || echo "BT: could not publish result.tar"
     echo "BT: job exit=$rc uptime=$(cut -d' ' -f1 /proc/uptime)s"
     poweroff_now ;;
   *)
@@ -111,6 +144,5 @@ case "$(arg bt_mode)" in
     while true; do
       sleep 5; i=$((i+5))
       echo "BT: t=${i}s guest $(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}/^Cached/{c=$2}END{printf "used=%dMB cache=%dMB of %dMB", (t-a)/1024, c/1024, t/1024}' /proc/meminfo)"
-      for d in /proc/[0-9]*; do r=$(awk '/VmRSS/{print int($2/1024)}' $d/status 2>/dev/null); [ "${r:-0}" -ge 5 ] && echo "BT:    proc $(cat $d/comm) rss=${r}MB"; done
     done ;;
 esac
