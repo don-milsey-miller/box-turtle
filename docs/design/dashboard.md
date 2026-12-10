@@ -1,0 +1,142 @@
+# Dashboard: navigation and first-run experience
+
+> Status: draft for review (issue #5). Describes what each page shows and how a first-time user gets to a running
+> turtle. Visual style is not decided here. Building the pages is issues #6 to #9; workflows are #10 and #11.
+
+Concept mockup (a visual reference, not a specification): [dashboard-concept.png](dashboard-concept.png).
+
+## Principles
+- **Plain language.** "Turtle", "profile", "workflow", "workspace", "shared files". No VM ids, slots, cgroups or
+  vsock on main screens; those live under **Advanced** sections.
+- **Two separate states for every turtle**, always shown as words, never colour alone:
+  - **Turtle** (the virtual machine): Queued, Starting, Running, Stopping, Stopped, Failed.
+  - **Task**: Idle, Working, Waiting for you, Done, Failed.
+- **Connections**: Connected, Not connected, Needs attention.
+- **What needs you comes first.** A "Needs your attention" block appears at the top of Overview and Activity only
+  when a person must act (sign-in, access, approval, a blocker turtles couldn't solve). Routine retries and turtles
+  helping each other stay in Activity history.
+- **"Waiting for you" also reaches you outside the page** (owner, 2026-12-10): a desktop notification and a sound,
+  saying which turtle needs what; clicking it opens that turtle. Routine events never notify.
+- **The terminal is first-class.** Every running turtle has an **Open terminal** action that shows Pi's own
+  interface. There is no separate chat in the dashboard.
+- **Basic first, advanced folded.** Forms show what most people need; the rest is behind "Show advanced options".
+- **Accessible.** Real buttons, links and labelled fields; 44 px targets for primary actions; text contrast at least
+  4.5:1; works at phone width (the menu stacks above the page).
+
+## Navigation
+A persistent left menu: **Overview, Turtles, Workflows, Connections, Activity, Settings**. Its footer shows system
+status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 GB"), linking to Settings.
+
+## Pages
+
+### Overview
+- **Needs your attention** (only when non-empty): who, what they need in their own words, the workflow, and the
+  action (usually **Open terminal**).
+- **Counts:** turtles (running/stopped), workflows running, tasks done in the last 24 hours, items needing you. Each
+  links to its page.
+- **Active workflow:** its steps left to right with each step's task state; the conditional return ("If tests fail,
+  back to Developer, at most 3 rounds, then ask me").
+- **Turtles:** running first, then stopped; name, role, turtle state, task, time, Open terminal / Stop / Start.
+- **Side column:** quick actions (Start a turtle, Create a profile, Assign a task, Build a workflow), connection
+  status, recent activity.
+
+### Turtles
+- Tabs: **Turtles** (the ones that exist) and **Profiles** (reusable roles).
+- **Turtles:** table of name, profile, turtle state (with Queued showing why: "waiting for memory"), task, workflow,
+  workspace use, actions. Filter: All, Running, Stopped, Needs attention.
+- **Profiles:** cards with name, Example/Custom, one-line role, access summary, Start / Edit / Duplicate. Import and
+  export a profile as a file (for an optional coding agent to draft one).
+- **New profile** opens the profile editor.
+
+### Turtle detail (from any turtle name)
+- Header: name, **Turtle** and **Task** states side by side, workflow; actions **Open terminal**, Assign a task, Stop
+  (Start when stopped; starting may queue).
+- What it is asking, when it waits for you.
+- **Terminal** opens in the page, with Full window; closing it leaves the turtle running; `/quit` stops it.
+- Current task with steps so far; this turtle's activity.
+- Side: role (links to profile), turtle (running time, when it will stop, workspace use), shared files of its
+  workflow, access (and that it can't merge to main), **Advanced** (VM id, memory, CPUs, slot, image, console log).
+
+### Profile editor
+- **Basic:** name, role in one line, responsibilities, instructions (added to Pi's own), connections (ChatGPT always;
+  GitHub repositories with read only or read and write).
+- **Approval:** widening access (a new repository, read to write) shows what it allows and needs an explicit
+  "I approve this access" before saving. Turtles can never widen their own access.
+- **Advanced:** project rules (`AGENTS.md`), input files (to `/work/inputs`), memory (automatic 512 MB, or more),
+  model (ChatGPT subscription), workspace size, export, import, duplicate, delete.
+- Errors appear next to the field, in words that say how to fix them.
+- Save, **Save and start**, Cancel. Changes apply at the next start.
+
+### Workflows (planned: #10, #11)
+- List of workflows; the selected one as steps with arrows, each step showing its task and turtle state; the
+  conditional return drawn as its own labelled line.
+- Selecting a step shows: profile, who it hands to when done, what happens if it gets stuck.
+- Run controls: start with a goal, pause. Empty state offers the example "Plan, build, test".
+- Turtles in one workflow share files and can message each other; nothing crosses between workflows.
+
+### Connections
+- One card per service: **ChatGPT subscription**, **GitHub**, **Backup repository** (planned, #14).
+- Each card: state, what it's used for and by which profiles, actions (Sign in again / Disconnect; choose
+  repositories on GitHub), and a folded "How it works".
+- Not connected: numbered setup steps. Needs attention: what broke and the one action that fixes it.
+- Secrets are never shown.
+
+### Activity
+- **Needs you** block on top (same rule as Overview).
+- History in plain language with time and kind; filters: All, Turtles, Workflows, Connections, System.
+- **Export diagnostics** saves detailed logs (secrets removed, kept 30 days on this computer) as a file. Nothing is
+  sent anywhere automatically. No live view of turtles' conversations.
+
+### Settings
+- **Resources: Automatic.** Memory for turtles in use of the budget, disk free, how many turtles can run at once,
+  the fixed 30-minute idle stop, and what happens when full (queue). When launches waited for a slot while memory had
+  room, say how many more would fit and the command to allow them.
+- **Manual limits (advanced):** memory kept for the desktop, largest turtle, shared file limits; out-of-range values
+  are corrected with an explanation; "Back to automatic".
+- **Backup** (planned, #14), **Dashboard access**, **About this installation** (versions, self-test, diagnostics).
+
+## Tasks and hand-offs
+- Work reaches a turtle as a **task**: from you (**Assign a task** on a turtle) or from another turtle in the same
+  workflow (a hand-off). A task carries what the turtle needs to move forward: what to do, a note, and references
+  to shared files, pull requests or links.
+- **Delivery starts the turtle** (owner, 2026-12-10). A stopped turtle is started with the task and its context as
+  its first message, in a fresh conversation. If there isn't enough memory or a free slot right then, the turtle
+  goes into the **resource queue** and starts as soon as resources free up. Nothing is dropped.
+- A running turtle takes the task next; the turtle page shows "Waiting tasks: N" with who sent each one.
+- Task states as above (Idle, Working, Waiting for you, Done, Failed); a queued start shows Turtle: Queued with the
+  reason ("waiting for memory").
+- Hand-offs are allowed only within a workflow and are recorded in Activity.
+
+## First run
+1. `./onboard.sh` finishes and prints the dashboard address. The first visit signs the browser in (app-url).
+2. **Overview** shows a **Get started** checklist instead of empty panels: this computer is ready (done), connect
+   ChatGPT, connect GitHub, start your first turtle. Each item has one button. The list stays until done
+   or hidden.
+3. **Setup flow** (Back/Next, can be left at any step):
+   1. **Welcome:** what a turtle is, in two sentences; the checks onboarding already passed.
+   2. **ChatGPT:** why, then four numbered steps with the sign-in terminal shown in the page; "Connected" when done.
+   3. **GitHub (required, owner 2026-12-10):** why (turtles keep and share their work in your repositories), what it
+      allows, and that merging stays the user's decision; numbered setup steps. No skip: **Next** stays unavailable
+      until GitHub is connected (as for ChatGPT in step 2).
+   4. **First turtle:** pick an example (**Planner**, **Developer**, **Tester**) or a blank profile; name and role are
+      pre-filled and editable; everything else uses safe defaults.
+   5. **Start:** what happens next (workspace kept, stops after 30 minutes idle, `/quit`), then **Start and open
+      terminal**, which lands on the turtle's detail page with the terminal open.
+4. Empty states elsewhere explain the concept and offer the next action (Turtles: "See example profiles";
+   Activity: "What your turtles do will appear here").
+
+## From today's dashboard
+| Today | Becomes |
+|---|---|
+| Profiles tab | Turtles → Profiles, profile editor |
+| Turtles tab (running microVMs) | Turtles → Turtles, turtle detail, Overview |
+| Jobs & history | Activity (history), turtle detail (task) |
+| Terminal tab | Terminal inside turtle detail (plus full window) |
+| Sign-in tab | Connections |
+| Slots/memory line | Menu footer, Settings → Resources |
+
+## Open questions for review
+- Example profiles: is Planner / Developer / Tester the right first set?
+- How the notification is delivered: the browser (only while a dashboard tab is open) or the host desktop (works
+  with the browser closed, needs a narrow new supervisor request). Proposed: both, decided in #9.
+- "Assign a task": a short text box on the turtle (non-conversational) in addition to the terminal, as #8 proposes?

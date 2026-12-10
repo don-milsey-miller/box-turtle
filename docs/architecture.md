@@ -2,6 +2,7 @@
 
 > Status: draft. Describes the intended design. Each part is marked **current** (works today) or **planned**.
 > Interfaces and failure handling: [host-interface.md](host-interface.md).
+> Dashboard pages and first-run experience: [design/dashboard.md](design/dashboard.md).
 
 ## Overview
 Box Turtle runs on one Linux computer (the **host**) for one person. Three parts:

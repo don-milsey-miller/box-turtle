@@ -55,7 +55,7 @@ on Box Turtle for isolation.** Give turtles only tasks, files and repositories y
   inside another virtual machine (nested virtualization).
 - **One `sudo` step during setup** to create the network devices turtles use. Everyday use needs no root.
 - A ChatGPT subscription that Pi can sign in with. Models run in the cloud, not on your computer.
-- Optional: a GitHub account, for turtles that work on your repositories.
+- A GitHub account. Connecting it is part of setup: turtles keep and share their work in repositories you choose.
 
 Windows and macOS are not supported.
 

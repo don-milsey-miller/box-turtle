@@ -9,7 +9,7 @@ done, and re-running it is also how you update.
 - **Hardware virtualization** turned on in the firmware settings (Intel VT-x or AMD-V), so `/dev/kvm` exists.
 - 8 GB RAM, a 64-bit x86-64-v3 CPU, **60 GB free disk** (each turtle workspace reserves 10 GB).
 - An account with `sudo`, used **once** for the system step.
-- A ChatGPT subscription for the model.
+- A ChatGPT subscription for the model, and a GitHub account.
 
 ## Set up
 ```bash
@@ -38,7 +38,12 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 3. On the **Sign-in** tab, choose **Sign in**. Pi opens in the Terminal tab: type `/login`, choose
    **OpenAI (ChatGPT subscription)**, enter the code it shows at OpenAI in your browser, then type `/quit`. The
    sign-in is stored on this computer, never in central command.
-4. Run `./onboard.sh` again to run the self-test.
+4. Connect GitHub: create the Box Turtle GitHub App, install it on only the repositories turtles may use, and give
+   Box Turtle its key. This is a required setup step. Until the dashboard's Connections page does it for you (#6),
+   give the key on the command line:
+   `python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id <APP ID> --key <downloaded .pem file>`
+   (when GitHub creates the app, turn webhooks off and allow Contents, Pull requests and Issues read and write).
+5. Run `./onboard.sh` again to run the self-test.
 
 ## Options
 | Option | Use |
