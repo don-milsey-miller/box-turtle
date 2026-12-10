@@ -10,7 +10,7 @@ const QUEUE_REASONS = new Set(['no_slot', 'memory']);
 const DONE_GRACE_MS = 2 * 60 * 1000;   // a finished turtle stays up this long before it may give way to queued work
 const NAME_MAX = 60;
 
-module.exports = function turtles({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB }) {
+module.exports = function turtles({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev = () => {} }) {
   db.exec(`
 CREATE TABLE IF NOT EXISTS turtles (id TEXT PRIMARY KEY, name TEXT NOT NULL, profile_id TEXT NOT NULL, instance_id TEXT,
   grp TEXT, created INTEGER, last_done INTEGER);
@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const n = checkName(name || prof.name);
     const id = newId(n);
     t.insert.run(id, n, prof.id, 'g-' + id.slice(0, 38), Date.now());
+    ev('turtle', `Created turtle ${n} from the profile ${prof.name}`, { turtle_id: id });
     return id;
   }
   // The profile's first turtle (created when a profile is started for the first time)
@@ -127,7 +128,10 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const task = t.active.get(id, ...ACTIVE);
     if (task && task.state !== 'blocked') return deliver(task, rows, cols);
     const r = await launch(tu, rows, cols, task ? assignmentOf(task, true) : null);
-    if (r.ok) { t.dequeue.run(id); t.runInsert.run(r.id, tu.name, task ? 'task' : 'profile', task ? task.title : '', 'running', Date.now()); }
+    if (r.ok) {
+      t.dequeue.run(id); t.runInsert.run(r.id, tu.name, task ? 'task' : 'profile', task ? task.title : '', 'running', Date.now());
+      ev('turtle', task ? `${tu.name} started again, still waiting for you on "${task.title}"` : `${tu.name} started`, { turtle_id: id, task_id: task && task.id });
+    }
     else if (QUEUE_REASONS.has(r.reason)) { t.enqueue.run(id, null, rows || 40, cols || 140, Date.now(), r.reason); return { ok: true, queued: true, reason: r.reason, message: r.error }; }
     return r;
   }
@@ -145,17 +149,20 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     t.taskState.run('starting', null, task.id);
     const r = await launch(tu, rows, cols, assignmentOf(task, task.delivered === 1));
     if (r.ok) {
+      ev('task', task.delivered ? `${tu.name} resumed "${task.title}"` : `${tu.name} started "${task.title}"`, { turtle_id: tu.id, task_id: task.id });
       t.taskStarted.run('working', Date.now(), r.id, task.id);
       t.dequeue.run(tu.id);
       t.runInsert.run(r.id, tu.name, 'task', task.title, 'running', Date.now());
       return r;
     }
     if (QUEUE_REASONS.has(r.reason)) {
+      if (!t.queuedFor.get(tu.id)) ev('task', `"${task.title}" is waiting for ${r.reason === 'memory' ? 'memory' : 'a free slot'} to start on ${tu.name}`, { turtle_id: tu.id, task_id: task.id });
       t.taskState.run('queued', null, task.id);
       t.enqueue.run(tu.id, task.id, rows || 40, cols || 140, Date.now(), r.reason);
       return { ok: true, queued: true, reason: r.reason, message: r.error };
     }
     t.taskState.run(task.delivered ? 'interrupted' : 'queued', `Couldn't start: ${r.error}`, task.id);
+    ev('task', `${tu.name} couldn't start "${task.title}": ${r.error}`, { level: 'problem', turtle_id: tu.id, task_id: task.id });
     return r;
   }
 
@@ -169,6 +176,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const ttl = (String(title || '').trim() || msg.split('\n')[0]).slice(0, 120);
     const taskId = 't-' + crypto.randomBytes(6).toString('hex');
     t.taskInsert.run(taskId, id, ttl, msg, 'queued', Date.now());
+    ev('task', `Assigned "${ttl}" to ${tu.name}`, { turtle_id: id, task_id: taskId });
     const r = await deliver(t.taskGet.get(taskId), rows, cols);
     return { ...r, task: taskId };
   }
@@ -177,6 +185,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const task = t.taskGet.get(taskId);
     if (!task || !ACTIVE.includes(task.state)) throw new TurtleError('That task is not active.');
     t.taskFinish.run('cancelled', null, Date.now(), taskId);
+    ev('task', `Cancelled "${task.title}" (${(t.get.get(task.turtle_id) || {}).name || 'turtle'})`, { turtle_id: task.turtle_id, task_id: taskId });
     const q1 = t.queuedFor.get(task.turtle_id);
     if (q1 && q1.task_id === taskId) t.dequeue.run(task.turtle_id);
     const vm = await runningVm(t.get.get(task.turtle_id));
@@ -195,6 +204,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     }
     if (tu.grp) await sup({ op: 'artifact_delete', group: tu.grp });
     t.dequeue.run(id); t.tasksDel.run(id); t.del.run(id);
+    ev('turtle', `Deleted turtle ${tu.name} and its workspace`);
     return { ok: true };
   }
 
@@ -204,17 +214,28 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     for (const e of r.events || []) {
       const task = t.taskGet.get(e.task);
       if (!task || !['working', 'blocked', 'starting'].includes(task.state)) continue;
-      if (e.state === 'blocked') t.taskState.run('blocked', e.message, task.id);
-      else {
+      const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
+      if (e.state === 'blocked') {
+        t.taskState.run('blocked', e.message, task.id);
+        ev('task', `${name} needs you on "${task.title}": ${e.message}`, { level: 'attention', turtle_id: task.turtle_id, task_id: task.id });
+      } else {
         t.taskFinish.run(e.state, e.message, e.time || Date.now(), task.id);
         t.setDone.run(Date.now(), task.turtle_id);
+        ev('task', e.state === 'done' ? `${name} finished "${task.title}": ${e.message}` : `${name} couldn't do "${task.title}": ${e.message}`,
+          { level: e.state === 'done' ? 'info' : 'problem', turtle_id: task.turtle_id, task_id: task.id });
       }
     }
   }
   // Called when a VM's run ends: a task it was running is interrupted (resumable), not lost
-  function vmEnded(vmId, note) {
+  function vmEnded(vmId, note, instance) {
     const task = t.taskByVm.get(vmId);
-    if (task) t.taskState.run('interrupted', note || 'The turtle stopped before the task was reported done.', task.id);
+    const tu = instance ? t.byInstance.get(instance) : task ? t.get.get(task.turtle_id) : null;
+    if (task) {
+      t.taskState.run('interrupted', note || 'The turtle stopped before the task was reported done.', task.id);
+      ev('task', `${tu ? tu.name : 'A turtle'} stopped before finishing "${task.title}"${note ? ` (${note})` : ''}; Resume continues it`, { turtle_id: task.turtle_id, task_id: task.id });
+    } else if (tu) {
+      ev('turtle', `${tu.name} stopped${note ? `: ${note}` : ''}`, { turtle_id: tu.id });
+    }
   }
 
   let draining = false;
@@ -248,6 +269,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     if (candidates.length) {
       const { v, tu } = candidates[0];
       console.log(`BT-MGMT: stopping ${tu.name} (finished its task) to make room for queued work`);
+      ev('turtle', `Stopped ${tu.name} (its task was finished) to make room for work waiting in the queue`, { turtle_id: tu.id });
       await sup({ op: 'stop', id: v.id });
     }
   }
@@ -279,8 +301,20 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   }
   const nameForInstance = (instance) => { const tu = instance && t.byInstance.get(instance); return tu ? { id: tu.id, name: tu.name } : null; };
 
-  return { TurtleError, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, drain,
-    rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); t.rename.run(checkName(name, id), id); return { ok: true }; },
+  const st2 = {
+    doneSince: db.prepare("SELECT count(*) AS n FROM tasks WHERE state = 'done' AND finished >= ?"),
+    activeAll: db.prepare(`SELECT k.*, tu.name AS turtle_name FROM tasks k JOIN turtles tu ON tu.id = k.turtle_id
+      WHERE k.state IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY k.created`),
+    anyDone: db.prepare("SELECT 1 FROM tasks WHERE state = 'done' LIMIT 1"),
+  };
+  function overview() {
+    return { done24: st2.doneSince.get(Date.now() - 24 * 3600 * 1000).n, anyDone: !!st2.anyDone.get(),
+      active: st2.activeAll.all(...ACTIVE).map((k) => ({ id: k.id, title: k.title, state: k.state, report: k.report,
+        turtle_id: k.turtle_id, turtle_name: k.turtle_name, started: k.started, created: k.created })) };
+  }
+
+  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, drain,
+    rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); const n = checkName(name, id); t.rename.run(n, id); ev('turtle', `Renamed ${tu.name} to ${n}`, { turtle_id: id }); return { ok: true }; },
     ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),
     nameForInstance, ACTIVE };
 };

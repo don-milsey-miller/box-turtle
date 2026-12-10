@@ -18,8 +18,8 @@ Runs on the host as the user (systemd --user). It:
 
 Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016.
 """
-import asyncio, base64, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, socket, \
-    subprocess, sys, tempfile, time, tty, fcntl
+import asyncio, base64, collections, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, \
+    socket, subprocess, sys, tempfile, time, tty, fcntl
 
 API_VERSION = 2
 
@@ -69,8 +69,52 @@ TASK_RE = re.compile(r"^t-[0-9a-f]{12}$")
 TASK_STATES = ("done", "blocked", "failed")   # what a turtle may report about its task (bt-task)
 
 
+LOG_RING = collections.deque(maxlen=3000)   # recent log lines for the dashboard's diagnostics export
+
+
 def log(*a):
-    print(time.strftime("%H:%M:%S"), *a, flush=True)
+    line = " ".join(str(x) for x in a)
+    LOG_RING.append(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
+    print(time.strftime("%H:%M:%S"), line, flush=True)
+
+
+def versions():
+    """Software versions for the dashboard's About section (no secrets)."""
+    out = {"api": API_VERSION}
+    try:
+        out["firecracker"] = subprocess.run([FIRECRACKER, "--version"], capture_output=True, text=True, timeout=5).stdout.split("\n")[0].strip()
+    except Exception:
+        pass
+    try:
+        out["kernel"] = os.path.basename(os.path.realpath(KERNEL))
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(TURTLES, "pi-base", "models.json")) as fh:
+            out["pi"] = json.load(fh).get("pi")
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+NOTIFY_ICON = os.path.join(HERE, "icon.png")
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def desktop_notify(title, body, sound):
+    """Show a GNOME notification (and play its sound) on the owner's desktop. Text is plain and bounded."""
+    args = ["notify-send", "--app-name=Box Turtle", "--urgency=normal"]
+    if os.path.exists(NOTIFY_ICON):
+        args.append(f"--icon={NOTIFY_ICON}")
+    subprocess.run(args + ["--", title, body], timeout=10, capture_output=True)
+    if sound:
+        for cmd in (["canberra-gtk-play", "-i", "message-new-instant", "-d", "Box Turtle"],
+                    ["pw-play", "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"]):
+            try:
+                if subprocess.run(cmd, timeout=10, capture_output=True).returncode == 0:
+                    break
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                continue
 
 
 def load_module(name, path):
@@ -441,6 +485,7 @@ class Supervisor:
         self.inst_lock = asyncio.Lock()
         self.gh_states = {}         # single-use GitHub manifest states -> expiry (time.time())
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
+        self.notify_times = []      # recent desktop notifications (rate limit)
         self.cred_problem = None    # last rejected renewal: the sign-in needs the owner's attention
 
     def cred_issue(self, out, minutes):
@@ -1317,6 +1362,27 @@ class Supervisor:
         log(f"GitHub App {r['app']} created and its key stored on this host")
         return {"ok": True, **r}
 
+    async def notify(self, req):
+        """A desktop notification for the owner (central command asks when no dashboard tab is open).
+        Plain text only, bounded, at most one every 5 seconds and 30 an hour."""
+        title, body = req.get("title"), req.get("body") or ""
+        if not isinstance(title, str) or not isinstance(body, str):
+            return {"ok": False, "error": "title and body must be text"}
+        title, body = CONTROL_CHARS.sub(" ", title)[:80].strip(), CONTROL_CHARS.sub(" ", body)[:300].strip()
+        if not title:
+            return {"ok": False, "error": "empty title"}
+        now = time.time()
+        self.notify_times = [x for x in self.notify_times if now - x < 3600]
+        if len(self.notify_times) >= 30 or (self.notify_times and now - self.notify_times[-1] < 5):
+            return {"ok": False, "error": "too many notifications; try again shortly"}
+        self.notify_times.append(now)
+        try:
+            await asyncio.to_thread(desktop_notify, title, body, req.get("sound") is True)
+        except Exception as e:
+            return {"ok": False, "error": f"couldn't show a notification: {e}"}
+        log(f"desktop notification: {title}")
+        return {"ok": True}
+
     async def handle_control(self, reader, writer):
         try:
             line = await asyncio.wait_for(reader.readline(), 30)
@@ -1333,6 +1399,7 @@ class Supervisor:
                         "slots": {"total": len(tap_slots()), "free": self.free_slots()},
                         "api": API_VERSION, "host": host_memory(), "capacity": self.capacity_report(),
                         "models": turtle_models(), "tools": list(PI_TOOLS),
+                        "limit_bounds": limit_bounds(host_memory()["mem_total_mb"]),
                         "limits": self.limits}
             elif op == "launch":
                 resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance", "assignment")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
@@ -1354,6 +1421,20 @@ class Supervisor:
                 resp = await self.artifact_control(op, req)
             elif op == "set_limits":
                 resp = self.set_limits(req.get("limits") if isinstance(req.get("limits"), dict) else {})
+            elif op == "notify":
+                resp = await self.notify(req)
+            elif op == "diagnostics":
+                resp = {"ok": True, "log": list(LOG_RING), "versions": await asyncio.to_thread(versions)}
+            elif op == "versions":
+                resp = {"ok": True, "versions": await asyncio.to_thread(versions)}
+            elif op == "reset_limits":
+                try:
+                    os.unlink(LIMITS_FILE)
+                except FileNotFoundError:
+                    pass
+                self.limits = clamp_limits({}, host_memory()["mem_total_mb"])
+                log("limits reset to automatic")
+                resp = {"ok": True, "limits": self.limits}
             elif op == "selftest":
                 resp = await self.selftest()
             elif op == "github_protection":
