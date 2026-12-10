@@ -62,6 +62,9 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")
 ID_RE = re.compile(r"^[a-z0-9-]{1,40}$")
 INST_RE = re.compile(r"^i-[0-9a-f]{8}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+PI_TOOLS = ("read", "bash", "edit", "write", "grep", "find", "ls")   # Pi's built-in tools a profile may choose
 
 
 def log(*a):
@@ -133,6 +136,39 @@ def turtle_names():
     if not os.path.isdir(TURTLES):
         return []
     return sorted(n for n in os.listdir(TURTLES) if NAME_RE.match(n) and os.path.isfile(os.path.join(TURTLES, n, "rootfs.ext4")))
+
+
+def turtle_models(turtle="pi-base"):
+    """Model ids Pi knows for OpenAI in this image (written by onboard.sh), for the profile editor's suggestions."""
+    try:
+        with open(os.path.join(TURTLES, turtle, "models.json")) as fh:
+            ids = json.load(fh).get("models", [])
+        return [m for m in ids if isinstance(m, str) and MODEL_RE.match(m)][:200]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def pi_settings(raw):
+    """Validate a profile's Pi settings; returns the settings.json content (None when there's nothing to set)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("settings must be an object")
+    out = {"defaultProvider": "openai"}
+    model, thinking, tools = raw.get("model"), raw.get("thinking"), raw.get("tools")
+    if model:
+        if not isinstance(model, str) or not MODEL_RE.match(model):
+            raise ValueError("model: letters, digits, . _ - (up to 80)")
+        out["defaultModel"] = model
+    if thinking:
+        if thinking not in THINKING:
+            raise ValueError(f"thinking must be one of {', '.join(THINKING)}")
+        out["defaultThinkingLevel"] = thinking
+    if tools is not None:
+        if not isinstance(tools, list) or any(t not in PI_TOOLS for t in tools) or len(set(tools)) != len(tools):
+            raise ValueError(f"tools must be a list of {', '.join(PI_TOOLS)}")
+        out["defaultTools"] = [t for t in PI_TOOLS if t in tools]
+    return out
 
 
 def host_memory():
@@ -637,7 +673,11 @@ class Supervisor:
                     gh = {"repos": btgithub.check_repos(gh.get("repos")), "access": gh["access"]}
                 except btgithub.GitHubError as e:
                     return {"ok": False, "error": f"GitHub: {e}"}
-            profile = {**profile, "github": gh or None}
+            try:
+                settings = pi_settings(profile.get("settings"))
+            except ValueError as e:
+                return {"ok": False, "error": f"profile {e}"}
+            profile = {**profile, "github": gh or None, "pi_settings": settings}
         if mode == "job" and (not isinstance(task, str) or not task.strip() or len(task) > LIMITS["task_max"]):
             return {"ok": False, "error": f"a job needs a task of 1..{LIMITS['task_max']} characters"}
         if mode == "job" or profile is not None:
@@ -695,6 +735,9 @@ class Supervisor:
                     if (profile.get(k) or "").strip():
                         with open(os.path.join(sdir, fname), "w") as fh:
                             fh.write(profile[k])
+                if profile.get("pi_settings"):
+                    with open(os.path.join(sdir, "settings.json"), "w") as fh:
+                        json.dump(profile["pi_settings"], fh)
                 if profile.get("github"):
                     gh = profile["github"]
                     try:
@@ -1236,6 +1279,7 @@ class Supervisor:
                         "vms": [t.summary() for t in self.turtles.values() if t.ended is None],
                         "slots": {"total": len(tap_slots()), "free": self.free_slots()},
                         "api": API_VERSION, "host": host_memory(), "capacity": self.capacity_report(),
+                        "models": turtle_models(), "tools": list(PI_TOOLS),
                         "limits": self.limits}
             elif op == "launch":
                 resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
@@ -1257,6 +1301,11 @@ class Supervisor:
                 resp = self.set_limits(req.get("limits") if isinstance(req.get("limits"), dict) else {})
             elif op == "selftest":
                 resp = await self.selftest()
+            elif op == "github_protection":
+                try:
+                    resp = {"ok": True, "repos": await asyncio.to_thread(btgithub.protection, req.get("repos"))}
+                except btgithub.GitHubError as e:
+                    resp = {"ok": False, "error": str(e)}
             elif op == "github_manifest":
                 resp = self.github_manifest()
             elif op == "github_convert":

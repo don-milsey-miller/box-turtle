@@ -1,0 +1,162 @@
+// Turtle profiles: storage, validation, the instructions a turtle gets, access approval, examples, import/export.
+// See dev ADR 0019 and docs/profile-format.md.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+const FORMAT = 'box-turtle-profile';
+const FORMAT_VERSION = 1;
+const MAX_TEXT = 100000;
+const MAX_ROLE = 200;
+const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+const DEFAULT_TOOLS = ['read', 'bash', 'edit', 'write'];
+const DEFAULT_MEM = 512;
+const DEFAULT_WORKSPACE_GB = 10;
+const MODEL_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const FILE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+const EXAMPLES_DIR = path.join(__dirname, 'examples');
+// Something wrong with what the person (or an imported file) gave: answered with HTTP 400 and the message
+class InputError extends Error {}
+
+function migrate(db) {
+  const cols = () => db.prepare('PRAGMA table_info(profiles)').all().map((c) => c.name);
+  for (const col of ['role TEXT', 'responsibilities TEXT', 'instructions TEXT', 'info_sources TEXT', 'model TEXT',
+    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT']) {
+    if (!cols().includes(col.split(' ')[0])) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
+  }
+  // Profiles from before #7: description becomes the role, the role prompt becomes the instructions
+  db.exec(`UPDATE profiles SET role = coalesce(description, ''), instructions = coalesce(append_system, ''),
+           kind = 'custom' WHERE kind IS NULL`);
+  db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
+}
+
+const text = (v, max, label) => {
+  if (v == null) return '';
+  if (typeof v !== 'string' || v.length > max) throw new InputError(`${label}: text up to ${max} characters.`);
+  return v;
+};
+
+// Validate a profile as sent by the editor or an import. Returns the clean fields.
+function check(b) {
+  const name = String(b.name || '').trim();
+  if (!name || name.length > 60) throw new InputError('Name: 1 to 60 characters.');
+  const mem = b.mem_mb == null || b.mem_mb === '' ? DEFAULT_MEM : Number(b.mem_mb);
+  if (!Number.isInteger(mem) || mem < 128 || mem > 4096) throw new InputError('Memory: 128 to 4096 MB.');
+  const ws = b.workspace_gb == null || b.workspace_gb === '' ? DEFAULT_WORKSPACE_GB : Number(b.workspace_gb);
+  if (!Number.isInteger(ws) || ws < 1 || ws > 50) throw new InputError('Workspace: 1 to 50 GB.');
+  const model = String(b.model || '').trim();
+  if (model && !MODEL_RE.test(model)) throw new InputError('Model: letters, digits, dots, dashes and underscores only.');
+  const thinking = String(b.thinking || '');
+  if (thinking && !THINKING.includes(thinking)) throw new InputError(`Thinking: one of ${THINKING.join(', ')}.`);
+  const tools = b.tools == null ? DEFAULT_TOOLS : b.tools;
+  if (!Array.isArray(tools) || tools.some((t) => !TOOLS.includes(t))) throw new InputError(`Tools: choose from ${TOOLS.join(', ')}.`);
+  const reposIn = Array.isArray(b.github_repos) ? b.github_repos : String(b.github_repos || '').split(/[\s,]+/);
+  const repos = [...new Set(reposIn.map((r) => String(r).trim()).filter(Boolean))].sort();
+  if (repos.length > 20) throw new InputError('GitHub: at most 20 repositories per profile.');
+  for (const r of repos) if (!REPO_RE.test(r)) throw new InputError(`GitHub: "${r}" is not owner/name.`);
+  return {
+    name, mem, workspace_gb: ws, model, thinking, tools: TOOLS.filter((t) => tools.includes(t)),
+    role: text(b.role, MAX_ROLE, 'Role').trim(),
+    responsibilities: text(b.responsibilities, MAX_TEXT, 'Responsibilities'),
+    instructions: text(b.instructions, MAX_TEXT, 'Instructions'),
+    info_sources: text(b.info_sources, MAX_TEXT, 'Where to find information'),
+    agents_md: text(b.agents_md, MAX_TEXT, 'AGENTS.md'),
+    github_repos: repos, github_access: repos.length ? (b.github_access === 'read' ? 'read' : 'write') : '',
+  };
+}
+
+const reposOf = (row) => (row && row.github_repos ? row.github_repos.split('\n').filter(Boolean) : []);
+
+// What a change would add: repositories not granted before, or read → write. Anything here needs the owner's approval.
+function expansion(oldRow, p) {
+  const before = new Set(reposOf(oldRow));
+  const added = p.github_repos.filter((r) => !before.has(r));
+  const toWrite = p.github_access === 'write' && (!oldRow || oldRow.github_access !== 'write') ? p.github_repos.filter((r) => before.has(r)) : [];
+  const writeNew = p.github_access === 'write' ? added : [];
+  return { added, toWrite, writeNew, any: added.length > 0 || toWrite.length > 0 };
+}
+
+function describeExpansion(e, access) {
+  const parts = [];
+  if (e.added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to ${e.added.join(', ')}`);
+  if (e.toWrite.length) parts.push(`write access (push branches, open pull requests) to ${e.toWrite.join(', ')}`);
+  return `This gives turtles from this profile ${parts.join(' and ')}. They still can't push to or merge into main.`;
+}
+
+// The instructions added to Pi's system prompt (APPEND_SYSTEM.md). Fresh context per task (D9); D6 rules.
+function composeSystem(row) {
+  const sec = (title, body) => (body && body.trim() ? `\n## ${title}\n${body.trim()}\n` : '');
+  const repos = reposOf(row);
+  const access = row.github_access === 'read' ? 'read only' : 'read and write (branches and pull requests)';
+  return `# Your role: ${row.name}\n${(row.role || '').trim()}\n`
+    + sec('Responsibilities', row.responsibilities)
+    + sec('How to work', row.instructions)
+    + sec('Where to find information', row.info_sources)
+    + `
+## Box Turtle rules (always apply)
+- You are a Box Turtle turtle: an AI agent with one role, running in your own virtual machine.
+- Each task starts with a fresh conversation. Don't rely on memory of earlier work: look things up in your workspace,
+  your shared files and your repositories.
+- Your workspace is /work. It is kept between runs; /tmp is not. Your profile's input files are in /work/inputs.
+- Share files with the other turtles in your workflow: \`bt-artifact publish FILE\`; see theirs with \`bt-artifact list\`
+  and \`bt-artifact fetch NAME\`.
+- Never push to or merge into a repository's main branch. Work on a new branch and open a pull request; a person
+  reviews and merges it.
+- Try to solve problems yourself first. Ask the person only for what you can't get yourself: access, passwords,
+  approvals, or a decision only they can make.
+- GitHub repositories you may use: ${repos.length ? `${repos.join(', ')} (${access}; cloned into /work)` : 'none'}.
+`;
+}
+
+function settingsOf(row) {
+  const tools = row.tools ? JSON.parse(row.tools) : DEFAULT_TOOLS;
+  return { model: row.model || '', thinking: row.thinking || '', tools };
+}
+
+// ---------- examples ----------
+function loadExamples() {
+  let names = [];
+  try { names = fs.readdirSync(EXAMPLES_DIR).filter((f) => f.endsWith('.json')).sort(); } catch { return []; }
+  return names.map((f) => {
+    const d = JSON.parse(fs.readFileSync(path.join(EXAMPLES_DIR, f), 'utf8'));
+    return { id: f.replace(/\.json$/, ''), ...parseExport(d) };
+  });
+}
+
+// ---------- export / import (format box-turtle-profile, version 1) ----------
+function toExport(row, files) {
+  const s = settingsOf(row);
+  return {
+    format: FORMAT, version: FORMAT_VERSION,
+    profile: {
+      name: row.name, role: row.role || '', responsibilities: row.responsibilities || '', instructions: row.instructions || '',
+      info_sources: row.info_sources || '', agents_md: row.agents_md || '',
+      model: s.model, thinking: s.thinking, tools: s.tools, mem_mb: row.mem_mb || DEFAULT_MEM, workspace_gb: row.workspace_gb || DEFAULT_WORKSPACE_GB,
+      github: { repos: reposOf(row), access: row.github_access || '' },
+      files: files.map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') })),
+    },
+  };
+}
+
+function parseExport(d) {
+  if (!d || typeof d !== 'object' || d.format !== FORMAT) throw new InputError(`Not a Box Turtle profile (expected "format": "${FORMAT}").`);
+  if (d.version !== FORMAT_VERSION) throw new InputError(`Unsupported profile version ${d.version} (this Box Turtle reads version ${FORMAT_VERSION}).`);
+  const p = d.profile || {};
+  const fields = check({ ...p, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access });
+  const files = [];
+  let total = 0;
+  for (const f of Array.isArray(p.files) ? p.files : []) {
+    if (!f || !FILE_RE.test(f.name || '') || f.name === 'task.txt') throw new InputError(`Bad file name: ${f && f.name}`);
+    const data = Buffer.from(String(f.b64 || ''), 'base64');
+    total += data.length;
+    if (total > 10 * 1024 * 1024) throw new InputError('Profile files are limited to 10 MB in total.');
+    files.push({ name: f.name, data });
+  }
+  if (files.length > 50) throw new InputError('At most 50 files per profile.');
+  return { fields, files };
+}
+
+module.exports = { InputError, migrate, check, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
+  reposOf, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };

@@ -1,0 +1,27 @@
+{
+  "format": "box-turtle-profile",
+  "version": 1,
+  "profile": {
+    "name": "",
+    "role": "",
+    "responsibilities": "",
+    "instructions": "",
+    "info_sources": "",
+    "agents_md": "",
+    "model": "",
+    "thinking": "",
+    "tools": [
+      "read",
+      "bash",
+      "edit",
+      "write"
+    ],
+    "mem_mb": 512,
+    "workspace_gb": 10,
+    "github": {
+      "repos": [],
+      "access": ""
+    },
+    "files": []
+  }
+}

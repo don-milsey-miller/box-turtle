@@ -9,6 +9,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { WebSocketServer } = require('ws');
+const P = require('./profiles.js');
 
 const PORT = 8080;
 const SUP = { host: '127.0.0.1', port: 9000 };
@@ -45,6 +46,7 @@ for (const col of ['github_repos TEXT', 'github_access TEXT', 'instance_id TEXT'
   const name = col.split(' ')[0];
   if (!db.prepare('PRAGMA table_info(profiles)').all().some((c) => c.name === name)) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
 }
+P.migrate(db);
 const q = {
   insert: db.prepare('INSERT INTO runs (id, turtle, mode, task, status, created) VALUES (?, ?, ?, ?, ?, ?)'),
   running: db.prepare("SELECT id FROM runs WHERE status = 'running'"),
@@ -54,7 +56,7 @@ const q = {
                     substr(answer, 1, 300) AS answer FROM runs ORDER BY created DESC LIMIT 200`),
   get: db.prepare('SELECT id, turtle, mode, task, status, created, finished, exit_code, answer, console, files_list, note FROM runs WHERE id = ?'),
   tar: db.prepare('SELECT files_tar FROM runs WHERE id = ?'),
-  profList: db.prepare(`SELECT p.id, p.name, p.description, p.mem_mb, p.updated,
+  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated,
       (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count,
       (SELECT reason FROM queue qu WHERE qu.profile_id = p.id) AS queued
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
@@ -63,8 +65,16 @@ const q = {
   queued: db.prepare('SELECT * FROM queue ORDER BY created'),
   dequeue: db.prepare('DELETE FROM queue WHERE profile_id = ?'),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
-  profInsert: db.prepare('INSERT INTO profiles (id, name, description, append_system, agents_md, mem_mb, github_repos, github_access, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
-  profUpdate: db.prepare('UPDATE profiles SET name = ?, description = ?, append_system = ?, agents_md = ?, mem_mb = ?, github_repos = ?, github_access = ?, updated = ? WHERE id = ?'),
+  profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
+    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+  profUpdate: db.prepare(`UPDATE profiles SET name = ?, description = ?, role = ?, responsibilities = ?, instructions = ?,
+    info_sources = ?, agents_md = ?, mem_mb = ?, workspace_gb = ?, model = ?, thinking = ?, tools = ?, github_repos = ?,
+    github_access = ?, updated = ? WHERE id = ?`),
+  profByName: db.prepare('SELECT id FROM profiles WHERE lower(name) = lower(?)'),
+  profByExample: db.prepare('SELECT id FROM profiles WHERE example_id = ?'),
+  metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
+  metaSet: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
   profDelete: db.prepare('DELETE FROM profiles WHERE id = ?'),
   filesOf: db.prepare('SELECT name, size FROM profile_files WHERE profile_id = ? ORDER BY name'),
   filesData: db.prepare('SELECT name, data FROM profile_files WHERE profile_id = ? ORDER BY name'),
@@ -75,21 +85,43 @@ const q = {
 };
 const FILE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 const slug = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-function checkProfile(b) {
-  const name = String(b.name || '').trim();
-  if (!name || name.length > 60) throw new Error('Name: 1 to 60 characters.');
-  for (const k of ['append_system', 'agents_md', 'description']) {
-    if (b[k] != null && (typeof b[k] !== 'string' || b[k].length > MAX_PROMPT)) throw new Error(`${k}: text up to ${MAX_PROMPT} characters.`);
-  }
-  const mem = Number(b.mem_mb || DEFAULT_MEM);
-  if (!Number.isInteger(mem) || mem < 128 || mem > 4096) throw new Error('Memory: 128 to 4096 MB.');
-  const repos = String(b.github_repos || '').split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
-  if (repos.length > 20) throw new Error('GitHub: at most 20 repositories per profile.');
-  for (const r of repos) if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(r)) throw new Error(`GitHub: "${r}" is not owner/name.`);
-  const access = repos.length ? (b.github_access === 'read' ? 'read' : 'write') : '';
-  return { name, description: b.description || '', append_system: b.append_system || '', agents_md: b.agents_md || '', mem,
-    github_repos: [...new Set(repos)].join('\n'), github_access: access };
+// ---------- profiles (see profiles.js) ----------
+function newProfileId(name) {
+  let id = slug(name) || 'profile';
+  if (!/^[a-z0-9]/.test(id)) id = 'p-' + id;
+  const base = id.slice(0, 36);
+  for (let i = 2; q.profGet.get(id); i++) id = `${base}-${i}`;
+  return id;
 }
+function uniqueName(name) {
+  let n = name.slice(0, 60);
+  for (let i = 2; q.profByName.get(n); i++) n = `${name.slice(0, 54)} (${i})`;
+  return n;
+}
+function insertProfile(p, kind = 'custom', exampleId = null) {
+  const id = newProfileId(p.name), now = Date.now();
+  q.profInsert.run(id, p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
+    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now);
+  return id;
+}
+function insertFiles(id, files) { for (const f of files) q.fileUpsert.run(id, f.name, f.data, f.data.length); }
+function approvalNeeded(oldRow, p, approved) {
+  const e = P.expansion(oldRow, p);
+  if (!e.any || approved === true) return null;
+  return { ok: false, needs_approval: true, error: P.describeExpansion(e, p.github_access), expansion: e };
+}
+// Built-in examples are added once (skipping a name already in use); "Add example profiles" adds missing ones later.
+function addExamples() {
+  const added = [];
+  for (const ex of P.loadExamples()) {
+    if (q.profByExample.get(ex.id) || q.profByName.get(ex.fields.name)) continue;
+    const id = insertProfile(ex.fields, 'example', ex.id);
+    insertFiles(id, ex.files);
+    added.push(ex.fields.name);
+  }
+  return added;
+}
+if (!q.metaGet.get('examples_seeded')) { addExamples(); q.metaSet.run('examples_seeded', String(Date.now())); }
 
 // ---------- supervisor client ----------
 // One request per connection: send a JSON line, read a JSON line back.
@@ -151,17 +183,19 @@ function tarNames(buf) {
 const groupOf = (pid) => 'p-' + pid.slice(0, 38);
 function profileLaunch(prof, rows, cols) {
   const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
+  const repos = P.reposOf(prof);
   return sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
     rows, cols, files, instance: prof.instance_id,
-    profile: { id: prof.id, name: prof.name, append_system: prof.append_system || '', agents_md: prof.agents_md || '',
-      github: prof.github_repos ? { repos: prof.github_repos.split('\n').filter(Boolean), access: prof.github_access || 'write' } : null } });
+    profile: { id: prof.id, name: prof.name, append_system: P.composeSystem(prof), agents_md: prof.agents_md || '',
+      settings: P.settingsOf(prof),
+      github: repos.length ? { repos, access: prof.github_access || 'write' } : null } });
 }
 async function ensureInstance(prof) {
   if (prof.instance_id) {
     const l = await sup({ op: 'instance_list' });
     if ((l.instances || []).some((i) => i.id === prof.instance_id)) return prof;
   }
-  const r = await sup({ op: 'instance_create', size_gb: WORKSPACE_GB, group: groupOf(prof.id) });
+  const r = await sup({ op: 'instance_create', size_gb: prof.workspace_gb || WORKSPACE_GB, group: groupOf(prof.id) });
   if (!r.ok) throw new Error(r.error || 'could not create the workspace');
   q.setInstance.run(r.instance.id, prof.id);
   return { ...prof, instance_id: r.instance.id };
@@ -275,7 +309,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/status') {
       const [list, cred] = await Promise.all([sup({ op: 'list' }), sup({ op: 'cred_status' })]);
       return send(res, 200, { ok: true, turtles: list.turtles || [], vms: list.vms || [], slots: list.slots, cred: cred,
-        capacity: list.capacity || null });
+        capacity: list.capacity || null, models: list.models || [], tools: list.tools || P.TOOLS,
+        mem_max: (list.limits && list.limits.vm_mem_max_mb) || 2048 });
     }
     if (req.method === 'POST' && url.pathname === '/api/launch') {
       const b = await readJson(req);
@@ -305,24 +340,59 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all() });
     if (req.method === 'POST' && url.pathname === '/api/profiles') {
       const b = await readJson(req);
-      const p = checkProfile(b);
+      const p = P.check(b);
       const now = Date.now();
       if (b.id) {
-        if (!q.profGet.get(b.id)) return send(res, 404, { ok: false, error: 'no such profile' });
-        q.profUpdate.run(p.name, p.description, p.append_system, p.agents_md, p.mem, p.github_repos, p.github_access, now, b.id);
+        const old = q.profGet.get(b.id);
+        if (!old) return send(res, 404, { ok: false, error: 'no such profile' });
+        const other = q.profByName.get(p.name);
+        if (other && other.id !== b.id) return send(res, 400, { ok: false, field: 'name', error: `Another profile is already called "${p.name}". Choose a different name.` });
+        const need = approvalNeeded(old, p, b.approve_access);
+        if (need) return send(res, 409, need);
+        q.profUpdate.run(p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
+          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, b.id);
         return send(res, 200, { ok: true, id: b.id });
       }
-      let id = slug(p.name) || 'profile';
-      if (!/^[a-z0-9]/.test(id)) id = 'p-' + id;
-      for (let i = 2; q.profGet.get(id); i++) id = `${slug(p.name).slice(0, 36)}-${i}`;
-      q.profInsert.run(id, p.name, p.description, p.append_system, p.agents_md, p.mem, p.github_repos, p.github_access, now, now);
-      return send(res, 200, { ok: true, id });
+      if (q.profByName.get(p.name)) return send(res, 400, { ok: false, field: 'name', error: `Another profile is already called "${p.name}". Choose a different name.` });
+      const need = approvalNeeded(null, p, b.approve_access);
+      if (need) return send(res, 409, need);
+      return send(res, 200, { ok: true, id: insertProfile(p) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/profiles/examples') return send(res, 200, { ok: true, added: addExamples() });
+    if (req.method === 'POST' && url.pathname === '/api/profiles/import') {
+      const b = await readJson(req);
+      const { fields, files } = P.parseExport(b.data);
+      fields.name = uniqueName(fields.name);
+      const need = approvalNeeded(null, fields, b.approve_access);
+      if (need) return send(res, 409, need);
+      const id = insertProfile(fields);
+      insertFiles(id, files);
+      return send(res, 200, { ok: true, id, name: fields.name });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/github/protection') {
+      const repos = (url.searchParams.get('repos') || '').split(',').filter(Boolean);
+      if (!repos.length) return send(res, 200, { ok: true, repos: [] });
+      return send(res, 200, await sup({ op: 'github_protection', repos }, 60000));
     }
     if ((m = url.pathname.match(/^\/api\/profiles\/([a-z0-9-]{1,40})(\/[a-z-\/]+)?$/))) {
       const id = m[1], sub = m[2] || '';
       const prof = q.profGet.get(id);
       if (!prof) return send(res, 404, { ok: false, error: 'no such profile' });
-      if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, profile: { ...prof, files: q.filesOf.all(id) } });
+      if (req.method === 'GET' && sub === '') {
+        return send(res, 200, { ok: true, profile: { ...prof, ...P.settingsOf(prof), github_repos: P.reposOf(prof), files: q.filesOf.all(id) } });
+      }
+      if (req.method === 'GET' && sub === '/export') {
+        const body = JSON.stringify(P.toExport(prof, q.filesData.all(id)), null, 2);
+        res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${id}.box-turtle-profile.json"`, 'cache-control': 'no-store' });
+        return res.end(body);
+      }
+      if (req.method === 'POST' && sub === '/duplicate') {
+        // A copy never inherits GitHub access: granting it to the new profile needs its own approval
+        const p = P.check({ ...prof, ...P.settingsOf(prof), mem_mb: prof.mem_mb, name: uniqueName(`${prof.name} (copy)`), github_repos: [] });
+        const nid = insertProfile(p);
+        insertFiles(nid, q.filesData.all(id));
+        return send(res, 200, { ok: true, id: nid, name: p.name });
+      }
       if (req.method === 'POST' && sub === '/delete') {
         if (prof.instance_id) {
           const r = await sup({ op: 'instance_delete', id: prof.instance_id });
@@ -372,7 +442,7 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
-    return send(res, 502, { ok: false, error: String(e.message || e) });
+    return send(res, e instanceof P.InputError ? 400 : 502, { ok: false, error: String(e.message || e) });
   }
 });
 

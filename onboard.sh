@@ -150,6 +150,17 @@ ln -sfn "vmlinux-$KERNEL_VERSION" "$BT_HOME/runtime/kernel/vmlinux"
 # ---------------------------------------------------------------- 4. images
 step "4/7 Images"
 bash "$ROOT/scripts/build-image.sh" pi-base $REBUILD
+# The model ids Pi knows for OpenAI, for the profile editor's suggestions (read from the image, so they always match)
+MODELS=$BT_HOME/turtles/pi-base/models.json
+if [ ! -s "$MODELS" ] || [ "$BT_HOME/turtles/pi-base/rootfs.ext4" -nt "$MODELS" ]; then
+  podman run --rm --network none localhost/bt-turtle-pi-base:latest node -e '
+    const m = require("/opt/turtle/node_modules/@earendil-works/pi-ai/dist/models.generated.js");
+    const o = (m.MODELS || m.default || {}).openai || {};
+    const ids = Object.keys(o).filter((k) => /^[A-Za-z0-9._-]{1,80}$/.test(k) && !/luna|image|tts|whisper|embed|audio|realtime|search|healthcare/i.test(k));
+    process.stdout.write(JSON.stringify({ provider: "openai", models: ids.sort() }));' > "$MODELS.tmp" \
+    && mv -f "$MODELS.tmp" "$MODELS" && echo "  pi-base: $(python3 -c "import json;print(len(json.load(open(\"$MODELS\"))[\"models\"]))") model ids listed" \
+    || { rm -f "$MODELS.tmp"; warn "could not list Pi's models (the profile editor won't suggest model ids)"; }
+fi
 bash "$ROOT/scripts/build-image.sh" central $REBUILD
 
 # ---------------------------------------------------------------- 5. service

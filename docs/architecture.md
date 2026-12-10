@@ -36,15 +36,23 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 | **Onboarding** | `onboard.sh`: checks the computer, runs the single `sudo` step, downloads Firecracker and the guest kernel (pinned, checksummed), builds images, installs the supervisor, checks sign-in, runs a self-test. See [onboarding.md](onboarding.md) | Current |
 
 ## Profiles and turtles
-- A **profile** is a reusable definition: name, description, role prompt (added to Pi's system prompt), `AGENTS.md`,
-  input files, memory size, and the connections and repositories it may use.
+- A **profile** is a reusable definition. Basic: name, role, responsibilities, instructions, where to find
+  information, and connections (ChatGPT always; GitHub repositories with read or write access). Advanced: `AGENTS.md`,
+  input files, model, thinking level, Pi's tools, memory and workspace size. File format:
+  [profile-format.md](profile-format.md). Current.
+- Box Turtle assembles the turtle's instructions from the basic fields plus fixed rules (fresh context per task, where
+  things live, never push to or merge into main, when to ask the person). Model, thinking and tools become Pi's
+  `settings.json`. Current.
+- **Access needs approval:** adding a repository or changing read to write asks the owner to approve; imports and
+  duplicates can't grant themselves access. A guard in every turtle refuses pushes to main; the profile editor warns
+  when main isn't protected on GitHub (GitHub Free can't protect private repositories). Current.
 - A **turtle** is a running instance of a profile. A profile's changes apply to turtles started afterwards.
 - **VM state and task state are separate:** a turtle's VM can be starting, running or stopped; its task can be
   idle, working, waiting for you, done or failed.
 - Current: each profile has one durable instance on the host (its workspace); starting it while it runs opens its
   terminal. Planned: several instances per profile.
-- Built-in example profiles (planned: Planner, Developer, Tester) can be copied and edited. Custom profiles are
-  supported.
+- Built-in example profiles **Planner, Developer, Tester** are added on first start; they can be edited, duplicated
+  and re-added. Custom profiles can be created, imported and exported. Current.
 - Each new assignment starts with fresh model context. A turtle is told where relevant information lives and
   fetches what it needs, within its access. Pi's earlier sessions stay on the workspace, so an interrupted task can
   be resumed (`/resume`).

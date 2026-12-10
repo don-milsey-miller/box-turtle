@@ -11,7 +11,7 @@ limited to their profile's repositories and access level. See docs/architecture.
 
 Files (mode 600, folder 700): ~/.config/box-turtle/credentials/github-app.pem, github-app.json
 """
-import base64, calendar, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import base64, calendar, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 CRED_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "box-turtle", "credentials")
 KEY = os.path.join(CRED_DIR, "github-app.pem")
@@ -214,6 +214,33 @@ def mint(repos, access):
     tok = mint_raw(conf, repos, access)
     _cache[key] = tok
     return tok
+
+
+def protection(repos):
+    """For each repository: its default branch and whether GitHub protects it (classic branch protection or a ruleset
+    that requires pull requests or restricts updates). Box Turtle's own push guard is only a guard (ADR 0019)."""
+    conf = load_conf()
+    repos = check_repos(repos, conf)
+    tok = mint_raw(conf, repos, "read")["token"]
+    out = []
+    for r in repos:
+        info = _api("GET", f"/repos/{r}", f"token {tok}")
+        branch = info.get("default_branch") or "main"
+        b = _api("GET", f"/repos/{r}/branches/{urllib.parse.quote(branch, safe='')}", f"token {tok}")
+        protectable, kinds = True, set()
+        try:
+            rules = _api("GET", f"/repos/{r}/rules/branches/{urllib.parse.quote(branch, safe='')}", f"token {tok}")
+            kinds = {x.get("type") for x in rules if isinstance(x, dict)}
+        except GitHubError as e:
+            # GitHub Free: private repositories can't have branch protection or rulesets ("Upgrade to GitHub Pro")
+            if getattr(e, "http", None) not in (403, 404):
+                raise
+            protectable = bool(b.get("protected"))
+        protected = bool(b.get("protected")) or bool(kinds & {"pull_request", "update", "non_fast_forward"})
+        out.append({"repo": r, "branch": branch, "protected": protected, "private": bool(info.get("private")),
+                    "protectable": protected or protectable,
+                    "settings_url": f"https://github.com/{r}/settings/rules"})
+    return out
 
 
 def identity():

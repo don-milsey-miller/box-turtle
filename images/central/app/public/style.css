@@ -95,3 +95,23 @@ button.small.go { color: var(--accent); border-color: var(--accent); }
 .note { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 10px 0; background: var(--bg); border-radius: 0 6px 6px 0; }
 .repo-list { list-style: none; padding: 0; margin: 8px 0 0; columns: 2 200px; column-gap: 16px; }
 .repo-list li { padding: 2px 0; break-inside: avoid; overflow-wrap: anywhere; }
+
+/* profile editor (#7) */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+.small-link { font-size: 12px; margin-left: 4px; }
+fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+legend { padding: 0 6px; font-weight: 600; color: var(--fg); }
+label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); font-size: 14px; }
+.inline-group { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.repo-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 12px; max-height: 180px;
+  overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin: 6px 0; background: var(--bg); }
+.approve { border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
+.approve p { margin: 6px 0; }
+.field-err { color: var(--bad); font-size: 13px; min-height: 0; }
+#profile-advanced > summary { cursor: pointer; color: var(--accent); padding: 4px 0; }
+.adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 10px; }
+.adv-grid .wide, .adv-grid fieldset.wide { grid-column: 1 / -1; }
+#profile-form .card-head { grid-column: 1 / -1; }
+#profile-form .wide { grid-column: 1 / -1; }
+.field-err:empty { display: none; }
