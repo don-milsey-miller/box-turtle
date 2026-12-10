@@ -400,6 +400,18 @@ class Supervisor:
         self.limits = clamp_limits(self.load_limits_file(), host_memory()["mem_total_mb"])
         self.capacity = self.load_capacity()
         self.inst_lock = asyncio.Lock()
+        self.gh_states = {}         # single-use GitHub manifest states -> expiry (time.time())
+        self.cred_problem = None    # last rejected renewal: the sign-in needs the owner's attention
+
+    def cred_issue(self, out, minutes):
+        """Issue a turtle auth.json; remember a rejected sign-in (code 4) so the dashboard can say so."""
+        try:
+            btcred.cmd_issue(out, minutes)
+            self.cred_problem = None
+        except btcred.CredError as e:
+            if e.code == 4:
+                self.cred_problem = str(e)
+            raise
 
     # ---------------- limits and capacity ----------------
     @staticmethod
@@ -659,9 +671,9 @@ class Supervisor:
             os.makedirs(sdir), os.makedirs(wdir)
             if mode != "login":
                 try:
-                    await asyncio.to_thread(btcred.cmd_issue, os.path.join(sdir, "auth.json"), 45)
+                    await asyncio.to_thread(self.cred_issue, os.path.join(sdir, "auth.json"), 45)
                 except btcred.CredError as e:
-                    raise RuntimeError("not signed in: use the Sign-in page first" if e.code == 3 else f"credentials: {e}")
+                    raise RuntimeError("ChatGPT is not connected: sign in on the Connections page first" if e.code == 3 else f"credentials: {e}")
             if inst is None:
                 seed = os.path.join(TURTLES, turtle, "work-seed")
                 if os.path.isdir(seed):
@@ -804,7 +816,7 @@ class Supervisor:
             fd, tmp = tempfile.mkstemp(dir=RT, prefix=f"token-{t.id}-")
             os.close(fd)
             try:
-                await asyncio.to_thread(btcred.cmd_issue, tmp, LIMITS["token_min_minutes"])
+                await asyncio.to_thread(self.cred_issue, tmp, LIMITS["token_min_minutes"])
                 with open(tmp, "rb") as fh:
                     writer.write(fh.read())
                 await writer.drain()
@@ -861,6 +873,7 @@ class Supervisor:
                     t.note = "no sign-in was made"
                 else:
                     await asyncio.to_thread(btcred.cmd_import, tmp)
+                    self.cred_problem = None
                     t.note = "sign-in stored on the host"
             except btcred.CredError as e:
                 t.note = f"sign-in not stored: {e}"
@@ -1184,6 +1197,30 @@ class Supervisor:
             return {"ok": True}
         return {"ok": False, "error": "unknown op"}
 
+    def github_manifest(self):
+        """A manifest for creating the Box Turtle GitHub App from the dashboard, with a single-use state (1 hour)."""
+        now = time.time()
+        self.gh_states = {k: v for k, v in self.gh_states.items() if v > now}
+        if len(self.gh_states) >= 10:
+            return {"ok": False, "error": "too many GitHub setups started; wait an hour or finish one"}
+        state = secrets.token_urlsafe(24)
+        self.gh_states[state] = now + 3600
+        base = f"http://{RELAY[0]}:{RELAY[1]}/connections/github"
+        m = btgithub.manifest(f"{base}/callback", f"{base}/installed", secrets.token_hex(3))
+        return {"ok": True, "post_url": f"https://github.com/settings/apps/new?state={state}", "manifest": json.dumps(m)}
+
+    async def github_convert(self, req):
+        """GitHub sent the browser back with a one-time code. Only a state this host issued is accepted (once)."""
+        state, code = req.get("state"), req.get("code")
+        if not isinstance(state, str) or self.gh_states.pop(state, 0) < time.time():
+            return {"ok": False, "error": "this GitHub setup link has expired or was already used; start again"}
+        try:
+            r = await asyncio.to_thread(btgithub.convert, code)
+        except btgithub.GitHubError as e:
+            return {"ok": False, "error": f"GitHub: {e}"}
+        log(f"GitHub App {r['app']} created and its key stored on this host")
+        return {"ok": True, **r}
+
     async def handle_control(self, reader, writer):
         try:
             line = await asyncio.wait_for(reader.readline(), 30)
@@ -1220,6 +1257,18 @@ class Supervisor:
                 resp = self.set_limits(req.get("limits") if isinstance(req.get("limits"), dict) else {})
             elif op == "selftest":
                 resp = await self.selftest()
+            elif op == "github_manifest":
+                resp = self.github_manifest()
+            elif op == "github_convert":
+                resp = await self.github_convert(req)
+            elif op == "github_disconnect":
+                resp = {"ok": True, **btgithub.disconnect()}
+                log("GitHub App forgotten on this host")
+            elif op == "cred_disconnect":
+                removed = await asyncio.to_thread(btcred.remove)
+                self.cred_problem = None
+                log("model sign-in removed from this host" if removed else "model sign-in: nothing to remove")
+                resp = {"ok": True, "removed": removed}
             elif op == "github_status":
                 try:
                     resp = {"ok": True, **(await asyncio.to_thread(btgithub.status_info))}
@@ -1227,7 +1276,7 @@ class Supervisor:
                     resp = {"ok": False, "error": str(e)}
             elif op == "cred_status":
                 try:
-                    resp = {"ok": True, **btcred.status_info()}
+                    resp = {"ok": True, **btcred.status_info(), "needs_attention": self.cred_problem}
                 except btcred.CredError as e:
                     resp = {"ok": False, "error": str(e)}
             else:

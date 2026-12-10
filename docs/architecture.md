@@ -56,12 +56,18 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   their activity recorded. There is no chat interface in central command; you talk to a turtle in its terminal.
 
 ## Credentials and connections
-- **Model:** your ChatGPT subscription, signed in once with a device code. The **host** keeps the long-lived
-  refresh token and renews it. Each turtle gets only a short-lived access token (about 1 hour), renewed by the host
-  over a vsock channel that answers nothing but token requests, so turtles can run for hours. Current.
-- **GitHub:** a GitHub App you create and install on only the repositories turtles may use. The host keeps the
-  App's private key. A profile lists repositories and an access level (read or write); at launch the turtle gets a
-  1-hour token limited to exactly those repositories. Current.
+- Managed on the dashboard's **Connections** page: connected, not connected, needs attention; connect, reconnect and
+  disconnect. Secrets are never shown or sent to central command. Current.
+- **Model:** your ChatGPT subscription, signed in once with Pi's own "OpenAI (ChatGPT subscription)" sign-in (an
+  open-source client registering itself as "Pi"), inside a sign-in turtle that hands the result back to the host
+  over its own channel. The **host** keeps the long-lived refresh token and renews it. Each turtle gets only a
+  short-lived access token (about 1 hour), renewed by the host over a vsock channel that answers nothing but token
+  requests, so turtles can run for hours. A rejected renewal shows as "needs attention". Current.
+  OpenAI hasn't published terms for this use by open-source agents; check its current terms if that matters to you.
+- **GitHub:** a GitHub App created from the dashboard with GitHub's manifest flow (no webhooks; contents, pull
+  requests and issues), installed on only the repositories turtles may use. GitHub returns a one-time code that only
+  the host exchanges for the app's private key, which stays on the host. A profile lists repositories and an access
+  level (read or write); at launch the turtle gets a 1-hour token limited to exactly those repositories. Current.
 - Default is no access: a profile gets only the connections and repositories you grant it.
 - Merging into `main` needs your approval. Planned: branch-based work, with testing against a specific commit
   before you merge.

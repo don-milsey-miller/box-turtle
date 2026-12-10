@@ -10,17 +10,42 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 20px;
-  border-bottom: 1px solid var(--line); background: var(--card); }
-h1 { font-size: 18px; margin: 0; }
-nav { display: flex; flex-wrap: wrap; gap: 4px; }
-.tab { background: none; border: 1px solid transparent; color: var(--fg); padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
-.tab.active { border-color: var(--line); background: var(--bg); font-weight: 600; }
-.badge { margin-left: auto; font-size: 12px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+/* shell: left navigation + page; the menu stacks above the page on narrow screens */
+.shell { display: flex; flex-wrap: wrap; min-height: 100vh; }
+.sidenav { flex: 1 1 200px; max-width: 240px; display: flex; flex-direction: column; gap: 18px; padding: 18px 12px;
+  background: var(--card); border-right: 1px solid var(--line); }
+.sidenav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.sidenav ul a { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border-radius: 6px;
+  color: var(--fg); text-decoration: none; border: 1px solid transparent; }
+.sidenav ul a:hover { background: var(--bg); }
+.sidenav ul a[aria-current="page"] { background: var(--bg); border-color: var(--line); font-weight: 700; }
+.brand { display: flex; flex-direction: column; padding: 4px 12px; color: var(--fg); text-decoration: none; }
+.brand-name { font-size: 17px; font-weight: 700; } .brand-sub { font-size: 12px; color: var(--muted); }
+.sysbox { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 8px; color: var(--fg); text-decoration: none; font-size: 13px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); display: inline-block; }
+@media (max-width: 700px) { .sidenav { max-width: none; border-right: 0; border-bottom: 1px solid var(--line); }
+  .sidenav ul { flex-direction: row; flex-wrap: wrap; } .sysbox { margin-top: 0; } }
+h1 { font-size: 26px; margin: 0 0 4px; } h1:focus { outline: none; } h1 small { font-size: 14px; font-weight: normal; color: var(--muted); }
+.lead { margin: 0 0 18px; max-width: 760px; }
+.badge { font-size: 12px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .badge.ok { color: var(--ok); border-color: var(--ok); } .badge.bad { color: var(--bad); border-color: var(--bad); }
-main { padding: 16px 20px 40px; max-width: 1200px; }
-.panel { display: none; } .panel.active { display: block; }
+main { flex: 999 1 560px; min-width: 0; padding: 24px 28px 48px; max-width: 1240px; }
+.page { display: none; } .page.active { display: block; }
 h2 { font-size: 16px; margin: 20px 0 8px; } h2 small { font-weight: normal; color: var(--muted); }
+.card h2 { margin: 0; }
+.cols { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+.col-main { flex: 2 1 520px; min-width: 0; } .col-side { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.list .row, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.grow { flex: 1 1 220px; min-width: 0; }
+.kv { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; }
+.attention { border-color: var(--warn); margin-bottom: 18px; } .attention p { margin: 6px 0; }
+.empty { color: var(--muted); }
+details.block { margin-top: 20px; } details.block > summary { cursor: pointer; color: var(--accent); margin-bottom: 10px; }
+a { color: var(--accent); }
+a.button { display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--accent);
+  background: var(--accent); color: var(--accent-fg); text-decoration: none; }
+a.button.secondary { background: none; color: var(--fg); border-color: var(--line); }
 h3 { font-size: 14px; margin: 14px 0 4px; }
 table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); display: block; overflow-x: auto; }
 th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -37,7 +62,7 @@ button.small { padding: 2px 10px; font-size: 12px; background: none; color: var(
 .status-running { color: var(--warn); } .status-done { color: var(--ok); } .status-failed, .status-lost { color: var(--bad); }
 pre { white-space: pre-wrap; word-break: break-word; background: var(--card); border: 1px solid var(--line); padding: 10px; border-radius: 6px; max-height: 420px; overflow: auto; }
 .hint { color: var(--muted); }
-#term { height: 70vh; min-height: 300px; background: #000; padding: 6px; border-radius: 6px; overflow: hidden; }
+#term { height: 72vh; min-height: 300px; background: #000; padding: 6px; border-radius: 6px; overflow: hidden; }
 #run-detail { margin-top: 16px; }
 button.secondary { background: none; color: var(--fg); border-color: var(--line); }
 button.danger { background: none; color: var(--bad); border-color: var(--bad); float: right; }
@@ -54,7 +79,8 @@ button.small.go { color: var(--accent); border-color: var(--accent); }
 .running { color: var(--warn); font-weight: 600; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; align-items: start; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+.cards .card { margin-bottom: 0; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .card-head h3 { margin: 0; font-size: 15px; }
 .card .badge { margin-left: 0; }

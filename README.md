@@ -66,10 +66,11 @@ Windows and macOS are not supported.
 | Turtles in Firecracker microVMs, host supervisor, central command | Works |
 | ChatGPT subscription sign-in, refreshed on the host | Works |
 | Profiles: create, edit, start, open the Pi terminal in the browser | Works (first dashboard) |
-| GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works; setup is a command-line step |
+| GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works |
+| Connections page: ChatGPT and GitHub connect, reconnect, disconnect, needs-attention states | Works |
 | Documentation, standards, profile template | Drafts |
 | Independent security review | Planned |
-| Dashboard pages: Overview, Turtles, Workflows, Connections, Activity, Settings | Planned |
+| Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works; Overview, Activity and Settings are basic until #9 |
 | Durable workspace per turtle, shared files within a group, launch queue, automatic memory/CPU/disk limits, idle stop after 30 minutes | Works |
 | Several turtles per profile | Planned |
 | Workflows: turtles handing work to each other | Planned |

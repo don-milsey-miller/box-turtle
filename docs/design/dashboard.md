@@ -21,7 +21,9 @@ Concept mockup (a visual reference, not a specification): [dashboard-concept.png
   interface. There is no separate chat in the dashboard.
 - **Basic first, advanced folded.** Forms show what most people need; the rest is behind "Show advanced options".
 - **Accessible.** Real buttons, links and labelled fields; 44 px targets for primary actions; text contrast at least
-  4.5:1; works at phone width (the menu stacks above the page).
+  4.5:1; usable by keyboard.
+- **Desktop only** (owner, 2026-12-10). Box Turtle runs on and is used from the computer it's installed on; phones
+  and tablets are not a target. Layouts should still cope with a narrow desktop window.
 
 ## Navigation
 A persistent left menu: **Overview, Turtles, Workflows, Connections, Activity, Settings**. Its footer shows system

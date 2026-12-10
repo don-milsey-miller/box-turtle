@@ -35,14 +35,15 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 1. Open the address in `~/.local/share/box-turtle/mgmt/app-url` in your browser **once**. It signs that browser in
    to the dashboard (a cookie). Keep the address private: anyone with it, on this computer, can use the dashboard.
 2. Afterwards use `http://127.0.0.1:8770`. The dashboard is only reachable from this computer.
-3. On the **Sign-in** tab, choose **Sign in**. Pi opens in the Terminal tab: type `/login`, choose
-   **OpenAI (ChatGPT subscription)**, enter the code it shows at OpenAI in your browser, then type `/quit`. The
-   sign-in is stored on this computer, never in central command.
-4. Connect GitHub: create the Box Turtle GitHub App, install it on only the repositories turtles may use, and give
-   Box Turtle its key. This is a required setup step. Until the dashboard's Connections page does it for you (#6),
-   give the key on the command line:
-   `python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id <APP ID> --key <downloaded .pem file>`
-   (when GitHub creates the app, turn webhooks off and allow Contents, Pull requests and Issues read and write).
+3. **Connect ChatGPT** on the **Connections** page: choose **Sign in**. A terminal with Pi opens: type `/login`,
+   choose **OpenAI (ChatGPT subscription)**, open the address it shows and sign in. Your browser ends on a page that
+   doesn't load (`http://127.0.0.1:1455/…`): that's expected. Copy that whole address, paste it into the terminal,
+   then type `/quit`. The sign-in is stored on this computer, never in central command.
+4. **Connect GitHub** (required) on the same page: choose **Connect GitHub**. GitHub opens with the Box Turtle app's
+   settings filled in; choose **Create GitHub App**. Back in Box Turtle, choose **Install the app on GitHub** and pick
+   the repositories turtles may use (**Only select repositories** sets a hard limit). The app's key goes to this
+   computer only. (Command-line alternative: `python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id
+   <ID> --key <file>.pem` for an app you created yourself.)
 5. Run `./onboard.sh` again to run the self-test.
 
 ## Options
