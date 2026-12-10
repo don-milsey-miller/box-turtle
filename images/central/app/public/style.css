@@ -20,7 +20,8 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 syste
 .sidenav ul a:hover { background: var(--bg); }
 .sidenav ul a[aria-current="page"] { background: var(--bg); border-color: var(--line); font-weight: 700; }
 .brand { display: flex; flex-direction: column; padding: 4px 12px; color: var(--fg); text-decoration: none; }
-.brand-name { font-size: 17px; font-weight: 700; } .brand-sub { font-size: 12px; color: var(--muted); }
+.brand-name { font-size: 17px; font-weight: 700; }
+.brand-logo { display: block; width: 100%; max-width: 176px; height: auto; margin: 0 0 8px -4px; } .brand-sub { font-size: 12px; color: var(--muted); }
 .sysbox { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--line);
   border-radius: 8px; color: var(--fg); text-decoration: none; font-size: 13px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); display: inline-block; }
