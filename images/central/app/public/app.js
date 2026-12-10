@@ -178,63 +178,162 @@ document.addEventListener('click', async (e) => {
 // ---------- profiles ----------
 let profiles = [];
 function runningFor(pid) { return (lastStatus?.vms || []).find((v) => v.profile === pid); }
+function accessText(p) {
+  const n = (p.github_repos || '').split('\n').filter(Boolean).length;
+  return n ? `ChatGPT; GitHub ${p.github_access === 'read' ? 'read only' : 'read and write'} (${n} ${n === 1 ? 'repository' : 'repositories'})` : 'ChatGPT only';
+}
 function renderProfiles() {
   $('#profile-rows').innerHTML = profiles.length ? profiles.map((p) => {
     const run = runningFor(p.id);
     return `<tr>
-      <td><b>${esc(p.name)}</b></td><td>${esc(p.description)}</td><td>${esc(p.file_count)}</td>
-      <td>${run ? `<span class="running">${esc(run.state || 'running')}</span> (slot ${esc(run.slot)}, since ${esc(new Date(run.started).toLocaleTimeString())})`
+      <td><b>${esc(p.name)}</b> ${p.kind === 'example' ? '<span class="badge">Example</span>' : ''}</td><td>${esc(p.role || p.description)}</td>
+      <td>${esc(accessText(p))}</td>
+      <td>${run ? `<span class="running">${esc(run.state || 'running')}</span> (since ${esc(new Date(run.started).toLocaleTimeString())})`
                 : p.queued ? `queued <span class="hint">(${p.queued === 'memory' ? 'waiting for memory' : 'waiting for a free slot'})</span>` : 'stopped'}</td>
-      <td>${run ? `<button class="small go attach" data-id="${esc(run.id)}" data-label="${esc(p.name)}">Open terminal</button>
+      <td class="nowrap">${run ? `<button class="small go attach" data-id="${esc(run.id)}" data-label="${esc(p.name)}">Open terminal</button>
                    <button class="small stop" data-id="${esc(run.id)}">Stop</button>`
                 : p.queued ? `<button class="small secondary profile-dequeue" data-pid="${esc(p.id)}">Cancel</button>`
                 : `<button class="small go profile-start" data-pid="${esc(p.id)}" data-label="${esc(p.name)}">Start</button>`}
-          <button class="small secondary profile-edit" data-pid="${esc(p.id)}">Edit</button></td></tr>`;
-  }).join('') : '<tr><td colspan="5">No profiles yet. Create one with "New profile".</td></tr>';
+          <button class="small secondary profile-edit" data-pid="${esc(p.id)}">Edit</button>
+          <button class="small secondary profile-dup" data-pid="${esc(p.id)}">Duplicate</button>
+          <a class="small-link" href="/api/profiles/${encodeURIComponent(p.id)}/export" download>Export</a></td></tr>`;
+  }).join('') : '<tr><td colspan="5">No profiles yet. Create one, import one, or add the example profiles.</td></tr>';
+  const exampleCount = profiles.filter((p) => p.kind === 'example').length;
+  $('#profile-examples').hidden = exampleCount >= 3;
 }
 async function refreshProfiles() {
   try { profiles = (await api('/api/profiles')).profiles; renderProfiles(); } catch (e) { $('#profile-rows').innerHTML = `<tr><td colspan="5" class="msg bad">${esc(e.message)}</td></tr>`; }
 }
 const pform = $('#profile-form');
 const pdialog = $('#profile-dialog');
+let original = null;   // the profile's GitHub access as saved, to spot widening before saving
 function renderProfileFiles(files) {
   $('#profile-files').innerHTML = files.length ? files.map((f) => `<li>${esc(f.name)} <span class="hint">(${Math.ceil(f.size / 1024)} KB)</span>
     <button type="button" class="small profile-file-del" data-name="${esc(f.name)}">remove</button></li>`).join('') : '<li class="hint">none</li>';
 }
+function selectedRepos() { return [...document.querySelectorAll('#gh-repo-list input:checked')].map((i) => i.value); }
+function renderRepoPicker(selected) {
+  const box = $('#gh-repo-list');
+  const installed = github && github.state === 'connected' ? github.repositories : [];
+  const all = [...new Set([...installed, ...selected])].sort();
+  if (!all.length) { box.innerHTML = '<p class="hint">Connect GitHub on the <a href="#connections">Connections</a> page to choose repositories.</p>'; return; }
+  box.innerHTML = all.map((r, i) => `<label class="inline"><input type="checkbox" value="${esc(r)}" ${selected.includes(r) ? 'checked' : ''}>
+    ${esc(r.split('/')[1])}${installed.includes(r) ? '' : ' <span class="hint">(not installed)</span>'}</label>`).join('');
+}
+function renderTools(tools) {
+  const all = lastStatus?.tools?.length ? lastStatus.tools : ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+  $('#tool-list').innerHTML = all.map((t) => `<label class="inline"><input type="checkbox" name="tool" value="${esc(t)}" ${tools.includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('');
+}
+// Spot widening (new repository, or read → write) as the owner edits; the server enforces the same rule
+function updateApproval() {
+  const repos = selectedRepos(), access = repos.length ? (pform.github_access.value || 'write') : '';
+  const before = new Set(original?.repos || []);
+  const added = repos.filter((r) => !before.has(r));
+  const toWrite = access === 'write' && original?.access !== 'write' ? repos.filter((r) => before.has(r)) : [];
+  const box = $('#approve-box');
+  if (!added.length && !toWrite.length) { box.hidden = true; $('#approve-check').checked = false; }
+  else {
+    const parts = [];
+    if (added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to <b>${added.map(esc).join(', ')}</b>`);
+    if (toWrite.length) parts.push(`write access (push branches, open pull requests) to <b>${toWrite.map(esc).join(', ')}</b>`);
+    $('#approve-text').innerHTML = `This gives turtles from this profile ${parts.join(' and ')}. They still can't push to or merge into main.`;
+    box.hidden = false;
+  }
+  checkProtection(access === 'write' ? repos : []);
+}
+let protectionReq = 0;
+async function checkProtection(repos) {
+  const el = $('#gh-protection'), mine = ++protectionReq;
+  if (!repos.length) { el.innerHTML = ''; return; }
+  el.innerHTML = '<p class="hint">Checking whether main is protected on GitHub…</p>';
+  try {
+    const r = await api(`/api/github/protection?repos=${encodeURIComponent(repos.join(','))}`);
+    if (mine !== protectionReq) return;
+    const unprotected = r.repos.filter((x) => !x.protected);
+    el.innerHTML = unprotected.length ? `<div class="note"><b>Main isn't protected on GitHub</b> for ${unprotected.map((x) => esc(x.repo.split('/')[1])).join(', ')}.
+      Turtles are told never to push to main and a guard inside each turtle refuses it, but only GitHub can enforce it.
+      <ul>${unprotected.map((x) => `<li>${esc(x.repo.split('/')[1])}: ${x.protectable
+        ? `<a href="${esc(x.settings_url)}" target="_blank" rel="noopener noreferrer">protect ${esc(x.branch)} on GitHub ↗</a> (require a pull request)`
+        : `GitHub can't protect branches of private repositories on your plan; the turtle's guard is the only protection`}</li>`).join('')}</ul></div>`
+      : '<p class="hint">Main is protected on GitHub for every repository with write access.</p>';
+  } catch (e) { if (mine === protectionReq) el.innerHTML = `<p class="hint">Couldn't check branch protection: ${esc(e.message)}</p>`; }
+}
+document.addEventListener('change', (e) => {
+  if (e.target.closest('#gh-repo-list') || e.target.name === 'github_access') updateApproval();
+});
 async function openProfile(pid) {
-  pform.reset(); $('#profile-msg').textContent = '';
-  if (pid) {
-    const { profile } = await api(`/api/profiles/${encodeURIComponent(pid)}`);
-    for (const k of ['id', 'name', 'description', 'append_system', 'agents_md', 'mem_mb', 'github_repos']) pform[k].value = profile[k] ?? '';
-    pform.github_access.value = profile.github_access || 'write';
-    renderProfileFiles(profile.files);
-    $('#profile-dialog-title').textContent = `Edit profile: ${profile.name}`;
-  } else { pform.id.value = ''; renderProfileFiles([]); $('#profile-dialog-title').textContent = 'New profile'; }
+  pform.reset(); $('#profile-msg').textContent = ''; $('#name-err').textContent = ''; pform.name.removeAttribute('aria-invalid');
+  $('#profile-advanced').open = false;
+  $('#model-list').innerHTML = (lastStatus?.models || []).map((m) => `<option value="${esc(m)}"></option>`).join('');
+  pform.mem_mb.max = lastStatus?.mem_max || 2048;
+  $('#mem-hint').textContent = `512 is enough for most work (up to ${pform.mem_mb.max}).`;
+  if (!github) await refreshGithub();   // the repository list comes from GitHub's status, which may still be loading
+  let prof = { github_repos: [], github_access: 'write', tools: ['read', 'bash', 'edit', 'write'], mem_mb: 512, workspace_gb: 10 };
+  if (pid) prof = (await api(`/api/profiles/${encodeURIComponent(pid)}`)).profile;
+  for (const k of ['id', 'name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'model', 'thinking', 'mem_mb', 'workspace_gb']) pform[k].value = prof[k] ?? '';
+  pform.github_access.value = prof.github_access || 'write';
+  original = pid ? { repos: prof.github_repos, access: prof.github_access } : { repos: [], access: '' };
+  renderRepoPicker(prof.github_repos || []);
+  renderTools(prof.tools || []);
+  renderProfileFiles(prof.files || []);
+  $('#profile-dialog-title').textContent = pid ? `Edit profile: ${prof.name}${prof.kind === 'example' ? ' (example)' : ''}` : 'New profile';
   $('#profile-files-box').hidden = !pid;
-  renderGithubSuggest();
-  $('#profile-delete').hidden = !pid;
+  $('#profile-more').hidden = !pid;
+  if (pid) $('#profile-export').href = `/api/profiles/${encodeURIComponent(pid)}/export`;
+  updateApproval();
   if (!pdialog.open) pdialog.showModal();
   pform.name.focus();
+}
+function profileBody() {
+  const repos = selectedRepos();
+  return { name: pform.name.value, role: pform.role.value, responsibilities: pform.responsibilities.value,
+    instructions: pform.instructions.value, info_sources: pform.info_sources.value, agents_md: pform.agents_md.value,
+    model: pform.model.value.trim(), thinking: pform.thinking.value,
+    tools: [...document.querySelectorAll('#tool-list input:checked')].map((i) => i.value),
+    mem_mb: Number(pform.mem_mb.value), workspace_gb: Number(pform.workspace_gb.value),
+    github_repos: repos, github_access: repos.length ? pform.github_access.value || 'write' : '',
+    approve_access: $('#approve-check').checked };
+}
+async function saveProfile() {
+  const msg = $('#profile-msg'); msg.className = 'msg'; msg.textContent = '';
+  $('#name-err').textContent = ''; pform.name.removeAttribute('aria-invalid');
+  if (!pform.name.value.trim()) { $('#name-err').textContent = 'Give the profile a name.'; pform.name.setAttribute('aria-invalid', 'true'); pform.name.focus(); return null; }
+  if (!$('#approve-box').hidden && !$('#approve-check').checked) {
+    msg.className = 'msg bad'; msg.textContent = 'Approve the new access first (or remove it).'; $('#approve-check').focus(); return null;
+  }
+  const body = profileBody();
+  if (pform.id.value) body.id = pform.id.value;
+  const r = await fetch('/api/profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json());
+  if (!r.ok) {
+    if (r.field === 'name') { $('#name-err').textContent = r.error; pform.name.setAttribute('aria-invalid', 'true'); pform.name.focus(); }
+    else { msg.className = 'msg bad'; msg.textContent = r.error; }
+    if (r.needs_approval) { $('#approve-box').hidden = false; $('#approve-text').textContent = r.error; }
+    return null;
+  }
+  const isNew = !pform.id.value;
+  pform.id.value = r.id;
+  original = { repos: body.github_repos, access: body.github_access };
+  updateApproval();
+  refreshProfiles();
+  return { id: r.id, isNew };
 }
 $('#profile-new').addEventListener('click', () => openProfile(null));
 $('#profile-cancel').addEventListener('click', () => pdialog.close());
 pform.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const msg = $('#profile-msg'); msg.className = 'msg';
-  try {
-    const body = { name: pform.name.value, description: pform.description.value, append_system: pform.append_system.value,
-      agents_md: pform.agents_md.value, mem_mb: Number(pform.mem_mb.value),
-      github_repos: pform.github_repos.value, github_access: pform.github_access.value };
-    if (pform.id.value) body.id = pform.id.value;
-    const r = await api('/api/profiles', body);
-    const isNew = !pform.id.value;
-    pform.id.value = r.id;
-    refreshProfiles();
-    if (!isNew) { pdialog.close(); return; }
-    msg.textContent = 'Created. You can add input files now.';
-    $('#profile-dialog-title').textContent = `Edit profile: ${pform.name.value}`;
-    $('#profile-files-box').hidden = false; $('#profile-delete').hidden = false;
-  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  const saved = await saveProfile();
+  if (!saved) return;
+  if (!saved.isNew) { pdialog.close(); return; }
+  $('#profile-msg').textContent = 'Created. You can add input files under Advanced options.';
+  $('#profile-dialog-title').textContent = `Edit profile: ${pform.name.value}`;
+  $('#profile-files-box').hidden = false; $('#profile-more').hidden = false;
+  $('#profile-export').href = `/api/profiles/${encodeURIComponent(saved.id)}/export`;
+});
+$('#profile-save-start').addEventListener('click', async () => {
+  const saved = await saveProfile();
+  if (!saved) return;
+  pdialog.close();
+  await startProfile(saved.id, pform.name.value);
 });
 $('#profile-file-upload').addEventListener('click', async () => {
   const msg = $('#profile-msg'); msg.className = 'msg';
@@ -246,27 +345,65 @@ $('#profile-file-upload').addEventListener('click', async () => {
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
 });
 $('#profile-delete').addEventListener('click', async () => {
-  if (!confirm(`Delete the profile "${pform.name.value}" and its files? This cannot be undone.`)) return;
+  if (!confirm(`Delete the profile "${pform.name.value}", its files and its turtle's workspace? This can't be undone.`)) return;
   try { await api(`/api/profiles/${encodeURIComponent(pform.id.value)}/delete`, {}); }
   catch (er) { const msg = $('#profile-msg'); msg.className = 'msg bad'; msg.textContent = er.message; return; }
   pdialog.close(); refreshProfiles();
 });
+$('#profile-duplicate').addEventListener('click', () => duplicateProfile(pform.id.value));
+async function duplicateProfile(pid) {
+  try {
+    const r = await api(`/api/profiles/${encodeURIComponent(pid)}/duplicate`, {});
+    await refreshProfiles();
+    await openProfile(r.id);
+    $('#profile-msg').textContent = `Created "${r.name}". GitHub access isn't copied: choose and approve it here if this profile needs it.`;
+  } catch (er) { alert(er.message); }
+}
+$('#profile-examples').addEventListener('click', async () => {
+  const msg = $('#profiles-msg');
+  try {
+    const r = await api('/api/profiles/examples', {});
+    msg.className = 'msg'; msg.textContent = r.added.length ? `Added: ${r.added.join(', ')}.` : 'The examples are already here (or a profile already uses their names).';
+    refreshProfiles();
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
+$('#profile-import').addEventListener('click', () => $('#profile-import-file').click());
+$('#profile-import-file').addEventListener('change', async (e) => {
+  const msg = $('#profiles-msg'); msg.className = 'msg';
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  try {
+    if (file.size > 15 * 1024 * 1024) throw new Error('That file is too large for a profile.');
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { throw new Error('That file isn\'t a Box Turtle profile (not JSON).'); }
+    let r = await fetch('/api/profiles/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data }) }).then((x) => x.json());
+    if (!r.ok && r.needs_approval) {
+      if (!confirm(`${r.error}\n\nImport it with this access?`)) { msg.textContent = 'Import cancelled.'; return; }
+      r = await fetch('/api/profiles/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data, approve_access: true }) }).then((x) => x.json());
+    }
+    if (!r.ok) throw new Error(r.error);
+    msg.textContent = `Imported "${r.name}".`;
+    await refreshProfiles();
+    openProfile(r.id);
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
+async function startProfile(pid, label) {
+  try {
+    const r = await api(`/api/profiles/${encodeURIComponent(pid)}/start`, termSize());
+    if (r.queued) { showPage('turtles'); alert(`Queued: ${r.message}`); } else attach(r.id, label);
+  } catch (er) { showPage('turtles'); alert(er.message); }
+  refreshStatus(); refreshProfiles();
+}
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.classList.contains('profile-edit')) openProfile(b.dataset.pid);
+  if (b.classList.contains('profile-dup')) duplicateProfile(b.dataset.pid);
   if (b.classList.contains('profile-file-del')) {
     const r = await api(`/api/profiles/${encodeURIComponent(pform.id.value)}/files/delete`, { name: b.dataset.name });
     renderProfileFiles(r.files); refreshProfiles();
   }
-  if (b.classList.contains('profile-start')) {
-    b.disabled = true;
-    try {
-      const r = await api(`/api/profiles/${encodeURIComponent(b.dataset.pid)}/start`, termSize());
-      if (r.queued) alert(`Queued: ${r.message}`); else attach(r.id, b.dataset.label);
-    } catch (er) { showPage('turtles'); alert(er.message); }
-    refreshStatus(); refreshProfiles();
-  }
+  if (b.classList.contains('profile-start')) { b.disabled = true; await startProfile(b.dataset.pid, b.dataset.label); }
   if (b.classList.contains('profile-dequeue')) {
     try { await api(`/api/profiles/${encodeURIComponent(b.dataset.pid)}/dequeue`, {}); } catch (er) { alert(er.message); }
     refreshProfiles();
@@ -367,8 +504,8 @@ async function refreshGithub() {
       <div class="card-actions"><button type="button" id="gh-disconnect" class="secondary">Disconnect</button><span id="gh-msg" class="msg"></span></div>`;
     github = null;
   }
-  renderGithubSuggest();
   renderAttention();
+  if (pdialog.open) renderRepoPicker(selectedRepos());   // keep the editor's list current, keeping the ticks
 }
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
@@ -393,19 +530,6 @@ document.addEventListener('click', async (e) => {
     } catch (er) { $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
   }
 });
-function renderGithubSuggest() {
-  const el = $('#github-suggest');
-  if (!github || !github.ok) { el.textContent = ''; return; }
-  if (github.state !== 'connected') { el.textContent = 'GitHub isn\'t connected yet (see Connections).'; return; }
-  el.innerHTML = 'Installed: ' + github.repositories.map((r) => `<button type="button" class="small secondary gh-add" data-repo="${esc(r)}">${esc(r)}</button>`).join(' ');
-}
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('button.gh-add');
-  if (!b) return;
-  const cur = pform.github_repos.value.split(/[\s,]+/).filter(Boolean);
-  if (!cur.includes(b.dataset.repo)) pform.github_repos.value = [...cur, b.dataset.repo].join('\n');
-});
-
 showPage(location.hash.slice(1) || 'overview');
 refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub();
 setInterval(refreshGithub, 60000);

@@ -5,9 +5,10 @@ small, single-purpose AI agents ("turtles") on one Linux computer, each in its o
 web dashboard. People don't need you for everyday use. You are an optional helper.
 
 ## What you may be asked to do
-- **Draft a turtle profile:** role prompt, `AGENTS.md`, input files, and the access it needs. Follow
-  [docs/methodology.md](docs/methodology.md) and document it with
-  [templates/turtle/README.md](templates/turtle/README.md). The person adds it in the dashboard.
+- **Draft a turtle profile** as a file in the [profile format](docs/profile-format.md) (start from
+  [templates/turtle/profile.json](templates/turtle/profile.json); see the Planner, Developer and Tester examples).
+  Follow [docs/methodology.md](docs/methodology.md). The person imports it on the dashboard and approves any GitHub
+  access it asks for.
 - **Write or change a turtle image** (`Containerfile`, `package.json`, lockfile). Follow
   [docs/standards.md](docs/standards.md).
 - **Improve Box Turtle's documentation or code.** The host supervisor is the security boundary: keep its control

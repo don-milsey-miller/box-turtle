@@ -54,10 +54,16 @@
   <section id="page-turtles" class="page" aria-labelledby="h-turtles">
     <h1 id="h-turtles" tabindex="-1">Turtles</h1>
     <p class="hint lead">A <b>profile</b> is a reusable role. A <b>turtle</b> is one started from it, with its own workspace.</p>
-    <h2>Profiles</h2>
-    <table><thead><tr><th>Profile</th><th>Description</th><th>Files</th><th>Status</th><th></th></tr></thead>
+    <div class="card-head"><h2>Profiles</h2>
+      <span class="card-actions">
+        <button id="profile-new">New profile</button>
+        <button id="profile-import" class="secondary">Import profile</button>
+        <button id="profile-examples" class="secondary" hidden>Add example profiles</button>
+        <input type="file" id="profile-import-file" accept=".json,application/json" hidden aria-label="Profile file to import">
+      </span></div>
+    <span id="profiles-msg" class="msg" role="status"></span>
+    <table><thead><tr><th>Profile</th><th>Role</th><th>Access</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
       <tbody id="profile-rows"><tr><td colspan="5">Loading…</td></tr></tbody></table>
-    <p><button id="profile-new">New profile</button></p>
 
     <h2>Running <small id="slots"></small></h2>
     <table><thead><tr><th>ID</th><th>Turtle / profile</th><th>Mode</th><th>Slot</th><th>Started</th><th></th></tr></thead>
@@ -82,36 +88,76 @@
   </section>
 
   <dialog id="profile-dialog" aria-labelledby="profile-dialog-title">
-    <form id="profile-form">
+    <form id="profile-form" novalidate>
       <h2 id="profile-dialog-title" class="wide">Edit profile</h2>
+      <p class="wide hint">Changes apply the next time a turtle starts from this profile. A running turtle keeps what it started with.</p>
       <input type="hidden" name="id">
-      <label>Name <input name="name" maxlength="60" required placeholder="e.g. Planner"></label>
-      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="4096" step="64" value="512"></label>
-      <label class="wide">Description <input name="description" maxlength="300" placeholder="What this agent is for"></label>
-      <label class="wide">Role prompt (added to Pi's system prompt)
-        <textarea name="append_system" rows="10" placeholder="You are the team's planner. …"></textarea></label>
-      <label class="wide">AGENTS.md (project rules Pi reads at startup)
-        <textarea name="agents_md" rows="10" placeholder="# Conventions&#10;- …"></textarea></label>
-      <div class="wide" id="profile-github-box">
-        <b>GitHub repositories</b> <span class="hint">cloned into /work at start; the turtle gets 1-hour tokens for these
-          repositories only (needs GitHub on the Connections page)</span>
-        <textarea name="github_repos" rows="3" placeholder="owner/repository, one per line"></textarea>
-        <div id="github-suggest" class="hint"></div>
-        <label>Access <select name="github_access">
-          <option value="write">Push branches and open pull requests</option>
-          <option value="read">Read only</option></select></label>
-      </div>
-      <div class="wide" id="profile-files-box">
-        <b>Input files</b> <span class="hint">copied to /work/inputs every time this profile starts (10 MB total)</span>
-        <ul id="profile-files"></ul>
-        <input type="file" id="profile-file-input" multiple> <button type="button" id="profile-file-upload">Add files</button>
-      </div>
-      <p class="wide hint">Changes apply the next time the profile starts. A running turtle keeps what it started with.</p>
+      <label>Name <input name="name" maxlength="60" required placeholder="e.g. Reviewer" aria-describedby="name-err"><span id="name-err" class="field-err" role="alert"></span></label>
+      <label>Role in one line <input name="role" maxlength="200" placeholder="What this turtle does"></label>
+      <label class="wide">Responsibilities
+        <textarea name="responsibilities" rows="4" placeholder="- What it is responsible for&#10;- What it must not do"></textarea></label>
+      <label class="wide">Instructions <span class="hint">(added to Pi's own instructions)</span>
+        <textarea name="instructions" rows="5" placeholder="How it should work, and when to ask for help"></textarea></label>
+      <label class="wide">Where to find information <span class="hint">(each task starts fresh, so say where things live)</span>
+        <textarea name="info_sources" rows="3" placeholder="- The repository's README&#10;- plan.md in the workflow's shared files"></textarea></label>
+
+      <fieldset class="wide">
+        <legend>Connections</legend>
+        <label class="inline"><input type="checkbox" checked disabled> ChatGPT (model) <span class="hint">always on</span></label>
+        <div id="gh-repos-box">
+          <b>GitHub repositories</b> <span class="hint">cloned into /work; 1-hour passes for these repositories only</span>
+          <div id="gh-repo-list" class="repo-pick" role="group" aria-label="GitHub repositories"></div>
+          <div class="inline-group" role="radiogroup" aria-label="GitHub access">
+            <label class="inline"><input type="radio" name="github_access" value="read"> Read only</label>
+            <label class="inline"><input type="radio" name="github_access" value="write"> Read and write (branches and pull requests)</label>
+          </div>
+          <div id="gh-protection"></div>
+        </div>
+        <div id="approve-box" class="approve" hidden>
+          <b>More access needs your approval</b>
+          <p id="approve-text"></p>
+          <label class="inline"><input type="checkbox" id="approve-check"> I approve this access</label>
+        </div>
+      </fieldset>
+
+      <details class="wide" id="profile-advanced">
+        <summary>Advanced options</summary>
+        <div class="adv-grid">
+          <label class="wide">Project rules (AGENTS.md)
+            <textarea name="agents_md" rows="5" placeholder="# Conventions&#10;- …"></textarea></label>
+          <label>Model <input name="model" list="model-list" placeholder="Automatic" autocomplete="off">
+            <span class="hint">An id Pi knows; if your plan doesn't include it, Pi says so in the terminal.</span></label>
+          <datalist id="model-list"></datalist>
+          <label>Thinking <select name="thinking">
+            <option value="">Automatic (medium)</option><option>off</option><option>minimal</option><option>low</option>
+            <option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+          <fieldset class="wide">
+            <legend>Tools Pi may use</legend>
+            <div id="tool-list" class="inline-group"></div>
+            <span class="hint">This shapes how the turtle works; it isn't a security limit (the turtle's virtual machine is).</span>
+          </fieldset>
+          <label>Memory (MB) <input name="mem_mb" type="number" min="128" step="64" value="512">
+            <span class="hint" id="mem-hint">512 is enough for most work.</span></label>
+          <label>Workspace (GB) <input name="workspace_gb" type="number" min="1" max="50" value="10">
+            <span class="hint">Used when the turtle's workspace is first created.</span></label>
+          <div class="wide" id="profile-files-box">
+            <b>Input files</b> <span class="hint">copied to /work/inputs every time this profile starts (10 MB total)</span>
+            <ul id="profile-files"></ul>
+            <input type="file" id="profile-file-input" multiple aria-label="Choose input files"> <button type="button" id="profile-file-upload">Add files</button>
+          </div>
+          <div class="wide card-actions" id="profile-more">
+            <a class="button secondary" id="profile-export" href="#" download>Export profile</a>
+            <button type="button" class="secondary" id="profile-duplicate">Duplicate</button>
+            <button type="button" id="profile-delete" class="danger">Delete profile</button>
+          </div>
+        </div>
+      </details>
+
       <div class="wide dialog-actions">
         <button type="submit">Save</button>
+        <button type="button" id="profile-save-start" class="secondary">Save and start</button>
         <button type="button" id="profile-cancel" class="secondary">Close</button>
-        <span id="profile-msg" class="msg"></span>
-        <button type="button" id="profile-delete" class="danger">Delete profile</button>
+        <span id="profile-msg" class="msg" role="status"></span>
       </div>
     </form>
   </dialog>

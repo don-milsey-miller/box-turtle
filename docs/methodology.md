@@ -37,5 +37,5 @@ Start a turtle from the profile with a small, representative task. Check that it
 - asks for help when it should, rather than guessing.
 
 ## 6. Document
-Fill in the profile template ([templates/turtle/README.md](../templates/turtle/README.md)) so others can understand
-and reuse the profile.
+Write the role, responsibilities and where to find information clearly enough that someone else understands the
+profile. Export it to share it; the file format is [profile-format.md](profile-format.md).

@@ -1,8 +1,7 @@
 # Turtles
 
-Example turtle profiles, each documented with [templates/turtle/README.md](../templates/turtle/README.md).
+Example profiles ship with central command and are added to the dashboard on first start: **Planner**, **Developer**
+and **Tester** ([`images/central/app/examples/`](../images/central/app/examples/)). Edit them, duplicate them, or use
+**Add example profiles** to get back any you deleted.
 
-Planned built-in examples: **Planner**, **Developer** and **Tester**, with safe defaults. You can copy and edit
-them in the dashboard.
-
-None yet.
+To share a profile, export it from the dashboard; the file format is [docs/profile-format.md](../docs/profile-format.md).

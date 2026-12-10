@@ -65,10 +65,10 @@ Windows and macOS are not supported.
 | One-command onboarding with self-test | Works |
 | Turtles in Firecracker microVMs, host supervisor, central command | Works |
 | ChatGPT subscription sign-in, refreshed on the host | Works |
-| Profiles: create, edit, start, open the Pi terminal in the browser | Works (first dashboard) |
+| Profiles: create, edit, duplicate, import/export, Planner/Developer/Tester examples, model/thinking/tools, approval for wider access, push guard for main | Works |
 | GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works |
 | Connections page: ChatGPT and GitHub connect, reconnect, disconnect, needs-attention states | Works |
-| Documentation, standards, profile template | Drafts |
+| Documentation, standards, profile format | Drafts |
 | Independent security review | Planned |
 | Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works; Overview, Activity and Settings are basic until #9 |
 | Durable workspace per turtle, shared files within a group, launch queue, automatic memory/CPU/disk limits, idle stop after 30 minutes | Works |
@@ -90,7 +90,7 @@ images/pi-base/      Base turtle image (Pi Coding Agent)
 scripts/             Helper scripts (image build)
 AGENTS.md            Instructions for an AI coding agent helping with Box Turtle (optional)
 docs/                Onboarding, troubleshooting, architecture, host interface, methodology, standards
-templates/turtle/    Template for a new turtle profile
+templates/turtle/    Blank profile file (see docs/profile-format.md)
 turtles/             Example profiles (planned)
 ```
 

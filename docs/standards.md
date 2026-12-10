@@ -10,9 +10,10 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
 
 ## Profiles
 - One job per profile.
-- A profile contains: name, description, role prompt, `AGENTS.md`, input files, memory size, and the connections and
-  repositories it may use. Document it with [templates/turtle/README.md](../templates/turtle/README.md).
-- Role prompts add to Pi's system prompt; they don't replace it.
+- A profile follows the [profile format](profile-format.md): name, role, responsibilities, instructions, where to
+  find information, connections, and optional `AGENTS.md`, input files, model, thinking, tools, memory, workspace.
+- Profile instructions add to Pi's system prompt; they don't replace it. Don't repeat the Box Turtle rules Box Turtle
+  adds itself (fresh context, workspace, never push to main, when to ask).
 - Grant the least access that does the job. A profile gets no repositories unless it lists them.
 
 ## Turtle images
