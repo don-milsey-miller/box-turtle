@@ -1,0 +1,286 @@
+// Turtles (named instances of profiles), their tasks, reservation and the launch queue. See dev ADR 0020.
+// A turtle has its own durable workspace. A task reserves its turtle until done, failed or cancelled (even while the
+// turtle is stopped). Delivering a task starts the turtle in the task's own Pi session (fresh context); without room
+// it waits in the launch queue and starts when resources free up (ADR 0017).
+'use strict';
+const crypto = require('node:crypto');
+
+const ACTIVE = ['queued', 'starting', 'working', 'blocked', 'interrupted'];   // a task in these states reserves its turtle
+const QUEUE_REASONS = new Set(['no_slot', 'memory']);
+const DONE_GRACE_MS = 2 * 60 * 1000;   // a finished turtle stays up this long before it may give way to queued work
+const NAME_MAX = 60;
+
+module.exports = function turtles({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB }) {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS turtles (id TEXT PRIMARY KEY, name TEXT NOT NULL, profile_id TEXT NOT NULL, instance_id TEXT,
+  grp TEXT, created INTEGER, last_done INTEGER);
+CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, turtle_id TEXT NOT NULL, title TEXT NOT NULL, message TEXT,
+  state TEXT NOT NULL, created INTEGER, started INTEGER, finished INTEGER, report TEXT, vm_id TEXT, delivered INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEXT, rows INTEGER, cols INTEGER,
+  created INTEGER, reason TEXT);`);
+  // Before #8 each profile owned one hidden workspace: it becomes a turtle named after the profile
+  for (const p of db.prepare('SELECT id, name, instance_id FROM profiles WHERE instance_id IS NOT NULL').all()) {
+    if (!db.prepare('SELECT 1 FROM turtles WHERE instance_id = ?').get(p.instance_id)) {
+      db.prepare('INSERT OR IGNORE INTO turtles (id, name, profile_id, instance_id, grp, created) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(p.id, p.name, p.id, p.instance_id, 'p-' + p.id.slice(0, 38), Date.now());
+    }
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'queue'").get()) db.exec('DROP TABLE queue');
+
+  const t = {
+    all: db.prepare(`SELECT tu.*, p.name AS profile_name, p.role AS role FROM turtles tu LEFT JOIN profiles p ON p.id = tu.profile_id
+      ORDER BY tu.name COLLATE NOCASE`),
+    get: db.prepare('SELECT * FROM turtles WHERE id = ?'),
+    byName: db.prepare('SELECT id FROM turtles WHERE lower(name) = lower(?)'),
+    byInstance: db.prepare('SELECT * FROM turtles WHERE instance_id = ?'),
+    ofProfile: db.prepare('SELECT * FROM turtles WHERE profile_id = ? ORDER BY created'),
+    insert: db.prepare('INSERT INTO turtles (id, name, profile_id, grp, created) VALUES (?, ?, ?, ?, ?)'),
+    rename: db.prepare('UPDATE turtles SET name = ? WHERE id = ?'),
+    setInstance: db.prepare('UPDATE turtles SET instance_id = ? WHERE id = ?'),
+    setDone: db.prepare('UPDATE turtles SET last_done = ? WHERE id = ?'),
+    del: db.prepare('DELETE FROM turtles WHERE id = ?'),
+    taskGet: db.prepare('SELECT * FROM tasks WHERE id = ?'),
+    active: db.prepare(`SELECT * FROM tasks WHERE turtle_id = ? AND state IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`),
+    history: db.prepare('SELECT * FROM tasks WHERE turtle_id = ? ORDER BY created DESC LIMIT 25'),
+    taskInsert: db.prepare('INSERT INTO tasks (id, turtle_id, title, message, state, created) VALUES (?, ?, ?, ?, ?, ?)'),
+    taskState: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report) WHERE id = ?'),
+    taskStarted: db.prepare('UPDATE tasks SET state = ?, started = coalesce(started, ?), vm_id = ?, delivered = 1 WHERE id = ?'),
+    taskFinish: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), finished = ? WHERE id = ?'),
+    // A task waiting for the person stays "blocked" when its turtle stops; only working tasks become interrupted
+    taskByVm: db.prepare("SELECT * FROM tasks WHERE vm_id = ? AND state IN ('starting', 'working')"),
+    tasksDel: db.prepare('DELETE FROM tasks WHERE turtle_id = ?'),
+    enqueue: db.prepare(`INSERT INTO launch_queue (turtle_id, task_id, rows, cols, created, reason) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (turtle_id) DO UPDATE SET reason = excluded.reason, task_id = coalesce(excluded.task_id, launch_queue.task_id)`),
+    queued: db.prepare('SELECT * FROM launch_queue ORDER BY created'),
+    queuedFor: db.prepare('SELECT * FROM launch_queue WHERE turtle_id = ?'),
+    dequeue: db.prepare('DELETE FROM launch_queue WHERE turtle_id = ?'),
+    runInsert: db.prepare('INSERT INTO runs (id, turtle, mode, task, status, created) VALUES (?, ?, ?, ?, ?, ?)'),
+  };
+
+  class TurtleError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
+
+  function newId(name) {
+    let id = slug(name) || 'turtle';
+    if (!/^[a-z0-9]/.test(id)) id = 't-' + id;
+    const base = id.slice(0, 36);
+    for (let i = 2; t.get.get(id); i++) id = `${base}-${i}`;
+    return id;
+  }
+  function checkName(name, selfId = null) {
+    const n = String(name || '').trim();
+    if (!n || n.length > NAME_MAX) throw new TurtleError(`Name: 1 to ${NAME_MAX} characters.`);
+    const other = t.byName.get(n);
+    if (other && other.id !== selfId) throw new TurtleError(`Another turtle is already called "${n}".`);
+    return n;
+  }
+  function create(profileId, name) {
+    const prof = q.profGet.get(profileId);
+    if (!prof) throw new TurtleError('No such profile.', 404);
+    const n = checkName(name || prof.name);
+    const id = newId(n);
+    t.insert.run(id, n, prof.id, 'g-' + id.slice(0, 38), Date.now());
+    return id;
+  }
+  // The profile's first turtle (created when a profile is started for the first time)
+  function defaultTurtle(profileId) {
+    const first = t.ofProfile.all(profileId)[0];
+    if (first) return first.id;
+    const prof = q.profGet.get(profileId);
+    let name = prof.name;
+    for (let i = 2; t.byName.get(name); i++) name = `${prof.name.slice(0, 54)} ${i}`;
+    return create(profileId, name);
+  }
+
+  async function ensureInstance(tu, prof) {
+    if (tu.instance_id) {
+      const l = await sup({ op: 'instance_list' });
+      if ((l.instances || []).some((i) => i.id === tu.instance_id)) return tu.instance_id;
+    }
+    const r = await sup({ op: 'instance_create', size_gb: prof.workspace_gb || WORKSPACE_GB, group: tu.grp || 'g-' + tu.id.slice(0, 38) });
+    if (!r.ok) throw new TurtleError(r.error || 'could not create the workspace', 502);
+    t.setInstance.run(r.instance.id, tu.id);
+    return r.instance.id;
+  }
+
+  async function launch(tu, rows, cols, assignment = null) {
+    const prof = q.profGet.get(tu.profile_id);
+    if (!prof) return { ok: false, error: "This turtle's profile no longer exists." };
+    const instance = await ensureInstance(tu, prof);
+    const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
+    const repos = P.reposOf(prof);
+    return sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
+      rows: rows || 40, cols: cols || 140, files, instance, assignment,
+      profile: { id: prof.id, name: tu.name, append_system: P.composeSystem({ ...prof, name: tu.name }), agents_md: prof.agents_md || '',
+        settings: P.settingsOf(prof), github: repos.length ? { repos, access: prof.github_access || 'write' } : null } });
+  }
+
+  async function runningVm(tu) {
+    if (!tu.instance_id) return null;
+    const l = await sup({ op: 'list' });
+    return (l.vms || []).find((v) => v.instance === tu.instance_id) || null;
+  }
+
+  // Start a turtle by hand. A turtle whose task was interrupted resumes that task (same Pi session).
+  async function start(id, rows, cols) {
+    const tu = t.get.get(id);
+    if (!tu) throw new TurtleError('No such turtle.', 404);
+    const task = t.active.get(id, ...ACTIVE);
+    if (task && task.state !== 'blocked') return deliver(task, rows, cols);
+    const r = await launch(tu, rows, cols, task ? assignmentOf(task, true) : null);
+    if (r.ok) { t.dequeue.run(id); t.runInsert.run(r.id, tu.name, task ? 'task' : 'profile', task ? task.title : '', 'running', Date.now()); }
+    else if (QUEUE_REASONS.has(r.reason)) { t.enqueue.run(id, null, rows || 40, cols || 140, Date.now(), r.reason); return { ok: true, queued: true, reason: r.reason, message: r.error }; }
+    return r;
+  }
+
+  const assignmentOf = (task, resume) => ({ id: task.id, title: task.title, message: task.message || '', resume });
+
+  // Deliver a task: (re)start the turtle in the task's own session; queue it when there's no room
+  async function deliver(task, rows, cols) {
+    const tu = t.get.get(task.turtle_id);
+    const vm = await runningVm(tu);
+    if (vm && vm.task === task.id) return { ok: true, id: vm.id, already_running: true };
+    if (vm) {   // running without this task: restart it into the task's fresh session
+      await sup({ op: 'stop', id: vm.id });
+    }
+    t.taskState.run('starting', null, task.id);
+    const r = await launch(tu, rows, cols, assignmentOf(task, task.delivered === 1));
+    if (r.ok) {
+      t.taskStarted.run('working', Date.now(), r.id, task.id);
+      t.dequeue.run(tu.id);
+      t.runInsert.run(r.id, tu.name, 'task', task.title, 'running', Date.now());
+      return r;
+    }
+    if (QUEUE_REASONS.has(r.reason)) {
+      t.taskState.run('queued', null, task.id);
+      t.enqueue.run(tu.id, task.id, rows || 40, cols || 140, Date.now(), r.reason);
+      return { ok: true, queued: true, reason: r.reason, message: r.error };
+    }
+    t.taskState.run(task.delivered ? 'interrupted' : 'queued', `Couldn't start: ${r.error}`, task.id);
+    return r;
+  }
+
+  async function assign(id, title, message, rows, cols) {
+    const tu = t.get.get(id);
+    if (!tu) throw new TurtleError('No such turtle.', 404);
+    const busy = t.active.get(id, ...ACTIVE);
+    if (busy) throw new TurtleError(`${tu.name} is reserved for "${busy.title}" until it is done or cancelled.`, 409);
+    const msg = String(message || '').trim();
+    if (!msg || msg.length > 20000) throw new TurtleError('Describe the task (up to 20,000 characters).');
+    const ttl = (String(title || '').trim() || msg.split('\n')[0]).slice(0, 120);
+    const taskId = 't-' + crypto.randomBytes(6).toString('hex');
+    t.taskInsert.run(taskId, id, ttl, msg, 'queued', Date.now());
+    const r = await deliver(t.taskGet.get(taskId), rows, cols);
+    return { ...r, task: taskId };
+  }
+
+  async function cancel(taskId) {
+    const task = t.taskGet.get(taskId);
+    if (!task || !ACTIVE.includes(task.state)) throw new TurtleError('That task is not active.');
+    t.taskFinish.run('cancelled', null, Date.now(), taskId);
+    const q1 = t.queuedFor.get(task.turtle_id);
+    if (q1 && q1.task_id === taskId) t.dequeue.run(task.turtle_id);
+    const vm = await runningVm(t.get.get(task.turtle_id));
+    if (vm && vm.task === taskId) await sup({ op: 'stop', id: vm.id });   // cancelling stops the work
+    return { ok: true };
+  }
+
+  async function remove(id) {
+    const tu = t.get.get(id);
+    if (!tu) throw new TurtleError('No such turtle.', 404);
+    if (t.active.get(id, ...ACTIVE)) throw new TurtleError(`${tu.name} has an active task: cancel it first.`, 409);
+    if (await runningVm(tu)) throw new TurtleError(`Stop ${tu.name} first.`, 409);
+    if (tu.instance_id) {
+      const r = await sup({ op: 'instance_delete', id: tu.instance_id });
+      if (!r.ok && r.reason === 'instance_busy') throw new TurtleError(`Stop ${tu.name} first.`, 409);
+    }
+    if (tu.grp) await sup({ op: 'artifact_delete', group: tu.grp });
+    t.dequeue.run(id); t.tasksDel.run(id); t.del.run(id);
+    return { ok: true };
+  }
+
+  // ---------- background: task reports, interrupted tasks, the launch queue ----------
+  async function collectReports() {
+    const r = await sup({ op: 'task_events' });
+    for (const e of r.events || []) {
+      const task = t.taskGet.get(e.task);
+      if (!task || !['working', 'blocked', 'starting'].includes(task.state)) continue;
+      if (e.state === 'blocked') t.taskState.run('blocked', e.message, task.id);
+      else {
+        t.taskFinish.run(e.state, e.message, e.time || Date.now(), task.id);
+        t.setDone.run(Date.now(), task.turtle_id);
+      }
+    }
+  }
+  // Called when a VM's run ends: a task it was running is interrupted (resumable), not lost
+  function vmEnded(vmId, note) {
+    const task = t.taskByVm.get(vmId);
+    if (task) t.taskState.run('interrupted', note || 'The turtle stopped before the task was reported done.', task.id);
+  }
+
+  let draining = false;
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    try {
+      const items = t.queued.all();
+      for (const item of items) {
+        const task = item.task_id ? t.taskGet.get(item.task_id) : null;
+        if (item.task_id && (!task || !ACTIVE.includes(task.state))) { t.dequeue.run(item.turtle_id); continue; }
+        let r;
+        try { r = task ? await deliver(task, item.rows, item.cols) : await start(item.turtle_id, item.rows, item.cols); }
+        catch (e) { r = { ok: false, error: String(e.message || e) }; }
+        if (r.ok && !r.queued) continue;
+        if (r.queued) { await makeRoom(); break; }   // still no room: maybe a finished turtle can give way; keep order
+        t.dequeue.run(item.turtle_id);
+        console.log(`BT-MGMT: queued start of ${item.turtle_id} dropped: ${r.error}`);
+      }
+    } finally { draining = false; }
+  }
+  // Owner's rule (#8): when work waits for resources, a turtle that finished its task at least 2 minutes ago gives
+  // way, unless its terminal is open in a browser. Turtles without a finished task (your own sessions) are left alone.
+  async function makeRoom() {
+    const l = await sup({ op: 'list' });
+    const now = Date.now();
+    // Only VMs still running the task that finished: a session you started yourself is never stopped by this rule
+    const candidates = (l.vms || []).map((v) => ({ v, tu: v.instance ? t.byInstance.get(v.instance) : null, k: v.task ? t.taskGet.get(v.task) : null }))
+      .filter(({ v, tu, k }) => tu && k && !v.attached && ['done', 'failed', 'cancelled'].includes(k.state) && now - (k.finished || now) >= DONE_GRACE_MS)
+      .sort((a, b) => a.k.finished - b.k.finished);
+    if (candidates.length) {
+      const { v, tu } = candidates[0];
+      console.log(`BT-MGMT: stopping ${tu.name} (finished its task) to make room for queued work`);
+      await sup({ op: 'stop', id: v.id });
+    }
+  }
+
+  // ---------- views ----------
+  function view(tu, vms, queue) {
+    const vm = tu.instance_id ? vms.find((v) => v.instance === tu.instance_id) : null;
+    const task = t.active.get(tu.id, ...ACTIVE) || t.history.all(tu.id)[0] || null;
+    const qd = queue.find((x) => x.turtle_id === tu.id);
+    const vmState = vm ? vm.state : qd ? 'queued' : 'stopped';
+    return { id: tu.id, name: tu.name, profile_id: tu.profile_id, profile_name: tu.profile_name, role: tu.role,
+      vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot } : null,
+      vm_state: vmState, queued: qd ? qd.reason : null,
+      task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, created: task.created,
+        started: task.started, finished: task.finished, active: ACTIVE.includes(task.state) } : null };
+  }
+  async function list() {
+    const l = await sup({ op: 'list' });
+    const queue = t.queued.all();
+    return t.all.all().map((tu) => view(tu, l.vms || [], queue));
+  }
+  async function detail(id) {
+    const tu = t.all.all().find((x) => x.id === id);
+    if (!tu) throw new TurtleError('No such turtle.', 404);
+    const l = await sup({ op: 'list' });
+    return { ...view(tu, l.vms || [], t.queued.all()), workspace_gb: (q.profGet.get(tu.profile_id) || {}).workspace_gb,
+      tasks: t.history.all(id).map((k) => ({ id: k.id, title: k.title, message: k.message, state: k.state, report: k.report,
+        created: k.created, started: k.started, finished: k.finished })) };
+  }
+  const nameForInstance = (instance) => { const tu = instance && t.byInstance.get(instance); return tu ? { id: tu.id, name: tu.name } : null; };
+
+  return { TurtleError, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, drain,
+    rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); t.rename.run(checkName(name, id), id); return { ok: true }; },
+    ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),
+    nameForInstance, ACTIVE };
+};

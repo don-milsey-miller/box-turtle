@@ -77,7 +77,7 @@ Windows and macOS are not supported.
 | Independent security review | Planned |
 | Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works; Overview, Activity and Settings are basic until #9 |
 | Durable workspace per turtle, shared files within a group, launch queue, automatic memory/CPU/disk limits, idle stop after 30 minutes | Works |
-| Several turtles per profile | Planned |
+| Turtles: several per profile, turtle page, Assign a task (reserves the turtle, starts or queues it), task reports and states, resume after interruption | Works |
 | Workflows: turtles handing work to each other | Planned |
 | Optional backup to your own private repository | Planned |
 

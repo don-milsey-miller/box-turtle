@@ -117,8 +117,22 @@ cd /work 2>/dev/null || cd /tmp
 case "$(arg bt_mode)" in
   interactive)
     stty -F /dev/ttyS0 rows "$(arg bt_rows)" cols "$(arg bt_cols)" 2>/dev/null
+    # An assigned task runs in its own Pi session (fresh context per task; the same session again resumes it). The
+    # task arrives as Pi's first message; a resumed task gets a short note instead. Arguments go through a file, not
+    # the shell, so the task text is never interpreted.
+    : > /tmp/pi-args
+    if [ -s /agent/task.json ]; then
+      node -e '
+        const t = JSON.parse(require("fs").readFileSync("/agent/task.json", "utf8"));
+        const first = t.resume
+          ? "Box Turtle: your turtle was restarted while you were working on this task. Look at your workspace and continue where you left off. Report with bt-task when you are done."
+          : `Your task: ${t.title}\n\n${t.message}\n\nWhen it is done, run: bt-task done "<one-line summary>". If you need the person, run: bt-task blocked "<exactly what you need>". If you cannot do it, run: bt-task failed "<why>".`;
+        process.stdout.write(["--session-id", t.id, "--name", t.title.slice(0, 80), "--", first].join("\0") + "\0");
+      ' > /tmp/pi-args 2>/dev/null || : > /tmp/pi-args
+      echo "BT: task $(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/agent/task.json","utf8")).id)' 2>/dev/null)"
+    fi
     echo "BT: starting pi (/quit stops the VM)"
-    setsid sh -c 'exec pi </dev/ttyS0 >/dev/ttyS0 2>&1' &
+    setsid sh -c 'exec xargs -0 -a /tmp/pi-args sh -c '"'"'exec pi "$@" </dev/ttyS0 >/dev/ttyS0 2>&1'"'"' pi' &
     CHILD=$!
     wait "$CHILD"
     if [ "$(arg bt_cred)" = login ]; then

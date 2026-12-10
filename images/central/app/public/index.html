@@ -57,6 +57,14 @@
   <section id="page-turtles" class="page" aria-labelledby="h-turtles">
     <h1 id="h-turtles" tabindex="-1">Turtles</h1>
     <p class="hint lead">A <b>profile</b> is a reusable role. A <b>turtle</b> is one started from it, with its own workspace.</p>
+    <div class="card-head"><h2>Turtles</h2>
+      <span class="card-actions"><button id="turtle-new">New turtle</button></span></div>
+    <span id="turtles-msg" class="msg" role="status"></span>
+    <table><thead><tr><th>Turtle</th><th>Turtle status</th><th>Task</th><th><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody id="turtle-rows"><tr><td colspan="4">Loading…</td></tr></tbody></table>
+    <p class="hint">A task reserves its turtle until it is done or cancelled. Turtles stop after 30 minutes without
+      activity and keep their workspace. <small id="slots"></small></p>
+
     <div class="card-head"><h2>Profiles</h2>
       <span class="card-actions">
         <button id="profile-new">New profile</button>
@@ -65,12 +73,8 @@
         <input type="file" id="profile-import-file" accept=".json,application/json" hidden aria-label="Profile file to import">
       </span></div>
     <span id="profiles-msg" class="msg" role="status"></span>
-    <table><thead><tr><th>Profile</th><th>Role</th><th>Access</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
+    <table><thead><tr><th>Profile</th><th>Role</th><th>Access</th><th>Turtles</th><th><span class="sr-only">Actions</span></th></tr></thead>
       <tbody id="profile-rows"><tr><td colspan="5">Loading…</td></tr></tbody></table>
-
-    <h2>Running <small id="slots"></small></h2>
-    <table><thead><tr><th>ID</th><th>Turtle / profile</th><th>Mode</th><th>Slot</th><th>Started</th><th></th></tr></thead>
-      <tbody id="vm-rows"><tr><td colspan="6">Loading…</td></tr></tbody></table>
 
     <details class="block">
       <summary>Run a one-off job or a plain turtle</summary>
@@ -165,6 +169,69 @@
     </form>
   </dialog>
 
+  <dialog id="turtle-dialog" aria-labelledby="turtle-dialog-title">
+    <form id="turtle-form" novalidate>
+      <h2 id="turtle-dialog-title" class="wide">New turtle</h2>
+      <p class="wide hint">A turtle is started from a profile and gets its own workspace. You can have several turtles from one profile.</p>
+      <label>Profile <select name="profile_id" id="turtle-profile"></select></label>
+      <label>Name <input name="name" maxlength="60" placeholder="e.g. Developer 2"></label>
+      <div class="wide dialog-actions">
+        <button type="submit">Create turtle</button>
+        <button type="button" id="turtle-cancel" class="secondary">Close</button>
+        <span id="turtle-form-msg" class="msg" role="status"></span>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ================= Turtle detail (#turtle/<id>) ================= -->
+  <section id="page-turtle" class="page" aria-labelledby="h-turtle">
+    <nav aria-label="Breadcrumb" class="crumbs"><a href="#turtles">Turtles</a> › <span id="td-crumb"></span></nav>
+    <div class="card-head">
+      <div><h1 id="h-turtle" tabindex="-1">Turtle</h1>
+        <p class="hint lead" id="td-sub"></p></div>
+      <span class="card-actions" id="td-actions"></span>
+    </div>
+    <div class="state-row"><span>Turtle: <span id="td-vm" class="badge">…</span></span><span>Task: <span id="td-task-state" class="badge">…</span></span></div>
+    <div id="td-attention"></div>
+    <div class="cols">
+      <div class="col-main">
+        <section class="card" aria-labelledby="td-task-h">
+          <div class="card-head"><h2 id="td-task-h">Current task</h2><span id="td-task-actions" class="card-actions"></span></div>
+          <div id="td-task"></div>
+          <form id="assign-form" hidden>
+            <label class="wide">What should it do?
+              <textarea name="message" rows="5" placeholder="e.g. Test pull request #42 on acme/web-app and report what fails."></textarea></label>
+            <label class="wide">Short title <span class="hint">(optional; the first line is used otherwise)</span>
+              <input name="title" maxlength="120"></label>
+            <p class="wide hint">The turtle starts with this task as its first message, in a fresh conversation (its workspace is kept).
+              If there's no room right now, it waits in the queue and starts as soon as resources free up. It reports
+              when it's done, or when it needs you.</p>
+            <div class="wide card-actions"><button type="submit">Assign</button>
+              <button type="button" class="secondary" id="assign-cancel">Cancel</button><span id="assign-msg" class="msg" role="status"></span></div>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="td-hist-h">
+          <h2 id="td-hist-h">Tasks</h2>
+          <table><thead><tr><th>Task</th><th>State</th><th>Report</th><th>Finished</th></tr></thead><tbody id="td-history"></tbody></table>
+        </section>
+      </div>
+      <aside class="col-side">
+        <section class="card">
+          <h2>Turtle</h2>
+          <dl class="facts" id="td-facts"></dl>
+        </section>
+        <details class="card">
+          <summary>Advanced</summary>
+          <dl class="facts" id="td-adv"></dl>
+          <div class="card-actions">
+            <button type="button" class="secondary" id="td-rename">Rename</button>
+            <button type="button" class="danger" id="td-delete">Delete turtle</button>
+          </div>
+        </details>
+      </aside>
+    </div>
+  </section>
+
   <!-- ================= Workflows ================= -->
   <section id="page-workflows" class="page" aria-labelledby="h-workflows">
     <h1 id="h-workflows" tabindex="-1">Workflows</h1>
@@ -254,7 +321,9 @@
 
   <!-- ================= Terminal (opened from a turtle) ================= -->
   <section id="page-terminal" class="page" aria-labelledby="h-terminal">
+    <p class="crumbs"><a id="term-back" href="#turtles">← Back</a></p>
     <h1 id="h-terminal" tabindex="-1">Terminal <small id="term-title">not attached</small></h1>
+    <p id="term-note" class="note" hidden></p>
     <p class="hint">The turtle's own Pi terminal. Leaving this page keeps the turtle running; <code>/quit</code> in Pi stops it.</p>
     <div id="term"></div>
   </section>

@@ -106,6 +106,9 @@ function composeSystem(row) {
   reviews and merges it.
 - Try to solve problems yourself first. Ask the person only for what you can't get yourself: access, passwords,
   approvals, or a decision only they can make.
+- When you were given a task, report on it: \`bt-task done "<one-line summary>"\` when it's finished,
+  \`bt-task blocked "<exactly what you need>"\` when only the person can unblock you, or
+  \`bt-task failed "<why>"\` when it can't be done. The person sees these reports.
 - GitHub repositories you may use: ${repos.length ? `${repos.join(', ')} (${access}; cloned into /work)` : 'none'}.
 `;
 }

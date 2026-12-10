@@ -33,6 +33,8 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
   `bt-artifact fetch`.
 - Results are files the turtle writes to `/work`, or branches and pull requests in repositories it has write
   access to.
+- A turtle with an assigned task reports with `bt-task done "summary"`, `bt-task blocked "what you need"` or
+  `bt-task failed "why"`. Box Turtle adds this rule to every turtle's instructions.
 - Merging into `main` needs the owner's approval.
 
 ## Secrets
