@@ -1,56 +1,83 @@
 # Box Turtle 🐢
 
-A lightweight foundation for building small, single-purpose, **self-contained AI agents** ("turtles") on top of
-[Pi Coding Agent](https://github.com/earendil-works/pi).
+A self-hosted platform for creating and running small, single-purpose AI agents ("turtles") on one Linux
+computer. Each turtle is [Pi Coding Agent](https://github.com/earendil-works/pi) with a role, instructions and
+only the access its job needs.
 
-Box Turtle is meant to be used *by* an AI coding agent (Claude, Codex, …). It gives that agent documentation,
-standards, templates, and a repeatable methodology for building a new turtle that does one job, with
-everything it depends on kept inside the Box Turtle folder.
+You define reusable **profiles** (for example Planner, Developer, Tester) and launch **turtles** from them through
+a local web dashboard. You don't need an AI coding agent such as Claude Code or Codex for everyday use. One can
+optionally help you write profiles (see [AGENTS.md](AGENTS.md)).
 
-## Self-contained, not sandboxed
-Box Turtle installs nothing system-wide. Node.js, Pi Coding Agent, each turtle's packages, and their caches
-and settings all live inside this folder. Delete the folder and they're gone.
+> **Status: early foundation.** This repository holds the documentation, standards and templates. A working
+> prototype of the dashboard and microVM runner exists but **is not in this repository yet**, so there is nothing
+> to install today. See [Status](#status).
 
-This contains a turtle's **dependencies**, not the turtle itself. A running turtle has the same file and
-network access as the user who runs it. Run turtles only on tasks and files you trust them with.
-See [docs/architecture.md](docs/architecture.md).
+## How it works
+- **Central command:** a small, always-on virtual machine on your computer that hosts the web dashboard
+  (`http://127.0.0.1:8770`, this computer only). It keeps profiles, history and activity. It never holds your
+  passwords or sign-in tokens.
+- **Host supervisor:** a background service running as your normal user. It is the only part that starts and
+  stops virtual machines, and it keeps your model and GitHub credentials.
+- **Turtles:** each running turtle is its own lightweight virtual machine (a Firecracker microVM) with Pi inside.
+  Turtles start when needed and stop when done, to save memory.
+- **Profiles vs. turtles:** a profile is a reusable definition (role prompt, `AGENTS.md`, input files, access).
+  A turtle is a running instance of a profile. Editing a profile doesn't change turtles that are already running.
 
-## What it is
-- A **methodology**: step-by-step guidance for designing a turtle ([docs/methodology.md](docs/methodology.md)).
-- A set of **standards**: naming, folder layout, dependencies, inputs/outputs ([docs/standards.md](docs/standards.md)).
-- A **template** to copy when starting a new turtle ([templates/turtle/](templates/turtle/)).
-- **Examples** of finished turtles ([turtles/](turtles/)).
+More detail: [docs/architecture.md](docs/architecture.md).
 
-## What it is not
-- Not a complete end-to-end product or hosting platform.
-- Not a replacement for Pi Coding Agent; it builds on it.
-- Not a security sandbox (yet). Real isolation may be added later.
+## Security
+Box Turtle is designed so that each turtle runs in its own microVM: separate kernel, no access to your files,
+your local network or Box Turtle's own services, and only short-lived access tokens. **Until that runner ships in
+this repository and is validated, don't rely on Box Turtle for isolation.** Give turtles only tasks, files and
+repositories you would trust them with.
+
+## Scope
+- **One person, one computer.** No shared accounts, multiple users or teams, and turtles on different computers
+  don't talk to each other.
+- **Model:** your OpenAI ChatGPT subscription, signed in once. Turtles never receive the long-lived sign-in.
+- **Other services** (GitHub first) are connected once and granted per profile. A profile gets only what it lists.
+- **Profiles:** built-in examples to learn from and copy, plus your own.
 
 ## Requirements
-- **Reference platform:** Rocky Linux 10 (or another RHEL 10-compatible distribution) with SELinux enforcing.
-  Box Turtle is designed and tested against this minimum: 8 GB RAM, a 64-bit x86-64-v3 CPU, integrated
-  graphics. Everyday use needs no root.
-- Also intended to work on other Linux distributions, Windows 11, and macOS.
-- Git (on Windows, Git for Windows, which includes Git Bash).
-- Access to a hosted AI model that Pi Coding Agent supports: an API key (Anthropic, OpenAI, Google, and others)
-  or a subscription Pi can sign in with (for example ChatGPT Plus/Pro for Codex, or Claude Pro/Max).
-  Models are not run locally.
+- **Linux only** for now. Reference platform: **Rocky Linux 10** (or another RHEL 10-compatible distribution) with
+  SELinux enforcing.
+- Minimum hardware (what Box Turtle is designed and tested against): 8 GB RAM, 64-bit x86-64-v3 CPU with
+  hardware virtualization, about 20 GB free disk, integrated graphics.
+- **KVM** available to your user (`/dev/kvm`). Box Turtle runs directly on the host: it doesn't support running
+  inside another virtual machine (nested virtualization).
+- **One `sudo` step during setup** to create the network devices turtles use. Everyday use needs no root.
+- A ChatGPT subscription that Pi can sign in with. Models run in the cloud, not on your computer.
+- Optional: a GitHub account, for turtles that work on your repositories.
+
+Windows and macOS are not supported.
+
+## Status
+| Capability | Status |
+|---|---|
+| Documentation, standards, profile template | In this repository (drafts) |
+| Turtles in Firecracker microVMs, host supervisor, central command dashboard | Prototype, not yet in this repository |
+| ChatGPT subscription sign-in, refreshed on the host | Prototype |
+| Profiles: create, edit, start, open the Pi terminal in the browser | Prototype |
+| GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Prototype |
+| One-command onboarding | Planned |
+| Dashboard pages: Overview, Turtles, Workflows, Connections, Activity, Settings | Planned |
+| Several turtles per profile, kept work across restarts, automatic resource management | Planned |
+| Workflows: turtles handing work to each other | Planned |
+| Optional backup to your own private repository | Planned |
+
+The roadmap and its decisions are tracked in GitHub issues.
 
 ## For AI agents
 Start with [AGENTS.md](AGENTS.md).
 
 ## Layout
 ```
-AGENTS.md            Instructions for an AI agent using Box Turtle
-docs/                Methodology, standards, architecture
-templates/turtle/    Skeleton for a new turtle
-turtles/             Example turtles
-scripts/             Helper scripts (planned)
-runtime/             Portable Node.js, downloaded locally (not committed)
+AGENTS.md            Instructions for an AI coding agent helping with Box Turtle (optional)
+docs/                Architecture, methodology, standards
+templates/turtle/    Template for a new turtle profile
+turtles/             Example profiles (planned)
+scripts/             Setup and helper scripts (planned)
 ```
-
-## Status
-Early foundation. Structure and documentation first; tooling will follow.
 
 ## License
 Box Turtle is licensed under the [Apache License, Version 2.0](LICENSE) (SPDX: `Apache-2.0`).
