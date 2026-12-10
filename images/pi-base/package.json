@@ -1,0 +1,8 @@
+{
+  "name": "turtle-pi-base",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Box Turtle base turtle: Pi Coding Agent",
+  "engines": { "node": ">=22.19.0" },
+  "dependencies": { "@earendil-works/pi-coding-agent": "1.8.0" }
+}

@@ -16,7 +16,9 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
 - Grant the least access that does the job. A profile gets no repositories unless it lists them.
 
 ## Turtle images
-- Built from a `Containerfile` and a committed `package-lock.json`. Versions are pinned.
+- Each image lives in `images/<name>/`, built by `scripts/build-image.sh <name>`.
+- Built from a `Containerfile` and a committed `package-lock.json`. Versions are pinned, including the base image
+  (by digest) and any downloaded tool (by checksum).
 - Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent`. The older
   `@mariozechner/pi-coding-agent` is deprecated; don't use it. Node.js 22.19 or later.
 - Include everything Pi needs at run time (`ripgrep`, `fd`), so nothing is downloaded when a turtle starts.
@@ -35,4 +37,4 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
   credentials stay on the host.
 
 ## Security wording
-Don't describe turtles as secure or isolated until the microVM runner ships in this repository and is validated.
+Don't describe turtles as secure or isolated until the microVM design has had an independent security review.

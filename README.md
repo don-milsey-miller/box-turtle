@@ -8,9 +8,9 @@ You define reusable **profiles** (for example Planner, Developer, Tester) and la
 a local web dashboard. You don't need an AI coding agent such as Claude Code or Codex for everyday use. One can
 optionally help you write profiles (see [AGENTS.md](AGENTS.md)).
 
-> **Status: early foundation.** This repository holds the documentation, standards and templates. A working
-> prototype of the dashboard and microVM runner exists but **is not in this repository yet**, so there is nothing
-> to install today. See [Status](#status).
+> **Status: early.** Setup, the microVM runner, central command and a first dashboard work on the reference
+> platform. The dashboard's planned layout, workflows and several other features are still to come. See
+> [Status](#status).
 
 ## How it works
 - **Central command:** a small, always-on virtual machine on your computer that hosts the web dashboard
@@ -23,13 +23,21 @@ optionally help you write profiles (see [AGENTS.md](AGENTS.md)).
 - **Profiles vs. turtles:** a profile is a reusable definition (role prompt, `AGENTS.md`, input files, access).
   A turtle is a running instance of a profile. Editing a profile doesn't change turtles that are already running.
 
-More detail: [docs/architecture.md](docs/architecture.md).
+More detail: [docs/architecture.md](docs/architecture.md) and [docs/host-interface.md](docs/host-interface.md).
+
+## Get started
+```bash
+git clone https://github.com/don-milsey-miller/box-turtle.git
+cd box-turtle
+./onboard.sh
+```
+See [docs/onboarding.md](docs/onboarding.md). Problems: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Security
 Box Turtle is designed so that each turtle runs in its own microVM: separate kernel, no access to your files,
-your local network or Box Turtle's own services, and only short-lived access tokens. **Until that runner ships in
-this repository and is validated, don't rely on Box Turtle for isolation.** Give turtles only tasks, files and
-repositories you would trust them with.
+your local network or Box Turtle's own services, and only short-lived access tokens. Onboarding's self-test checks
+the network rules on your computer. **The design has not had an independent security review yet, so don't rely
+on Box Turtle for isolation.** Give turtles only tasks, files and repositories you would trust them with.
 
 ## Scope
 - **One person, one computer.** No shared accounts, multiple users or teams, and turtles on different computers
@@ -54,12 +62,13 @@ Windows and macOS are not supported.
 ## Status
 | Capability | Status |
 |---|---|
-| Documentation, standards, profile template | In this repository (drafts) |
-| Turtles in Firecracker microVMs, host supervisor, central command dashboard | Prototype, not yet in this repository |
-| ChatGPT subscription sign-in, refreshed on the host | Prototype |
-| Profiles: create, edit, start, open the Pi terminal in the browser | Prototype |
-| GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Prototype |
-| One-command onboarding | Planned |
+| One-command onboarding with self-test | Works |
+| Turtles in Firecracker microVMs, host supervisor, central command | Works |
+| ChatGPT subscription sign-in, refreshed on the host | Works |
+| Profiles: create, edit, start, open the Pi terminal in the browser | Works (first dashboard) |
+| GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works; setup is a command-line step |
+| Documentation, standards, profile template | Drafts |
+| Independent security review | Planned |
 | Dashboard pages: Overview, Turtles, Workflows, Connections, Activity, Settings | Planned |
 | Several turtles per profile, kept work across restarts, automatic resource management | Planned |
 | Workflows: turtles handing work to each other | Planned |
@@ -72,11 +81,15 @@ Start with [AGENTS.md](AGENTS.md).
 
 ## Layout
 ```
+onboard.sh           Set up, update or remove Box Turtle
+host/                Host supervisor, credential store, GitHub App tokens, the one root step
+images/central/      Central command VM image (web dashboard)
+images/pi-base/      Base turtle image (Pi Coding Agent)
+scripts/             Helper scripts (image build)
 AGENTS.md            Instructions for an AI coding agent helping with Box Turtle (optional)
-docs/                Architecture, methodology, standards
+docs/                Onboarding, troubleshooting, architecture, host interface, methodology, standards
 templates/turtle/    Template for a new turtle profile
 turtles/             Example profiles (planned)
-scripts/             Setup and helper scripts (planned)
 ```
 
 ## License

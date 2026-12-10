@@ -1,0 +1,13 @@
+{
+  "name": "box-turtle-mgmt",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Box Turtle management web app (runs inside the management microVM)",
+  "main": "server.js",
+  "engines": { "node": ">=22.19.0" },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "ws": "8.23.0"
+  }
+}

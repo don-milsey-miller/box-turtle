@@ -1,0 +1,46 @@
+# Troubleshooting
+
+Start with the supervisor's log:
+```bash
+systemctl --user status bt-supervisor
+journalctl --user-unit bt-supervisor -n 50
+```
+(`journalctl --user -u …` may find nothing on systems that keep the journal in memory only; `--user-unit` works.)
+
+Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
+
+## Onboarding
+| Message | Fix |
+|---|---|
+| `/dev/kvm missing or not usable` | Turn on virtualization (Intel VT-x / AMD-V) in the firmware settings. If `/dev/kvm` exists but isn't usable, check its permissions (`ls -l /dev/kvm`); on Rocky Linux it is normally usable by everyone |
+| `running inside a virtual machine` | Box Turtle needs to run directly on the computer. Nested virtualization isn't supported |
+| `needs a 64-bit x86-64-v3 CPU` | Rocky Linux 10 itself requires this; the computer is too old |
+| `no /etc/subuid entry` | `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $USER` |
+| `firewalld is not running` / `NetworkManager is not running` | `sudo systemctl enable --now firewalld` (or `NetworkManager`). The network setup uses both |
+| `checksum mismatch` | The download was damaged or changed. Run `./onboard.sh` again; if it keeps failing, don't use the file and report it |
+| Image build fails | Usually a network problem fetching packages. Run `./onboard.sh` again. Podman's own errors are printed above the message |
+| `central command did not come up` | Read the log (above). Common causes: port 8770 in use by another program, or a missing file (run `./onboard.sh` again) |
+
+## Dashboard
+| Problem | Fix |
+|---|---|
+| Page says "management VM is starting" | Wait a few seconds and reload |
+| 401 / not signed in to the dashboard | Open the address in `~/.local/share/box-turtle/mgmt/app-url` once in this browser |
+| Nothing on `http://127.0.0.1:8770` | `systemctl --user start bt-supervisor`; if it keeps stopping, read the log |
+
+## Turtles
+| Problem | Fix |
+|---|---|
+| "all slots are in use" | Stop a turtle, or allow more at once: `./onboard.sh --slots 4` |
+| "not signed in" | Use the dashboard's sign-in page |
+| Sign-in rejected / expired | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). Sign in again on the dashboard |
+| Terminal looks garbled after reconnecting | Press a key; Pi redraws the screen |
+| Self-test: "cannot reach the local network" fails | The firewall policy is missing or changed. Run `./onboard.sh` again (it re-applies the system step if needed) |
+| Self-test: local network check skipped | Box Turtle found no open port on your router to test against. The rule is still in place; it just couldn't be verified |
+
+## Starting over
+```bash
+./onboard.sh --remove           # keeps profiles, history and sign-ins
+./onboard.sh                    # set up again
+```
+`./onboard.sh --remove --purge` also deletes all data and sign-ins.

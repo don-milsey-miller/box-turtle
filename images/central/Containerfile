@@ -1,0 +1,11 @@
+# Box Turtle central command image (the management VM). Built with Podman, then converted to a read-only
+# Firecracker root disk by scripts/build-image.sh. The VM itself has no network device; everything is installed here.
+# Base image pinned by digest (node:22-slim); update deliberately.
+FROM docker.io/library/node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+RUN apt-get update && apt-get install -y --no-install-recommends socat iproute2 && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/mgmt
+COPY app/package.json app/package-lock.json ./
+RUN npm ci --omit=dev --no-fund --no-audit
+COPY app/ ./
+COPY mgmt-init.sh /mgmt-init.sh
+RUN chmod 755 /mgmt-init.sh && mkdir -p /data
