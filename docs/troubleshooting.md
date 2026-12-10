@@ -33,6 +33,9 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 |---|---|
 | Profile shows "queued" | Not enough free slots or memory right now. It starts by itself when another turtle stops. **Cancel** removes it from the queue |
 | "launches waited for a slot today; memory allows about N" | More turtles would fit in memory than you have slots: `./onboard.sh --slots N` |
+| Task says **Waiting for you** | The turtle needs something only you can give (its report says what). Open its terminal and answer; if it's stopped, choose **Resume** first |
+| Task says **Interrupted** | The turtle stopped before reporting (you stopped it, it was idle for 30 minutes, or the computer restarted). **Resume** continues the same conversation; **Cancel task** releases the turtle |
+| "… is reserved for … until it is done or cancelled" | A turtle works on one task at a time. Wait, cancel the task, or create another turtle from the same profile |
 | A turtle stopped on its own | Turtles stop after 30 minutes without terminal activity (an open browser tab doesn't count). Its workspace is kept: start it again. Jobs stop after 4 hours |
 | "not enough disk for a 10 GB workspace" | Each turtle workspace reserves 10 GB. Free disk space, or delete profiles you no longer need (this deletes their workspace) |
 | "less than 2 GB of free disk" | Free disk space; turtles can't start until there is room |

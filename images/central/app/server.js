@@ -21,7 +21,6 @@ const MAX_PROMPT = 100000;
 const MAX_STORED_TAR = 20 * 1024 * 1024;    // per job
 const DEFAULT_MEM = 512;                    // MB per turtle (measured 2026-12-10, see dev ADR 0016)
 const WORKSPACE_GB = 10;                    // durable workspace per profile instance (owner, ADR 0016)
-const QUEUE_REASONS = new Set(['no_slot', 'memory']);  // refusals that clear by themselves: queue and retry
 const PUBLIC = path.join(__dirname, 'public');
 
 if (TOKEN.length < 32) { console.error('BT-MGMT: no app token on the kernel command line; refusing to start'); process.exit(1); }
@@ -39,8 +38,7 @@ CREATE TABLE IF NOT EXISTS profiles (
 CREATE TABLE IF NOT EXISTS profile_files (
   profile_id TEXT NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL, size INTEGER NOT NULL,
   PRIMARY KEY (profile_id, name));`);
-db.exec(`CREATE TABLE IF NOT EXISTS queue (
-  profile_id TEXT PRIMARY KEY, rows INTEGER, cols INTEGER, created INTEGER, reason TEXT);`);
+
 // Upgrade older databases: GitHub settings (ADR 0012), workspace instance (ADR 0016)
 for (const col of ['github_repos TEXT', 'github_access TEXT', 'instance_id TEXT']) {
   const name = col.split(' ')[0];
@@ -57,13 +55,8 @@ const q = {
   get: db.prepare('SELECT id, turtle, mode, task, status, created, finished, exit_code, answer, console, files_list, note FROM runs WHERE id = ?'),
   tar: db.prepare('SELECT files_tar FROM runs WHERE id = ?'),
   profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated,
-      (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count,
-      (SELECT reason FROM queue qu WHERE qu.profile_id = p.id) AS queued
+      (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
-  setInstance: db.prepare('UPDATE profiles SET instance_id = ? WHERE id = ?'),
-  enqueue: db.prepare('INSERT INTO queue (profile_id, rows, cols, created, reason) VALUES (?, ?, ?, ?, ?) ON CONFLICT (profile_id) DO UPDATE SET reason = excluded.reason'),
-  queued: db.prepare('SELECT * FROM queue ORDER BY created'),
-  dequeue: db.prepare('DELETE FROM queue WHERE profile_id = ?'),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
   profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
     agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated)
@@ -155,6 +148,7 @@ async function collect() {
     let note = r.note || null;
     if (tar && tar.length > MAX_STORED_TAR) { tar = null; note = (note ? note + '; ' : '') + 'output files too large to keep'; }
     const failed = r.state === 'failed' || (r.mode === 'job' && r.exit_code !== 0);
+    T.vmEnded(id, r.note);
     q.finish.run(failed ? 'failed' : 'done', r.ended || Date.now(),
       r.exit_code ?? null, r.answer ?? null, r.console ?? null, tar, JSON.stringify(tar ? tarNames(tar) : []), note, id);
   }
@@ -177,53 +171,11 @@ function tarNames(buf) {
   return names;
 }
 
-// ---------- profile instances and the launch queue (ADR 0016) ----------
-// Each profile has one durable workspace instance on the host. A launch the host refuses for lack of a slot or
-// memory is queued here (it survives restarts) and retried in order when capacity returns.
+// ---------- turtles, tasks and the launch queue (turtles.js, ADR 0020) ----------
 const groupOf = (pid) => 'p-' + pid.slice(0, 38);
-function profileLaunch(prof, rows, cols) {
-  const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
-  const repos = P.reposOf(prof);
-  return sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
-    rows, cols, files, instance: prof.instance_id,
-    profile: { id: prof.id, name: prof.name, append_system: P.composeSystem(prof), agents_md: prof.agents_md || '',
-      settings: P.settingsOf(prof),
-      github: repos.length ? { repos, access: prof.github_access || 'write' } : null } });
-}
-async function ensureInstance(prof) {
-  if (prof.instance_id) {
-    const l = await sup({ op: 'instance_list' });
-    if ((l.instances || []).some((i) => i.id === prof.instance_id)) return prof;
-  }
-  const r = await sup({ op: 'instance_create', size_gb: prof.workspace_gb || WORKSPACE_GB, group: groupOf(prof.id) });
-  if (!r.ok) throw new Error(r.error || 'could not create the workspace');
-  q.setInstance.run(r.instance.id, prof.id);
-  return { ...prof, instance_id: r.instance.id };
-}
-async function startProfile(id, rows, cols) {
-  let prof = q.profGet.get(id);
-  if (!prof) return { ok: false, error: 'no such profile' };
-  prof = await ensureInstance(prof);
-  const r = await profileLaunch(prof, rows, cols);
-  if (r.ok) { q.dequeue.run(id); q.insert.run(r.id, prof.name, 'profile', prof.description || '', 'running', Date.now()); }
-  return r;
-}
-let draining = false;
-async function drainQueue() {
-  if (draining) return;
-  draining = true;
-  try {
-    for (const item of q.queued.all()) {
-      let r;
-      try { r = await startProfile(item.profile_id, item.rows || 24, item.cols || 80); } catch (e) { r = { ok: false, error: String(e.message || e) }; }
-      if (r.ok || r.reason === 'instance_busy') { q.dequeue.run(item.profile_id); continue; }
-      if (QUEUE_REASONS.has(r.reason)) { q.enqueue.run(item.profile_id, item.rows, item.cols, item.created, r.reason); break; }
-      q.dequeue.run(item.profile_id);
-      console.log(`BT-MGMT: queued start of ${item.profile_id} dropped: ${r.error}`);
-    }
-  } finally { draining = false; }
-}
-setInterval(() => drainQueue().catch(() => {}), 10000);
+const T = require('./turtles.js')({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB });
+setInterval(() => T.collectReports().catch(() => {}), 3000);
+setInterval(() => T.drain().catch(() => {}), 10000);
 
 // ---------- http helpers ----------
 const sameToken = (t) => typeof t === 'string' && t.length === TOKEN.length &&
@@ -316,7 +268,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/status') {
       const [list, cred] = await Promise.all([sup({ op: 'list' }), sup({ op: 'cred_status' })]);
-      return send(res, 200, { ok: true, turtles: list.turtles || [], vms: list.vms || [], slots: list.slots, cred: cred,
+      const vms = (list.vms || []).map((v) => { const tu = T.nameForInstance(v.instance); return tu ? { ...v, turtle_id: tu.id, turtle_name: tu.name } : v; });
+      return send(res, 200, { ok: true, turtles: list.turtles || [], vms, slots: list.slots, cred: cred,
         capacity: list.capacity || null, models: list.models || [], tools: list.tools || P.TOOLS,
         mem_max: (list.limits && list.limits.vm_mem_max_mb) || 2048 });
     }
@@ -402,15 +355,12 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true, id: nid, name: p.name });
       }
       if (req.method === 'POST' && sub === '/delete') {
-        if (prof.instance_id) {
-          const r = await sup({ op: 'instance_delete', id: prof.instance_id });
-          if (!r.ok && r.reason === 'instance_busy') return send(res, 409, { ok: false, error: 'Stop the turtle before deleting its profile.' });
-        }
+        // Deleting a profile deletes its turtles and their workspaces (refused while any of them runs or is reserved)
+        for (const tu of T.ofProfile(id)) await T.remove(tu.id);
         await sup({ op: 'artifact_delete', group: groupOf(id) });
-        q.dequeue.run(id); q.filesDeleteAll.run(id); q.profDelete.run(id);
+        q.filesDeleteAll.run(id); q.profDelete.run(id);
         return send(res, 200, { ok: true });
       }
-      if (req.method === 'POST' && sub === '/dequeue') { q.dequeue.run(id); return send(res, 200, { ok: true }); }
       if (req.method === 'POST' && sub === '/files') {
         const b = await readJson(req);
         for (const f of b.files || []) {
@@ -426,18 +376,45 @@ const server = http.createServer(async (req, res) => {
         q.fileDelete.run(id, String(b.name || ''));
         return send(res, 200, { ok: true, files: q.filesOf.all(id) });
       }
-      if (req.method === 'POST' && sub === '/start') {
+      if (req.method === 'POST' && sub === '/start') {   // start the profile's first turtle (created if needed)
         const b = await readJson(req);
-        const r = await startProfile(id, b.rows, b.cols);
-        if (!r.ok && r.running_id) return send(res, 200, { ok: true, id: r.running_id, already_running: true });
-        if (!r.ok && QUEUE_REASONS.has(r.reason)) {
-          q.enqueue.run(id, b.rows || 24, b.cols || 80, Date.now(), r.reason);
-          return send(res, 200, { ok: true, queued: true, reason: r.reason, message: r.error });
-        }
-        return send(res, r.ok ? 200 : 400, r);
+        const tid = T.defaultTurtle(id);
+        const r = await T.start(tid, b.rows, b.cols);
+        if (!r.ok && r.running_id) return send(res, 200, { ok: true, id: r.running_id, already_running: true, turtle: tid });
+        return send(res, r.ok ? 200 : 400, { ...r, turtle: tid });
       }
       return send(res, 404, { ok: false, error: 'not found' });
     }
+    // ----- turtles and tasks -----
+    if (req.method === 'GET' && url.pathname === '/api/turtles') return send(res, 200, { ok: true, turtles: await T.list() });
+    if (req.method === 'POST' && url.pathname === '/api/turtles') {
+      const b = await readJson(req);
+      return send(res, 200, { ok: true, id: T.create(String(b.profile_id || ''), b.name) });
+    }
+    if ((m = url.pathname.match(/^\/api\/turtles\/([a-z0-9-]{1,40})(\/[a-z]+)?$/))) {
+      const id = m[1], sub = m[2] || '';
+      if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, turtle: await T.detail(id) });
+      if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
+      const b = await readJson(req);
+      if (sub === '/start') {
+        const r = await T.start(id, b.rows, b.cols);
+        if (!r.ok && r.running_id) return send(res, 200, { ok: true, id: r.running_id, already_running: true });
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      if (sub === '/stop') {
+        const d = await T.detail(id);
+        if (!d.vm) { T.dequeue(id); return send(res, 200, { ok: true }); }
+        return send(res, 200, await sup({ op: 'stop', id: d.vm.id }));
+      }
+      if (sub === '/assign') {
+        const r = await T.assign(id, b.title, b.message, b.rows, b.cols);
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      if (sub === '/rename') return send(res, 200, T.rename(id, b.name));
+      if (sub === '/delete') return send(res, 200, await T.remove(id));
+      return send(res, 404, { ok: false, error: 'not found' });
+    }
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/cancel$/))) return send(res, 200, await T.cancel(m[1]));
     if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/runs\/([\w-]{1,64})$/))) {
       const row = q.get.get(m[1]);
       return row ? send(res, 200, { ok: true, run: row }) : send(res, 404, { ok: false, error: 'not found' });
@@ -450,7 +427,8 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
-    return send(res, e instanceof P.InputError ? 400 : 502, { ok: false, error: String(e.message || e) });
+    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError ? e.status : 502;
+    return send(res, status, { ok: false, error: String(e.message || e) });
   }
 });
 

@@ -65,6 +65,8 @@ INST_RE = re.compile(r"^i-[0-9a-f]{8}$")
 MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 PI_TOOLS = ("read", "bash", "edit", "write", "grep", "find", "ls")   # Pi's built-in tools a profile may choose
+TASK_RE = re.compile(r"^t-[0-9a-f]{12}$")
+TASK_STATES = ("done", "blocked", "failed")   # what a turtle may report about its task (bt-task)
 
 
 def log(*a):
@@ -401,6 +403,7 @@ class Turtle:
         self.instance, self.group, self.mem, self.vcpus = None, None, 0, 2
         self.state, self.booted, self.last_activity = "starting", False, time.time()
         self.api, self.cgroup, self.art_last = None, None, 0.0
+        self.task, self.task_last = None, 0.0
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -424,7 +427,7 @@ class Turtle:
         return {"id": self.id, "turtle": self.turtle, "mode": self.mode, "slot": self.slot, "state": self.state,
                 "started": self.started, "ended": self.ended, "profile": self.profile, "profile_name": self.profile_name,
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
-                "idle_s": int(time.time() - self.last_activity)}
+                "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients)}
 
 
 class Supervisor:
@@ -437,6 +440,7 @@ class Supervisor:
         self.capacity = self.load_capacity()
         self.inst_lock = asyncio.Lock()
         self.gh_states = {}         # single-use GitHub manifest states -> expiry (time.time())
+        self.task_events = []       # task reports from turtles (bt-task), drained by central command
         self.cred_problem = None    # last rejected renewal: the sign-in needs the owner's attention
 
     def cred_issue(self, out, minutes):
@@ -678,6 +682,16 @@ class Supervisor:
             except ValueError as e:
                 return {"ok": False, "error": f"profile {e}"}
             profile = {**profile, "github": gh or None, "pi_settings": settings}
+        assignment = req.get("assignment")
+        if assignment is not None:
+            if inst is None or not isinstance(assignment, dict):
+                return {"ok": False, "error": "an assignment needs a turtle instance"}
+            aid, title, message = assignment.get("id"), assignment.get("title"), assignment.get("message")
+            if not isinstance(aid, str) or not TASK_RE.match(aid):
+                return {"ok": False, "error": "bad assignment id"}
+            if not isinstance(title, str) or not 0 < len(title) <= 200 or not isinstance(message, str) or len(message) > LIMITS["task_max"]:
+                return {"ok": False, "error": f"assignment: title 1..200 and message up to {LIMITS['task_max']} characters"}
+            assignment = {"id": aid, "title": title, "message": message, "resume": assignment.get("resume") is True}
         if mode == "job" and (not isinstance(task, str) or not task.strip() or len(task) > LIMITS["task_max"]):
             return {"ok": False, "error": f"a job needs a task of 1..{LIMITS['task_max']} characters"}
         if mode == "job" or profile is not None:
@@ -738,6 +752,10 @@ class Supervisor:
                 if profile.get("pi_settings"):
                     with open(os.path.join(sdir, "settings.json"), "w") as fh:
                         json.dump(profile["pi_settings"], fh)
+            if assignment:   # the guest starts Pi in this task's own session, with the task as its first message
+                t.task = assignment["id"]
+                with open(os.path.join(sdir, "task.json"), "w") as fh:
+                    json.dump(assignment, fh)
                 if profile.get("github"):
                     gh = profile["github"]
                     try:
@@ -758,7 +776,7 @@ class Supervisor:
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1029)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029)]
             seed_mb = 8 + 2 * sum(len(d) for _, d in decoded) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -806,6 +824,8 @@ class Supervisor:
                 handlers.append((1026, self.handle_gh_token))     # GitHub token for this turtle's repositories
             if t.group:
                 handlers.append((1027, self.handle_artifact))     # shared files of this turtle's group
+            if t.task:
+                handlers.append((1028, self.handle_task))         # the turtle reports on its task (bt-task)
         try:
             for port, h in handlers:
                 srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
@@ -835,7 +855,8 @@ class Supervisor:
         asyncio.create_task(self.boot_watchdog(t))
         self.cap_sample()
         log(f"launched {tid} ({mode}, {turtle}, slot {slot}, {mem} MB"
-            f"{', instance ' + iid if iid else ''}{', profile ' + t.profile if t.profile else ''})")
+            f"{', instance ' + iid if iid else ''}{', profile ' + t.profile if t.profile else ''}"
+            f"{', task ' + t.task if t.task else ''})")
         return {"ok": True, "id": tid, "slot": slot}
 
     async def boot_watchdog(self, t):
@@ -926,6 +947,38 @@ class Supervisor:
         except Exception as e:
             log(f"sign-in channel error ({t.id}): {e!r}")
         finally:
+            writer.close()
+
+    async def handle_task(self, t, reader, writer):
+        """A turtle reports on its task: one JSON line {"state": done|blocked|failed, "message": "..."}."""
+        try:
+            if t.ended is not None:
+                return
+            try:
+                req = json.loads(await asyncio.wait_for(reader.readline(), 30))
+                state, message = req.get("state"), req.get("message") or ""
+            except Exception:
+                writer.write(b'{"ok": false, "error": "malformed report"}\n')
+                return
+            if state not in TASK_STATES or not isinstance(message, str) or len(message) > 4000:
+                writer.write(b'{"ok": false, "error": "state must be done, blocked or failed; message up to 4000 characters"}\n')
+                return
+            now = time.time()
+            if now - t.task_last < 2:
+                writer.write(b'{"ok": false, "error": "too many reports; wait a moment"}\n')
+                return
+            t.task_last = now
+            self.task_events = self.task_events[-499:] + [{"task": t.task, "vm": t.id, "instance": t.instance,
+                                                          "state": state, "message": message, "time": int(now * 1000)}]
+            log(f"{t.id}: task {t.task} reported {state}")
+            writer.write(b'{"ok": true}\n')
+        except Exception as e:
+            log(f"task channel error ({t.id}): {e!r}")
+        finally:
+            try:
+                await writer.drain()
+            except Exception:
+                pass
             writer.close()
 
     async def handle_artifact(self, t, reader, writer):
@@ -1282,7 +1335,9 @@ class Supervisor:
                         "models": turtle_models(), "tools": list(PI_TOOLS),
                         "limits": self.limits}
             elif op == "launch":
-                resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
+                resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance", "assignment")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
+            elif op == "task_events":
+                resp, self.task_events = {"ok": True, "events": self.task_events}, []
             elif op == "login_start":
                 resp = await self.launch({"turtle": "pi-base", "mode": "login", "mem_mb": 512, "rows": req.get("rows"), "cols": req.get("cols")})
             elif op == "stop" and isinstance(req.get("id"), str):

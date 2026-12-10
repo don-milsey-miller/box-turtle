@@ -49,8 +49,8 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - A **turtle** is a running instance of a profile. A profile's changes apply to turtles started afterwards.
 - **VM state and task state are separate:** a turtle's VM can be starting, running or stopped; its task can be
   idle, working, waiting for you, done or failed.
-- Current: each profile has one durable instance on the host (its workspace); starting it while it runs opens its
-  terminal. Planned: several instances per profile.
+- **Turtles are named instances of a profile**: you can create several from one profile ("Developer", "Developer 2").
+  Each has its own durable workspace and its own private shared-file group, and can be renamed or deleted. Current.
 - Built-in example profiles **Planner, Developer, Tester** are added on first start; they can be edited, duplicated
   and re-added. Custom profiles can be created, imported and exported. Current.
 - Each new assignment starts with fresh model context. A turtle is told where relevant information lives and
@@ -59,6 +59,15 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 
 ## Working with a turtle
 - **Interactive:** the dashboard opens Pi's own terminal for a running turtle in the browser. Current.
+- **Tasks:** **Assign a task** on a turtle's page. The task **reserves** the turtle until it is done or cancelled, even
+  while the turtle is stopped. Delivery starts the turtle in the task's own Pi session (fresh conversation; the
+  workspace is kept); without room it waits in the queue and starts when resources free up. The turtle reports with
+  `bt-task`: **done**, **waiting for you** (an attention item on Overview, in the turtle's words) or **failed**. A
+  turtle that stops mid-task leaves the task **interrupted**; **Resume** continues it in the same session. Task
+  states: queued, starting, working, waiting for you, interrupted, done, failed, cancelled. Current.
+- **After a task:** when other work is waiting for resources, a turtle that finished its task at least 2 minutes ago
+  is stopped to make room, unless its terminal is open in a browser. Otherwise it keeps running until the 30-minute
+  idle rule stops it. Current.
 - **Job:** a task and input files go in; files the turtle writes to `/work` come back as results. Current.
 - Planned: workflows, where turtles in the same workflow hand work to each other through central command, with
   their activity recorded. There is no chat interface in central command; you talk to a turtle in its terminal.

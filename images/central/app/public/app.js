@@ -11,16 +11,23 @@ async function api(path, body) {
 }
 
 // ---------- pages (left navigation, #hash routing) ----------
-const PAGES = ['overview', 'turtles', 'workflows', 'connections', 'activity', 'settings', 'terminal'];
+const PAGES = ['overview', 'turtles', 'workflows', 'connections', 'activity', 'settings', 'terminal', 'turtle'];
+let currentTurtle = null;
 function showPage(name, focus = false) {
-  if (!PAGES.includes(name)) name = 'overview';
+  let param = null;
+  if (name.startsWith('turtle/')) { param = decodeURIComponent(name.slice(7)); name = 'turtle'; }
+  if (!PAGES.includes(name) || (name === 'turtle' && !param)) name = 'overview';
+  currentTurtle = name === 'turtle' ? param : null;
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
   // Moving between pages puts keyboard and screen-reader focus on the new page's heading (not on first load)
   if (focus) { const h = document.querySelector(`#h-${name}`); if (h) h.focus(); }
+  const navName = ['turtle', 'terminal'].includes(name) ? 'turtles' : name;
   document.querySelectorAll('.sidenav a[data-page]').forEach((a) => {
-    if (a.dataset.page === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    if (a.dataset.page === navName) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-  if (location.hash !== `#${name}`) history.replaceState(null, '', `#${name}`);
+  const hash = name === 'turtle' ? `#turtle/${encodeURIComponent(param)}` : `#${name}`;
+  if (location.hash !== hash) history.replaceState(null, '', hash);
+  if (name === 'turtle') refreshTurtleDetail();
   if (name === 'terminal') setTimeout(fitTerm, 0);
   if (name === 'connections') refreshGithub();
 }
@@ -35,11 +42,17 @@ function fitTerm() { try { fit.fit(); } catch { /* hidden */ } }
 window.addEventListener('resize', fitTerm);
 let ws = null;
 term.onData((d) => { if (ws && ws.readyState === 1) ws.send(d); });
-function termSize() { showPage('terminal'); fitTerm(); return { rows: term.rows, cols: term.cols }; }
-function attach(id, label) {
+function termSize() { showPage('terminal'); fitTerm(); Object.assign(lastSize, { rows: term.rows, cols: term.cols }); return { rows: term.rows, cols: term.cols }; }
+function attach(id, label, turtleId) {
   if (ws) ws.close();
   term.reset();
+  showPage('terminal');
   $('#term-title').textContent = `${label} (${id})`;
+  const tu = turtleId ? turtles.find((x) => x.id === turtleId) : turtles.find((x) => x.vm && x.vm.id === id);
+  $('#term-back').href = tu ? `#turtle/${encodeURIComponent(tu.id)}` : '#turtles';
+  const busy = tu && tu.task && ['working', 'starting'].includes(tu.task.state);
+  $('#term-note').hidden = !busy;
+  if (busy) $('#term-note').textContent = `${tu.name} is working on "${tu.task.title}". What you type here goes into the same conversation, during the task.`;
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/attach?id=${encodeURIComponent(id)}`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
@@ -57,27 +70,28 @@ async function refreshStatus() {
     $('#slots').textContent = `(${s.slots?.free ?? '?'} of ${s.slots?.total ?? '?'} slots free` +
       (c ? ` · memory ${c.committed_mb} of ${c.budget_mb} MB in use · ${c.disk_free_gb} GB disk free` : '') + ')' +
       (c?.more_slots_would_fit ? ` · launches waited for a slot today; memory allows about ${c.memory_fits}: run ./onboard.sh --slots ${c.memory_fits}` : '');
-    $('#vm-rows').innerHTML = s.vms.length ? s.vms.map((v) => `<tr>
-      <td>${esc(v.id)}</td><td>${v.profile_name ? `<b>${esc(v.profile_name)}</b>` : esc(v.turtle)}</td><td>${esc(v.profile ? 'profile' : v.mode)}</td><td>${esc(v.slot)}</td><td>${esc(when(v.started))}</td>
-      <td>${v.mode !== 'job' ? `<button class="small go attach" data-id="${esc(v.id)}" data-label="${esc(v.profile_name || v.turtle)}">Open terminal</button> ` : ''}
-          <button class="small stop" data-id="${esc(v.id)}">Stop</button></td></tr>`).join('')
-      : '<tr><td colspan="6">No turtles running.</td></tr>';
     renderProfiles();
     renderOverview(s);
     const sel = $('#turtle-select');
     if (!sel.options.length) sel.innerHTML = s.turtles.map((t) => `<option>${esc(t)}</option>`).join('');
     renderModel(s.cred || {});
   } catch (e) {
-    $('#vm-rows').innerHTML = `<tr><td colspan="6" class="msg bad">${esc(e.message)}</td></tr>`;
+    $('#turtles-msg').className = 'msg bad'; $('#turtles-msg').textContent = e.message;
   }
 }
 function renderOverview(s) {
   const vms = s.vms || [];
-  $('#ov-turtles').innerHTML = vms.length ? vms.map((v) => `<div class="row">
-      <span class="grow"><b>${esc(v.profile_name || v.turtle)}</b><br><span class="hint">${esc(v.profile ? 'profile' : v.mode)}, started ${esc(new Date(v.started).toLocaleTimeString())}</span></span>
-      <span class="badge ok">${esc(v.state || 'running')}</span>
-      <span>${v.mode !== 'job' ? `<button class="small go attach" data-id="${esc(v.id)}" data-label="${esc(v.profile_name || v.turtle)}">Open terminal</button> ` : ''}<button class="small stop" data-id="${esc(v.id)}">Stop</button></span>
-    </div>`).join('') : '<p class="hint">No turtles running. Start one from <a href="#turtles">Turtles</a>.</p>';
+  $('#ov-turtles').innerHTML = vms.length ? vms.map((v) => {
+    const label = v.turtle_name || v.profile_name || v.turtle;
+    const tu = v.turtle_id ? turtles.find((x) => x.id === v.turtle_id) : null;
+    const task = tu && tu.task && tu.task.active ? `Task: ${esc(tu.task.title)} · ${esc(TASK_LABEL[tu.task.state] || tu.task.state)}` : (v.profile ? 'No task' : v.mode);
+    return `<div class="row">
+      <span class="grow">${v.turtle_id ? `<a href="#turtle/${encodeURIComponent(v.turtle_id)}"><b>${esc(label)}</b></a>` : `<b>${esc(label)}</b>`}<br>
+        <span class="hint">${task}, started ${esc(new Date(v.started).toLocaleTimeString())}</span></span>
+      <span class="badge ok">${esc(VM_LABEL[v.state] || v.state || 'Running')}</span>
+      <span>${v.mode !== 'job' ? `<button class="small go attach" data-id="${esc(v.id)}" data-label="${esc(label)}">Open terminal</button> ` : ''}<button class="small stop" data-id="${esc(v.id)}">Stop</button></span>
+    </div>`;
+  }).join('') : '<p class="hint">No turtles running. Start one from <a href="#turtles">Turtles</a>.</p>';
   const c = s.capacity;
   $('#sys-turtles').textContent = `${vms.length} of ${s.slots?.total ?? '?'} turtles running`;
   $('#sys-mem').textContent = c ? `Memory ${(c.committed_mb / 1024).toFixed(1)} of ${(c.budget_mb / 1024).toFixed(1)} GB in use` : '';
@@ -98,6 +112,11 @@ function renderAttention() {
   if (connState.model === 'off') items.push(`ChatGPT isn't connected yet: turtles can't think without it. <a href="#connections">Connect</a>`);
   if (connState.github === 'attention') items.push(`GitHub needs attention. <a href="#connections">See Connections</a>`);
   if (connState.github === 'off' || connState.github === 'not_installed') items.push(`GitHub setup isn't finished. <a href="#connections">Finish it</a>`);
+  for (const tu of turtles) {
+    if (tu.task && tu.task.state === 'blocked') {
+      items.push(`<b>${esc(tu.name)}</b> needs you on "${esc(tu.task.title)}": ${esc(tu.task.report || '')} <a href="#turtle/${encodeURIComponent(tu.id)}">Open</a>`);
+    }
+  }
   $('#ov-attention').innerHTML = items.length ? `<section class="card attention"><h2>Needs your attention (${items.length})</h2>
     ${items.map((i) => `<p>${i}</p>`).join('')}</section>` : '';
   const bad = items.length > 0;
@@ -108,7 +127,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.classList.contains('stop')) { b.disabled = true; await api('/api/stop', { id: b.dataset.id }).catch((er) => alert(er.message)); refreshStatus(); }
-  if (b.classList.contains('attach')) attach(b.dataset.id, b.dataset.label);
+  if (b.classList.contains('attach')) attach(b.dataset.id, b.dataset.label, b.dataset.turtle);
 });
 
 // ---------- launch ----------
@@ -175,25 +194,163 @@ document.addEventListener('click', async (e) => {
   $('#rd-files').innerHTML = files.length ? `Output files: ${files.map(esc).join(', ')} · <a href="/api/runs/${encodeURIComponent(run.id)}/files.tar">download (.tar)</a>` : 'No output files.';
 });
 
+// ---------- turtles (named instances of profiles) and their tasks ----------
+const TASK_LABEL = { queued: 'Queued', starting: 'Starting', working: 'Working', blocked: 'Waiting for you', done: 'Done',
+  failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' };
+const TASK_KIND = { working: 'ok', starting: 'ok', blocked: 'warn', done: 'ok', failed: 'bad', interrupted: 'warn', queued: '', cancelled: '' };
+const VM_LABEL = { running: 'Running', starting: 'Starting', stopping: 'Stopping', stopped: 'Stopped', queued: 'Queued', failed: 'Failed' };
+let turtles = [];
+const lastSize = { rows: 40, cols: 140 };   // terminal size for turtles started without opening the terminal
+function vmText(tu) {
+  if (tu.vm_state === 'queued') return `Queued (${tu.queued === 'memory' ? 'waiting for memory' : 'waiting for a free slot'})`;
+  return VM_LABEL[tu.vm_state] || tu.vm_state;
+}
+function taskCell(tu) {
+  if (!tu.task) return '<span class="hint">No task yet</span>';
+  const k = tu.task;
+  return `${esc(k.title)} <span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>
+    ${k.report && ['blocked', 'done', 'failed', 'interrupted'].includes(k.state) ? `<br><span class="hint">${esc(k.report.slice(0, 160))}</span>` : ''}`;
+}
+function turtleButtons(tu) {
+  const b = [];
+  if (tu.vm) b.push(`<button class="small go attach" data-id="${esc(tu.vm.id)}" data-label="${esc(tu.name)}" data-turtle="${esc(tu.id)}">Open terminal</button>`,
+    `<button class="small turtle-stop" data-tid="${esc(tu.id)}">Stop</button>`);
+  else if (tu.vm_state === 'queued') b.push(`<button class="small secondary turtle-stop" data-tid="${esc(tu.id)}">Cancel start</button>`);
+  else b.push(`<button class="small go turtle-start" data-tid="${esc(tu.id)}">${tu.task && ['interrupted', 'blocked'].includes(tu.task.state) ? 'Resume' : 'Start'}</button>`);
+  b.push(`<a class="small-link" href="#turtle/${encodeURIComponent(tu.id)}">Details</a>`);
+  return b.join(' ');
+}
+function renderTurtles() {
+  $('#turtle-rows').innerHTML = turtles.length ? turtles.map((tu) => `<tr>
+      <td><a href="#turtle/${encodeURIComponent(tu.id)}"><b>${esc(tu.name)}</b></a><br><span class="hint">${esc(tu.profile_name || 'profile deleted')}</span></td>
+      <td><span class="badge ${tu.vm ? 'ok' : ''}">${esc(vmText(tu))}</span></td>
+      <td>${taskCell(tu)}</td>
+      <td class="nowrap">${turtleButtons(tu)}</td></tr>`).join('')
+    : '<tr><td colspan="4">No turtles yet. Create one with "New turtle", or start a profile below.</td></tr>';
+}
+async function refreshTurtles() {
+  try { turtles = (await api('/api/turtles')).turtles; } catch { return; }
+  renderTurtles(); renderProfiles(); renderAttention();
+  if (lastStatus) renderOverview(lastStatus);
+}
+async function startTurtle(tid) {
+  try {
+    const tu = turtles.find((x) => x.id === tid);
+    const size = termSize();
+    const r = await api(`/api/turtles/${encodeURIComponent(tid)}/start`, size);
+    if (r.queued) { showPage('turtles'); $('#turtles-msg').className = 'msg'; $('#turtles-msg').textContent = `Queued: ${r.message}`; }
+    else attach(r.id, tu ? tu.name : tid, tid);
+  } catch (er) { showPage('turtles'); $('#turtles-msg').className = 'msg bad'; $('#turtles-msg').textContent = er.message; }
+  refreshTurtles(); refreshStatus();
+}
+async function stopTurtle(tid) {
+  try { await api(`/api/turtles/${encodeURIComponent(tid)}/stop`, {}); } catch (er) { alert(er.message); }
+  refreshTurtles(); refreshStatus();
+}
+// ----- turtle detail page -----
+let detail = null;
+async function refreshTurtleDetail() {
+  if (!currentTurtle) return;
+  try { detail = (await api(`/api/turtles/${encodeURIComponent(currentTurtle)}`)).turtle; }
+  catch (e) { $('#td-sub').textContent = e.message; return; }
+  const d = detail, active = d.tasks.find((x) => ['queued', 'starting', 'working', 'blocked', 'interrupted'].includes(x.state));
+  const k = active || d.tasks[0];   // no active task: show the last one, so its outcome and report stay visible
+  $('#h-turtle').textContent = d.name; $('#td-crumb').textContent = d.name;
+  $('#td-sub').innerHTML = `From the profile <b>${esc(d.profile_name || '(deleted)')}</b>${d.role ? `: ${esc(d.role)}` : ''}`;
+  setBadge($('#td-vm'), vmText(d), d.vm ? 'ok' : '');
+  setBadge($('#td-task-state'), k ? TASK_LABEL[k.state] || k.state : 'None', k ? TASK_KIND[k.state] || '' : '');
+  $('#td-actions').innerHTML = turtleButtons(d).replace(/<a class="small-link"[^>]*>Details<\/a>/, '')
+    + (active ? '' : ` <button class="small secondary" id="td-assign">Assign a task</button>`);
+  $('#td-attention').innerHTML = k && k.state === 'blocked'
+    ? `<section class="card attention"><h2>${esc(d.name)} needs you</h2><p>${esc(k.report || '')}</p>
+       <p class="hint">Answer in the terminal${d.vm ? '' : ' (choose Resume to start it again)'}; the turtle reports again when it can carry on.</p></section>` : '';
+  $('#td-task-h').textContent = active || !k ? 'Current task' : 'Last task';
+  $('#td-task').innerHTML = k ? `<p><b>${esc(k.title)}</b> · ${esc(TASK_LABEL[k.state] || k.state)}${k.started ? `, started ${esc(when(k.started))}` : ''}${k.finished ? `, finished ${esc(when(k.finished))}` : ''}</p>
+      ${k.report ? `<p class="hint">Last report: ${esc(k.report)}</p>` : ''}
+      <details><summary>Task as given</summary><pre>${esc(k.message || '')}</pre></details>`
+    : '<p class="hint">No task yet. A task reserves this turtle until it is done or cancelled.</p>';
+  $('#td-task-actions').innerHTML = active ? `<button class="small task-cancel" data-task="${esc(active.id)}">Cancel task</button>` : '';
+  $('#td-history').innerHTML = d.tasks.length ? d.tasks.map((x) => `<tr><td>${esc(x.title)}</td>
+      <td><span class="badge ${TASK_KIND[x.state] || ''}">${esc(TASK_LABEL[x.state] || x.state)}</span></td>
+      <td>${esc((x.report || '').slice(0, 200))}</td><td>${esc(when(x.finished))}</td></tr>`).join('')
+    : '<tr><td colspan="4" class="hint">No tasks yet.</td></tr>';
+  $('#td-facts').innerHTML = `<dt>Status</dt><dd>${esc(vmText(d))}${d.vm ? `, since ${esc(new Date(d.vm.started).toLocaleTimeString())}` : ''}</dd>
+    <dt>Stops</dt><dd>After 30 minutes without activity; the workspace is kept</dd>
+    <dt>Workspace</dt><dd>${esc(d.workspace_gb || 10)} GB, kept between tasks</dd>`;
+  $('#td-adv').innerHTML = `<dt>Turtle id</dt><dd>${esc(d.id)}</dd>${d.vm ? `<dt>VM</dt><dd>${esc(d.vm.id)}</dd><dt>Memory</dt><dd>${esc(d.vm.mem_mb)} MB</dd><dt>Slot</dt><dd>${esc(d.vm.slot)}</dd>` : ''}`;
+}
+setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement)) refreshTurtleDetail(); }, 4000);
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.classList.contains('turtle-start')) { b.disabled = true; await startTurtle(b.dataset.tid); }
+  if (b.classList.contains('turtle-stop')) { b.disabled = true; await stopTurtle(b.dataset.tid); refreshTurtleDetail(); }
+  if (b.id === 'td-assign') { $('#assign-form').hidden = false; $('#assign-form').message.focus(); }
+  if (b.classList.contains('task-cancel')) {
+    if (!confirm('Cancel this task? The turtle is stopped if it is working on it, and released for other work.')) return;
+    try { await api(`/api/tasks/${encodeURIComponent(b.dataset.task)}/cancel`, {}); } catch (er) { alert(er.message); }
+    refreshTurtleDetail(); refreshTurtles();
+  }
+});
+$('#assign-cancel').addEventListener('click', () => { $('#assign-form').reset(); $('#assign-form').hidden = true; });
+$('#assign-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $('#assign-msg');
+  msg.className = 'msg'; msg.textContent = '';
+  if (!f.message.value.trim()) { msg.className = 'msg bad'; msg.textContent = 'Describe the task first.'; f.message.focus(); return; }
+  if (detail && detail.vm && !confirm(`${detail.name} is running. Assigning a task restarts it into a fresh conversation (its workspace is kept). Continue?`)) return;
+  try {
+    const r = await api(`/api/turtles/${encodeURIComponent(currentTurtle)}/assign`, { title: f.title.value, message: f.message.value, ...lastSize });
+    f.reset(); f.hidden = true;
+    msg.textContent = r.queued ? `Queued: ${r.message}` : 'Assigned. The turtle is starting on it.';
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  refreshTurtleDetail(); refreshTurtles();
+});
+$('#td-rename').addEventListener('click', async () => {
+  const name = prompt('New name for this turtle:', detail ? detail.name : '');
+  if (!name) return;
+  try { await api(`/api/turtles/${encodeURIComponent(currentTurtle)}/rename`, { name }); } catch (er) { alert(er.message); }
+  refreshTurtleDetail(); refreshTurtles();
+});
+$('#td-delete').addEventListener('click', async () => {
+  if (!detail || !confirm(`Delete ${detail.name} and its workspace? Its profile stays. This can't be undone.`)) return;
+  try { await api(`/api/turtles/${encodeURIComponent(currentTurtle)}/delete`, {}); showPage('turtles'); } catch (er) { alert(er.message); }
+  refreshTurtles();
+});
+// ----- new turtle -----
+const tdialog = $('#turtle-dialog');
+function openNewTurtle(profileId) {
+  $('#turtle-form').reset(); $('#turtle-form-msg').textContent = '';
+  $('#turtle-profile').innerHTML = profiles.map((p) => `<option value="${esc(p.id)}" ${p.id === profileId ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  tdialog.showModal();
+  $('#turtle-form').name.focus();
+}
+$('#turtle-new').addEventListener('click', () => openNewTurtle(null));
+$('#turtle-cancel').addEventListener('click', () => tdialog.close());
+$('#turtle-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $('#turtle-form-msg');
+  try {
+    const r = await api('/api/turtles', { profile_id: f.profile_id.value, name: f.name.value });
+    tdialog.close(); await refreshTurtles();
+    location.hash = `#turtle/${encodeURIComponent(r.id)}`;
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
+
 // ---------- profiles ----------
 let profiles = [];
-function runningFor(pid) { return (lastStatus?.vms || []).find((v) => v.profile === pid); }
 function accessText(p) {
   const n = (p.github_repos || '').split('\n').filter(Boolean).length;
   return n ? `ChatGPT; GitHub ${p.github_access === 'read' ? 'read only' : 'read and write'} (${n} ${n === 1 ? 'repository' : 'repositories'})` : 'ChatGPT only';
 }
 function renderProfiles() {
   $('#profile-rows').innerHTML = profiles.length ? profiles.map((p) => {
-    const run = runningFor(p.id);
+    const mine = turtles.filter((tu) => tu.profile_id === p.id);
     return `<tr>
       <td><b>${esc(p.name)}</b> ${p.kind === 'example' ? '<span class="badge">Example</span>' : ''}</td><td>${esc(p.role || p.description)}</td>
       <td>${esc(accessText(p))}</td>
-      <td>${run ? `<span class="running">${esc(run.state || 'running')}</span> (since ${esc(new Date(run.started).toLocaleTimeString())})`
-                : p.queued ? `queued <span class="hint">(${p.queued === 'memory' ? 'waiting for memory' : 'waiting for a free slot'})</span>` : 'stopped'}</td>
-      <td class="nowrap">${run ? `<button class="small go attach" data-id="${esc(run.id)}" data-label="${esc(p.name)}">Open terminal</button>
-                   <button class="small stop" data-id="${esc(run.id)}">Stop</button>`
-                : p.queued ? `<button class="small secondary profile-dequeue" data-pid="${esc(p.id)}">Cancel</button>`
-                : `<button class="small go profile-start" data-pid="${esc(p.id)}" data-label="${esc(p.name)}">Start</button>`}
+      <td>${mine.length ? mine.map((tu) => `<a href="#turtle/${encodeURIComponent(tu.id)}">${esc(tu.name)}</a>`).join(', ') : '<span class="hint">none yet</span>'}</td>
+      <td class="nowrap"><button class="small go profile-newturtle" data-pid="${esc(p.id)}">New turtle</button>
           <button class="small secondary profile-edit" data-pid="${esc(p.id)}">Edit</button>
           <button class="small secondary profile-dup" data-pid="${esc(p.id)}">Duplicate</button>
           <a class="small-link" href="/api/profiles/${encodeURIComponent(p.id)}/export" download>Export</a></td></tr>`;
@@ -387,12 +544,12 @@ $('#profile-import-file').addEventListener('change', async (e) => {
     openProfile(r.id);
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
 });
-async function startProfile(pid, label) {
+async function startProfile(pid, label) {   // "Save and start": the profile's first turtle
   try {
     const r = await api(`/api/profiles/${encodeURIComponent(pid)}/start`, termSize());
-    if (r.queued) { showPage('turtles'); alert(`Queued: ${r.message}`); } else attach(r.id, label);
+    if (r.queued) { showPage('turtles'); $('#turtles-msg').textContent = `Queued: ${r.message}`; } else attach(r.id, label, r.turtle);
   } catch (er) { showPage('turtles'); alert(er.message); }
-  refreshStatus(); refreshProfiles();
+  refreshStatus(); refreshTurtles();
 }
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
@@ -403,11 +560,7 @@ document.addEventListener('click', async (e) => {
     const r = await api(`/api/profiles/${encodeURIComponent(pform.id.value)}/files/delete`, { name: b.dataset.name });
     renderProfileFiles(r.files); refreshProfiles();
   }
-  if (b.classList.contains('profile-start')) { b.disabled = true; await startProfile(b.dataset.pid, b.dataset.label); }
-  if (b.classList.contains('profile-dequeue')) {
-    try { await api(`/api/profiles/${encodeURIComponent(b.dataset.pid)}/dequeue`, {}); } catch (er) { alert(er.message); }
-    refreshProfiles();
-  }
+  if (b.classList.contains('profile-newturtle')) openNewTurtle(b.dataset.pid);
 });
 
 // ---------- GitHub ----------
@@ -531,6 +684,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 showPage(location.hash.slice(1) || 'overview');
-refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub();
+refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub(); refreshTurtles();
+setInterval(refreshTurtles, 4000);
 setInterval(refreshGithub, 60000);
 setInterval(refreshStatus, 3000); setInterval(refreshRuns, 4000); setInterval(refreshProfiles, 15000);
