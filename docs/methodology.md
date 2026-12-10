@@ -1,26 +1,40 @@
 # Methodology
 
-How to design and build a turtle, step by step.
+How to design a turtle profile, step by step. A profile is the reusable definition you launch turtles from (see
+[architecture.md](architecture.md)). You can do this yourself in the dashboard; an AI coding agent can
+optionally help (see [AGENTS.md](../AGENTS.md)).
 
-> Status: stub. To be written.
+> Status: draft.
 
 ## 1. Define the job
-One sentence: what the turtle does, and what "done" looks like.
+One sentence: what the turtle does, and what "done" looks like. If it needs two jobs, make two profiles.
 
 ## 2. Define inputs and outputs
-What it receives, what it produces, and where those live.
+What it receives (task, input files, repositories) and what it produces. Results a turtle writes to `/work` are
+collected when it stops. Repository work goes on a branch and is proposed as a pull request; merging is yours to
+approve.
 
-## 3. Define the scope and dependencies
-The files and tools the turtle is meant to use, and the packages it needs. Dependencies are installed
-inside the turtle's folder (see [architecture.md](architecture.md)). Scope is set by instructions,
-not enforced: turtles are not sandboxed.
+## 3. Choose the access it needs
+Start from nothing and add only what the job needs:
+- **Model:** every turtle uses the connected ChatGPT subscription.
+- **Repositories:** list each one and choose read or write. Read is enough for review or planning.
+- **Memory:** the default unless the job is known to need more.
 
 ## 4. Write the instructions
-The turtle's system prompt and task instructions.
+- **Role prompt:** who the turtle is and how it works. It is added to Pi's own system prompt, so Pi keeps its
+  built-in tool instructions.
+- **`AGENTS.md`:** project rules and where to find information. Each assignment starts with fresh context, so
+  say where things live instead of relying on the turtle remembering earlier work.
+- **Input files:** reference material the turtle needs at the start.
+- Say when the turtle should stop and ask for help: missing access, a needed approval, or a blocker it can't
+  solve after a few attempts.
 
 ## 5. Test
-How to check the turtle does its job, stays within its intended scope, and installed nothing outside
-the Box Turtle folder.
+Start a turtle from the profile with a small, representative task. Check that it:
+- does the job and produces the expected output;
+- stays within its role and the access you granted;
+- asks for help when it should, rather than guessing.
 
 ## 6. Document
-Fill in the turtle's README.md.
+Fill in the profile template ([templates/turtle/README.md](../templates/turtle/README.md)) so others can understand
+and reuse the profile.

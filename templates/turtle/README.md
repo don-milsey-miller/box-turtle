@@ -1,21 +1,29 @@
-# <turtle-name>
+# <profile-name>
 
-> Template. Copy this folder to `turtles/<turtle-name>/` and fill in each section.
+> Template for a turtle profile. Copy this file to `turtles/<profile-name>/README.md` and fill in each section.
+> See [docs/methodology.md](../../docs/methodology.md).
 
 ## Job
-One sentence: what this turtle does.
+One sentence: what this turtle does, and what "done" looks like.
+
+## Role prompt
+Who the turtle is and how it works. Added to Pi's system prompt.
+
+## AGENTS.md
+Project rules, and where to find the information the turtle needs.
 
 ## Inputs
-What it receives and from where.
+Task and input files it receives.
 
 ## Outputs
-What it produces and where.
+What it produces: files in `/work`, branches or pull requests.
 
-## Scope
-Files and tools this turtle is meant to use. (Guidance only: turtles are not sandboxed.)
+## Access
+- Repositories (each with read or write), or none.
+- Memory, if different from the default.
 
-## Dependencies
-Packages it needs beyond Pi Coding Agent. All installed locally in this folder.
+## When to ask for help
+Situations where the turtle should stop and ask instead of guessing.
 
-## How to run
-To be defined.
+## Image
+The turtle image it runs on (default: the base image), and any extra packages.

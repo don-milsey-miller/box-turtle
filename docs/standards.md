@@ -1,29 +1,38 @@
 # Standards
 
-Rules every turtle must follow.
+Rules every turtle profile and turtle image must follow.
 
-> Status: stub. To be written.
+> Status: draft.
 
 ## Naming
-Turtle folder names: lowercase, hyphen-separated, describing the job (e.g. `changelog-writer`).
+Profile and image names: lowercase, hyphen-separated, describing the job (e.g. `changelog-writer`). Display names
+in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
 
-## Folder contract
-The files every turtle folder must contain. See `templates/turtle/`.
+## Profiles
+- One job per profile.
+- A profile contains: name, description, role prompt, `AGENTS.md`, input files, memory size, and the connections and
+  repositories it may use. Document it with [templates/turtle/README.md](../templates/turtle/README.md).
+- Role prompts add to Pi's system prompt; they don't replace it.
+- Grant the least access that does the job. A profile gets no repositories unless it lists them.
 
-## Dependencies
-- Nothing installed globally or system-wide.
-- Pi and packages installed locally in the turtle's folder; `package-lock.json` committed.
-- Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent`, at a pinned version. The older
-  `@mariozechner/pi-coding-agent` is deprecated; don't use it.
-- Node.js 22.19 or later.
+## Turtle images
+- Built from a `Containerfile` and a committed `package-lock.json`. Versions are pinned.
+- Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent`. The older
+  `@mariozechner/pi-coding-agent` is deprecated; don't use it. Node.js 22.19 or later.
+- Include everything Pi needs at run time (`ripgrep`, `fd`), so nothing is downloaded when a turtle starts.
 - No packages that need native build tools to install.
-
-## Tools
-Give the turtle only the tools and instructions its job needs. This is guidance, not enforcement:
-turtles are not sandboxed.
+- Images become read-only VM disks. Don't rely on changing the image at run time.
 
 ## Inputs and outputs
-Where a turtle reads input and writes output.
+- Input files go into `/work` at launch.
+- Results are files the turtle writes to `/work`, or branches and pull requests in repositories it has write
+  access to.
+- Merging into `main` needs the owner's approval.
 
 ## Secrets
-Never committed. Provided at run time.
+- Never put secrets in a profile, input file, image or repository.
+- Turtles receive only short-lived access tokens, handed over at launch and renewed by the host. Long-lived
+  credentials stay on the host.
+
+## Security wording
+Don't describe turtles as secure or isolated until the microVM runner ships in this repository and is validated.
