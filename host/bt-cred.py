@@ -6,6 +6,7 @@ The host keeps the refresh token; VMs get only a short-lived access token. Only 
 
   python3 -I bt-cred.py status                 # what is stored and when it expires (never prints secrets)
   python3 -I bt-cred.py import FILE            # store a Pi auth.json (from a sign-in VM)
+  python3 -I bt-cred.py remove                 # forget the sign-in on this computer (disconnect)
   python3 -I bt-cred.py issue OUT [MINUTES]    # write a VM auth.json valid for at least MINUTES (default 45),
                                                # renewing first if needed; refresh tokens are left out
 
@@ -52,7 +53,7 @@ def load_store():
         with open(STORE) as f:
             d = json.load(f)
     except FileNotFoundError:
-        die("no sign-in stored yet. Sign in once on the dashboard's sign-in page.", 3)
+        die("no sign-in stored yet. Sign in on the dashboard's Connections page.", 3)
     if not valid(d):
         die(f"{STORE} is not a usable sign-in. Restore {STORE}.bak or sign in again.")
     return d
@@ -102,7 +103,7 @@ def renew_openai(c):
         detail = e.read().decode(errors="replace")[:300]
         if e.code in (400, 401):
             die(f"OpenAI refused to renew the sign-in ({e.code}): {detail}\n"
-                "Sign in again on the dashboard's sign-in page.", 4)
+                "Sign in again on the dashboard's Connections page.", 4)
         die(f"renewal failed ({e.code}): {detail}")
     except (urllib.error.URLError, TimeoutError) as e:
         die(f"could not reach {OPENAI_TOKEN_URL}: {e}")
@@ -129,6 +130,20 @@ def status_info():
         out.append({"name": name, "type": c.get("type"),
                     "minutes_left": round((e / 1000 - time.time()) / 60) if isinstance(e, int) else None})
     return {"stored": True, "providers": out}
+
+
+def remove():
+    """Forget the sign-in on this host (the store and its backup). Running turtles keep their current access token
+    until it expires (under an hour); no new ones are issued."""
+    with lock():
+        n = 0
+        for p in (STORE, STORE + ".bak"):
+            try:
+                os.unlink(p)
+                n += 1
+            except FileNotFoundError:
+                pass
+    return n > 0
 
 
 def cmd_status():
@@ -193,6 +208,8 @@ def main(argv):
     os.umask(0o077)
     if len(argv) >= 1 and argv[0] == "status":
         cmd_status()
+    elif argv == ["remove"]:
+        print("Sign-in removed from this computer." if remove() else "No sign-in was stored.")
     elif len(argv) == 2 and argv[0] == "import":
         cmd_import(argv[1])
     elif len(argv) in (2, 3) and argv[0] == "issue":

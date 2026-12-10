@@ -37,8 +37,13 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | "not enough disk for a 10 GB workspace" | Each turtle workspace reserves 10 GB. Free disk space, or delete profiles you no longer need (this deletes their workspace) |
 | "less than 2 GB of free disk" | Free disk space; turtles can't start until there is room |
 | `npm`/`git` complain about a read-only home | Old turtle image: run `./onboard.sh` (home is now on the workspace) |
-| "not signed in" | Use the dashboard's sign-in page |
-| Sign-in rejected / expired | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). Sign in again on the dashboard |
+| "ChatGPT is not connected" | Connections → ChatGPT subscription → **Sign in** |
+| ChatGPT card says **Needs attention** | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). **Sign in again** |
+| During ChatGPT sign-in the browser shows "can't connect" at `127.0.0.1:1455` | Expected: copy that whole address from the browser and paste it into the Pi terminal |
+| GitHub card says **Install the app** | The app exists but isn't installed: **Install on GitHub**, then **I've installed it** |
+| GitHub card says **Needs attention** | The app, its key or its installation was removed on GitHub. **Disconnect**, then **Connect GitHub** again |
+| "this GitHub setup link has expired or was already used" | Each Connect GitHub link works once, for an hour. Start again from Connections |
+| Disconnecting | Box Turtle forgets the sign-in or key on this computer. Running turtles keep their current pass (under an hour). A GitHub App stays on GitHub until you delete it there |
 | Terminal looks garbled after reconnecting | Press a key; Pi redraws the screen |
 | Self-test: "cannot reach the local network" fails | The firewall policy is missing or changed. Run `./onboard.sh` again (it re-applies the system step if needed) |
 | Self-test: local network check skipped | Box Turtle found no open port on your router to test against. The rule is still in place; it just couldn't be verified |

@@ -27,6 +27,13 @@ can start virtual machines or read credentials, so this interface is deliberatel
 
 Runtime sockets live in `$XDG_RUNTIME_DIR/box-turtle/` (mode 700).
 
+## Dashboard pages without the session cookie
+GitHub returns the browser to `/connections/github/callback` (after the app is created) and
+`/connections/github/installed` (after it is installed). The session cookie is `SameSite=Strict`, so the browser
+doesn't send it on that redirect, and these two pages work without it. The callback acts only with a single-use
+`state` the host issued; central command passes the one-time code on but has no network to use it itself. Neither
+page shows anything secret. Every other page and API needs the cookie.
+
 ## Control API (version 2)
 One JSON object per line in, one per line out. Every reply has `"ok": true|false`; failures carry `"error"`.
 
@@ -37,8 +44,12 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 | `stop` | `id` | Clean stop (see lifecycle) |
 | `attach` | `id` of a running interactive turtle | Switches the connection to the turtle's terminal (raw bytes both ways) |
 | `result` | `id` | When finished: exit code, answer (jobs), console (last 200,000 characters), output files as a tar (≤ 20 MB). Results not fetched within 24 hours are dropped |
-| `cred_status` | none | Whether a model sign-in is stored and when its token expires. Never secrets |
-| `github_status` | none | GitHub App, account and installed repositories. Never secrets |
+| `cred_status` | none | Whether a model sign-in is stored, when its token expires, and `needs_attention` (the last renewal was rejected). Never secrets |
+| `cred_disconnect` | none | Forgets the sign-in on the host (store and backup). Running turtles keep their current access token until it expires |
+| `github_status` | none | `state`: `not_connected`, `not_installed` (app created, not installed) or `connected` with app, account, selection and repositories. Errors mean needs attention. Never secrets |
+| `github_manifest` | none | A GitHub App manifest and the github.com address to post it to, with a single-use `state` (1 hour; at most 10 open) |
+| `github_convert` | `code`, `state` | Only with a `state` this host issued, once: exchanges GitHub's one-time code for the app's key, stored on the host. Returns the app name and its install address |
+| `github_disconnect` | none | Forgets the app's key and settings on the host. The app stays on GitHub |
 | `login_start` | `rows`, `cols` | Starts a sign-in turtle; its new sign-in is imported into the host store when it stops |
 | `selftest` | none | Starts a job turtle with a fixed task and fixed network checks; returns each check's result |
 | `instance_create` | `size_gb`: 1–50 (default 10); `group`: `[a-z0-9-]{1,40}`, not starting with `job-` | The new instance. Refused with `reason: disk` if all workspaces plus the shared file quota would leave under 5 GB free |

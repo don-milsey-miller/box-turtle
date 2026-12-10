@@ -8,24 +8,79 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header>
-  <h1>Box Turtle</h1>
-  <nav>
-    <button class="tab active" data-tab="profiles">Profiles</button>
-    <button class="tab" data-tab="turtles">Turtles</button>
-    <button class="tab" data-tab="runs">Jobs &amp; history</button>
-    <button class="tab" data-tab="terminal">Terminal</button>
-    <button class="tab" data-tab="signin">Sign-in</button>
-  </nav>
-  <span id="cred-badge" class="badge">…</span>
-</header>
+<div class="shell">
+<nav class="sidenav" aria-label="Main">
+  <a class="brand" href="#overview"><span class="brand-name">Box Turtle</span><span class="brand-sub">Central command</span></a>
+  <ul>
+    <li><a href="#overview" data-page="overview">Overview</a></li>
+    <li><a href="#turtles" data-page="turtles">Turtles</a></li>
+    <li><a href="#workflows" data-page="workflows">Workflows</a></li>
+    <li><a href="#connections" data-page="connections">Connections <span id="nav-conn" class="dot" hidden></span></a></li>
+    <li><a href="#activity" data-page="activity">Activity</a></li>
+    <li><a href="#settings" data-page="settings">Settings</a></li>
+  </ul>
+  <a class="sysbox" href="#settings">
+    <b id="sys-state">System: …</b>
+    <span id="sys-turtles" class="hint"></span>
+    <span id="sys-mem" class="hint"></span>
+  </a>
+</nav>
+
 <main>
-  <section id="profiles" class="panel active">
-    <h2>Turtle profiles <small>always interactive; they keep running in the background until you stop them</small></h2>
+  <!-- ================= Overview ================= -->
+  <section id="page-overview" class="page" aria-labelledby="h-overview">
+    <h1 id="h-overview" tabindex="-1">Overview</h1>
+    <p class="hint lead">What your turtles are doing, and anything that needs you.</p>
+    <div id="ov-attention"></div>
+    <div class="cols">
+      <div class="col-main">
+        <section class="card">
+          <div class="card-head"><h2>Running turtles</h2><a href="#turtles">All turtles</a></div>
+          <div id="ov-turtles" class="list"><p class="hint">Loading…</p></div>
+        </section>
+        <p class="hint">The full overview (workflow, task counts, recent activity) arrives with #9.</p>
+      </div>
+      <aside class="col-side">
+        <section class="card">
+          <div class="card-head"><h2>Connections</h2><a href="#connections">Manage</a></div>
+          <div class="kv"><span>ChatGPT (model)</span><span id="ov-model" class="badge">…</span></div>
+          <div class="kv"><span>GitHub</span><span id="ov-github" class="badge">…</span></div>
+        </section>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ================= Turtles (profiles, running, one-off jobs) ================= -->
+  <section id="page-turtles" class="page" aria-labelledby="h-turtles">
+    <h1 id="h-turtles" tabindex="-1">Turtles</h1>
+    <p class="hint lead">A <b>profile</b> is a reusable role. A <b>turtle</b> is one started from it, with its own workspace.</p>
+    <h2>Profiles</h2>
     <table><thead><tr><th>Profile</th><th>Description</th><th>Files</th><th>Status</th><th></th></tr></thead>
       <tbody id="profile-rows"><tr><td colspan="5">Loading…</td></tr></tbody></table>
     <p><button id="profile-new">New profile</button></p>
+
+    <h2>Running <small id="slots"></small></h2>
+    <table><thead><tr><th>ID</th><th>Turtle / profile</th><th>Mode</th><th>Slot</th><th>Started</th><th></th></tr></thead>
+      <tbody id="vm-rows"><tr><td colspan="6">Loading…</td></tr></tbody></table>
+
+    <details class="block">
+      <summary>Run a one-off job or a plain turtle</summary>
+      <form id="launch">
+        <label>Turtle image <select name="turtle" id="turtle-select"></select></label>
+        <label>Mode
+          <select name="mode" id="mode-select">
+            <option value="job">Job: run one task, keep the answer and files</option>
+            <option value="interactive">Interactive: Pi in a terminal</option>
+          </select></label>
+        <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="4096" step="64" value="512"></label>
+        <label class="wide job-only">Task <textarea name="task" rows="4" placeholder="What should the turtle do?"></textarea></label>
+        <label class="wide job-only">Input files (copied into /work, 10 MB total) <input name="files" type="file" multiple></label>
+        <button type="submit">Start</button>
+        <span id="launch-msg" class="msg"></span>
+      </form>
+    </details>
   </section>
+
   <dialog id="profile-dialog" aria-labelledby="profile-dialog-title">
     <form id="profile-form">
       <h2 id="profile-dialog-title" class="wide">Edit profile</h2>
@@ -33,13 +88,13 @@
       <label>Name <input name="name" maxlength="60" required placeholder="e.g. Planner"></label>
       <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="4096" step="64" value="512"></label>
       <label class="wide">Description <input name="description" maxlength="300" placeholder="What this agent is for"></label>
-      <label class="wide">Role prompt — added to Pi's system prompt (APPEND_SYSTEM.md)
+      <label class="wide">Role prompt (added to Pi's system prompt)
         <textarea name="append_system" rows="10" placeholder="You are the team's planner. …"></textarea></label>
-      <label class="wide">AGENTS.md — instructions and conventions Pi reads at startup
+      <label class="wide">AGENTS.md (project rules Pi reads at startup)
         <textarea name="agents_md" rows="10" placeholder="# Conventions&#10;- …"></textarea></label>
       <div class="wide" id="profile-github-box">
-        <b>GitHub repositories</b> <span class="hint">cloned into /work at start; the agent gets a 1-hour token for these
-          repositories only, renewed automatically (needs the GitHub App, see the Sign-in tab)</span>
+        <b>GitHub repositories</b> <span class="hint">cloned into /work at start; the turtle gets 1-hour tokens for these
+          repositories only (needs GitHub on the Connections page)</span>
         <textarea name="github_repos" rows="3" placeholder="owner/repository, one per line"></textarea>
         <div id="github-suggest" class="hint"></div>
         <label>Access <select name="github_access">
@@ -47,11 +102,11 @@
           <option value="read">Read only</option></select></label>
       </div>
       <div class="wide" id="profile-files-box">
-        <b>Input files</b> <span class="hint">copied into /work every time this profile starts (10 MB total)</span>
+        <b>Input files</b> <span class="hint">copied to /work/inputs every time this profile starts (10 MB total)</span>
         <ul id="profile-files"></ul>
         <input type="file" id="profile-file-input" multiple> <button type="button" id="profile-file-upload">Add files</button>
       </div>
-      <p class="wide hint">Changes apply the next time the profile starts. A running agent keeps the prompt it started with.</p>
+      <p class="wide hint">Changes apply the next time the profile starts. A running turtle keeps what it started with.</p>
       <div class="wide dialog-actions">
         <button type="submit">Save</button>
         <button type="button" id="profile-cancel" class="secondary">Close</button>
@@ -61,28 +116,64 @@
     </form>
   </dialog>
 
-  <section id="turtles" class="panel">
-    <h2>Running microVMs <small id="slots"></small></h2>
-    <table><thead><tr><th>ID</th><th>Turtle / profile</th><th>Mode</th><th>Slot</th><th>Started</th><th></th></tr></thead>
-      <tbody id="vm-rows"><tr><td colspan="6">Loading…</td></tr></tbody></table>
-    <h2>Launch a turtle</h2>
-    <form id="launch">
-      <label>Turtle <select name="turtle" id="turtle-select"></select></label>
-      <label>Mode
-        <select name="mode" id="mode-select">
-          <option value="job">Job: run one task, keep the answer and files</option>
-          <option value="interactive">Interactive: Pi in the Terminal tab</option>
-        </select></label>
-      <label>Memory (MB) <input name="mem_mb" type="number" min="128" max="4096" step="64" value="512"></label>
-      <label class="wide job-only">Task <textarea name="task" rows="4" placeholder="What should the turtle do?"></textarea></label>
-      <label class="wide job-only">Input files (copied into /work, 10 MB total) <input name="files" type="file" multiple></label>
-      <button type="submit">Launch</button>
-      <span id="launch-msg" class="msg"></span>
-    </form>
+  <!-- ================= Workflows ================= -->
+  <section id="page-workflows" class="page" aria-labelledby="h-workflows">
+    <h1 id="h-workflows" tabindex="-1">Workflows</h1>
+    <p class="hint lead">Turtles that hand work to each other. Coming with #10 and #11.</p>
+    <section class="card empty">
+      <p>No workflows yet. Planned first example: <b>Plan, build, test</b> (Planner → Developer → Tester).</p>
+    </section>
   </section>
 
-  <section id="runs" class="panel">
-    <h2>Jobs and sessions</h2>
+  <!-- ================= Connections ================= -->
+  <section id="page-connections" class="page" aria-labelledby="h-connections">
+    <h1 id="h-connections" tabindex="-1">Connections</h1>
+    <p class="hint lead">Services Box Turtle uses for you. Sign-ins and keys stay on this computer; turtles only get
+      short-lived passes, and only for what their profile allows. This dashboard never sees them.</p>
+    <div class="cards">
+      <article class="card" aria-labelledby="model-h">
+        <div class="card-head"><h2 id="model-h">ChatGPT subscription</h2><span id="model-state" class="badge">Checking…</span></div>
+        <p class="hint">The model every turtle uses.</p>
+        <div id="model-attention"></div>
+        <dl id="model-facts" class="facts"></dl>
+        <div class="card-actions">
+          <button id="signin-start">Sign in</button>
+          <button id="model-disconnect" class="secondary" hidden>Disconnect</button>
+          <span id="signin-msg" class="msg"></span>
+        </div>
+        <details>
+          <summary>How signing in works</summary>
+          <ol>
+            <li><b>Sign in</b> opens a sign-in turtle in a terminal.</li>
+            <li>Type <code>/login</code> and choose <b>OpenAI (ChatGPT subscription)</b>.</li>
+            <li>Open the address it shows in your browser and sign in to ChatGPT.</li>
+            <li>Your browser ends on a page that doesn't load (an address starting <code>http://127.0.0.1:1455/</code>).
+              That's expected: copy that whole address and paste it into the terminal.</li>
+            <li>Type <code>/quit</code>. This computer keeps the sign-in and renews it.</li>
+          </ol>
+          <p class="hint">Box Turtle uses Pi's own ChatGPT sign-in (an open-source client). OpenAI hasn't published
+            terms for this use; check its current terms if that matters to you.</p>
+        </details>
+      </article>
+
+      <article class="card" aria-labelledby="gh-h">
+        <div class="card-head"><h2 id="gh-h">GitHub</h2><span id="gh-state" class="badge">Checking…</span></div>
+        <p class="hint">Repositories turtles may work on. Each profile chooses which ones, read only or read and write.
+          Turtles can open pull requests; merging stays your decision.</p>
+        <div id="github-detail"><p class="hint">Checking GitHub…</p></div>
+      </article>
+
+      <article class="card" aria-labelledby="bk-h">
+        <div class="card-head"><h2 id="bk-h">Backup repository</h2><span class="badge">Not set up</span></div>
+        <p class="hint">Optional private copy of profiles, workflows and history in a repository you own. Coming with #14.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- ================= Activity ================= -->
+  <section id="page-activity" class="page" aria-labelledby="h-activity">
+    <h1 id="h-activity" tabindex="-1">Activity</h1>
+    <p class="hint lead">Jobs and turtle sessions. Plain-language activity and diagnostics export arrive with #9.</p>
     <table><thead><tr><th>When</th><th>Turtle</th><th>Mode</th><th>Task</th><th>Status</th><th>Answer</th></tr></thead>
       <tbody id="run-rows"></tbody></table>
     <div id="run-detail" hidden>
@@ -95,42 +186,31 @@
     </div>
   </section>
 
-  <section id="terminal" class="panel">
-    <h2>Terminal <small id="term-title">not attached</small></h2>
-    <p class="hint">Launch an interactive turtle or start a sign-in; it opens here. <code>/quit</code> in Pi stops the VM.</p>
-    <div id="term"></div>
+  <!-- ================= Settings ================= -->
+  <section id="page-settings" class="page" aria-labelledby="h-settings">
+    <h1 id="h-settings" tabindex="-1">Settings</h1>
+    <p class="hint lead">Box Turtle manages resources by itself. You don't need to change anything here for everyday use.</p>
+    <section class="card">
+      <div class="card-head"><h2>Resources</h2><span class="badge ok">Automatic</span></div>
+      <dl id="res-facts" class="facts"></dl>
+      <p id="res-more" class="note" hidden></p>
+      <p class="hint">Manual limits come with #9.</p>
+    </section>
+    <section class="card">
+      <h2>Dashboard access</h2>
+      <dl class="facts"><dt>Address</dt><dd>This computer only</dd>
+        <dt>Another browser</dt><dd>Open the sign-in address saved in <code>~/.local/share/box-turtle/mgmt/app-url</code> once</dd></dl>
+    </section>
   </section>
 
-  <section id="signin" class="panel">
-    <h2>Sign-in and access</h2>
-    <p class="hint">Your secrets stay on the host. Each turtle gets short-lived tokens for only what it needs, renewed
-      automatically. This management app never sees them.</p>
-    <div class="cards">
-      <article class="card">
-        <div class="card-head"><h3>AI model</h3><span id="model-state" class="badge">…</span></div>
-        <dl id="model-facts" class="facts"></dl>
-        <div class="card-actions">
-          <button id="signin-start" class="secondary">Sign in again</button>
-          <span id="signin-msg" class="msg"></span>
-        </div>
-        <details>
-          <summary>How signing in works</summary>
-          <ol>
-            <li><b>Sign in again</b> opens Pi in the Terminal tab.</li>
-            <li>Type <code>/login</code> and choose your provider.</li>
-            <li>Finish signing in in your browser.</li>
-            <li>Type <code>/quit</code>. The host keeps the new sign-in.</li>
-          </ol>
-          <p class="hint">Only needed the first time, or if the sign-in stops working.</p>
-        </details>
-      </article>
-      <article class="card">
-        <div class="card-head"><h3>GitHub</h3><span id="gh-state" class="badge">…</span></div>
-        <div id="github-detail"></div>
-      </article>
-    </div>
+  <!-- ================= Terminal (opened from a turtle) ================= -->
+  <section id="page-terminal" class="page" aria-labelledby="h-terminal">
+    <h1 id="h-terminal" tabindex="-1">Terminal <small id="term-title">not attached</small></h1>
+    <p class="hint">The turtle's own Pi terminal. Leaving this page keeps the turtle running; <code>/quit</code> in Pi stops it.</p>
+    <div id="term"></div>
   </section>
 </main>
+</div>
 <script src="/xterm.js"></script>
 <script src="/addon-fit.js"></script>
 <script src="/app.js"></script>

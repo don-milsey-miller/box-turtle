@@ -4,7 +4,8 @@
 The host keeps the GitHub App's private key. Turtles get installation tokens that expire after 1 hour and are
 limited to their profile's repositories and access level. See docs/architecture.md.
 
-  python3 -I bt-github.py setup --app-id N --key FILE.pem   # once: store the key, find the installation
+  python3 -I bt-github.py setup --app-id N --key FILE.pem   # manual alternative to the dashboard: store the key
+  python3 -I bt-github.py disconnect                        # forget the app (key and settings) on this computer
   python3 -I bt-github.py status                            # app, account, installed repositories (no secrets)
   python3 -I bt-github.py check OWNER/REPO [read|write]      # mint a token for one repo and test it (prints no token)
 
@@ -51,23 +52,99 @@ def _jwt(app_id):
 def _api(method, path, auth, body=None):
     req = urllib.request.Request(API + path, method=method, data=None if body is None else json.dumps(body).encode(),
         headers={"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28",
-                 "user-agent": "box-turtle-bt-github", "authorization": auth,
+                 "user-agent": "box-turtle-bt-github", **({"authorization": auth} if auth else {}),
                  **({"content-type": "application/json"} if body is not None else {})})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:300]
-        raise GitHubError(f"GitHub {method} {path.split('?')[0]} failed ({e.code}): {detail}")
+        err = GitHubError(f"GitHub {method} {path.split('?')[0]} failed ({e.code}): {detail}")
+        err.http = e.code
+        raise err
     except (urllib.error.URLError, TimeoutError) as e:
         raise GitHubError(f"could not reach GitHub: {e}")
 
 
-def load_conf():
+def load_conf(need_installation=True):
+    """The stored app settings. need_installation: also make sure the app is installed (finding the installation the
+    first time after the app was created); raises code 5 if it isn't."""
     if not (os.path.exists(CONF) and os.path.exists(KEY)):
-        raise GitHubError("GitHub App not set up. Run: bt-github.py setup --app-id N --key FILE.pem", 3)
+        raise GitHubError("GitHub is not connected. Connect it on the dashboard's Connections page.", 3)
     with open(CONF) as f:
-        return json.load(f)
+        conf = json.load(f)
+    if need_installation and not conf.get("installation_id"):
+        conf = _find_installation(conf)
+    return conf
+
+
+def _find_installation(conf):
+    insts = _api("GET", "/app/installations", f"Bearer {_jwt(conf['app_id'])}")
+    if not insts:
+        raise GitHubError("the Box Turtle GitHub App is not installed yet: install it on the repositories turtles may use", 5)
+    if len(insts) > 1:
+        raise GitHubError("the app has several installations; Box Turtle expects one (your personal account)")
+    inst = insts[0]
+    conf = {**conf, "installation_id": inst["id"], "account": inst["account"]["login"]}
+    _write_private(CONF, json.dumps(conf))
+    tok = mint_raw(conf, None, "read")
+    bot = _api("GET", f"/users/{conf['slug']}%5Bbot%5D", f"token {tok['token']}")
+    conf["bot_name"] = f"{conf['slug']}[bot]"
+    conf["bot_email"] = f"{bot['id']}+{conf['slug']}[bot]@users.noreply.github.com"
+    _write_private(CONF, json.dumps(conf))
+    return conf
+
+
+# GitHub App manifest (https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest):
+# the dashboard posts this to github.com; GitHub sends the browser back with a one-time code that only this host
+# exchanges for the app's private key. Webhooks off; the permissions turtles may ever be given.
+def manifest(redirect_url, setup_url, suffix):
+    return {
+        "name": f"Box Turtle {suffix}",
+        "url": "https://github.com/don-milsey-miller/box-turtle",
+        "description": "Lets Box Turtle agents work on the repositories you choose, with 1-hour tokens.",
+        "hook_attributes": {"url": "https://example.com/box-turtle-webhooks-off", "active": False},
+        "redirect_url": redirect_url,
+        "setup_url": setup_url,
+        "setup_on_update": True,
+        "public": False,
+        "default_permissions": {"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read"},
+        "default_events": [],
+    }
+
+
+def convert(code):
+    """Exchange the one-time manifest code for the new app's credentials; store the key on this host only."""
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", code):
+        raise GitHubError("bad code from GitHub")
+    r = _api("POST", f"/app-manifests/{code}/conversions", None)
+    pem = r.get("pem") or ""
+    if "PRIVATE KEY" not in pem or not r.get("id") or not r.get("slug"):
+        raise GitHubError("GitHub's reply did not contain the app's key")
+    os.makedirs(CRED_DIR, mode=0o700, exist_ok=True)
+    os.chmod(CRED_DIR, 0o700)
+    _write_private(KEY, pem.encode(), "wb")
+    conf = {"app_id": int(r["id"]), "slug": r["slug"], "account": (r.get("owner") or {}).get("login"), "installation_id": None}
+    _write_private(CONF, json.dumps(conf))
+    _cache.clear()
+    return {"app": r["slug"], "install_url": f"https://github.com/apps/{r['slug']}/installations/new"}
+
+
+def disconnect():
+    """Forget the app on this host. The app itself stays on GitHub until the owner deletes it there."""
+    slug = None
+    try:
+        with open(CONF) as f:
+            slug = json.load(f).get("slug")
+    except (OSError, ValueError):
+        pass
+    for p in (KEY, CONF):
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+    _cache.clear()
+    return {"app": slug, "delete_url": f"https://github.com/settings/apps/{slug}/advanced" if slug else None}
 
 
 def _write_private(path, data, mode="w"):
@@ -93,16 +170,10 @@ def setup(app_id, key_file):
         raise GitHubError("the app is not installed anywhere yet: install it on your account (Only select repositories)")
     if len(insts) > 1:
         raise GitHubError("the app has several installations; Box Turtle expects one (your personal account)")
-    inst = insts[0]
-    slug = app["slug"]
-    conf = {"app_id": int(app_id), "slug": slug, "installation_id": inst["id"], "account": inst["account"]["login"]}
+    conf = {"app_id": int(app_id), "slug": app["slug"], "installation_id": None}
     _write_private(CONF, json.dumps(conf))
-    tok = mint_raw(conf, None, "read")
-    bot = _api("GET", f"/users/{slug}%5Bbot%5D", f"token {tok['token']}")
-    conf["bot_name"] = f"{slug}[bot]"
-    conf["bot_email"] = f"{bot['id']}+{slug}[bot]@users.noreply.github.com"
-    _write_private(CONF, json.dumps(conf))
-    return conf
+    _cache.clear()
+    return _find_installation(conf)
 
 
 def mint_raw(conf, repos, access):
@@ -163,14 +234,32 @@ def installed_repos():
 
 
 def status_info():
+    """state: not_connected | not_installed | connected (errors raise GitHubError: shown as needs attention)."""
     try:
-        conf = load_conf()
+        conf = load_conf(need_installation=False)
     except GitHubError as e:
         if e.code == 3:
-            return {"configured": False}
+            return {"configured": False, "state": "not_connected"}
         raise
-    inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf['app_id'])}")
-    return {"configured": True, "app": conf["slug"], "account": conf["account"], "bot": conf.get("bot_name"),
+    base = {"configured": True, "app": conf["slug"], "install_url": f"https://github.com/apps/{conf['slug']}/installations/new",
+            "app_settings_url": f"https://github.com/settings/apps/{conf['slug']}"}
+    if conf.get("installation_id"):
+        try:
+            inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf['app_id'])}")
+        except GitHubError as e:
+            if getattr(e, "http", None) != 404:
+                raise
+            conf["installation_id"] = None   # uninstalled on GitHub: look for a new installation below
+            _write_private(CONF, json.dumps(conf))
+    if not conf.get("installation_id"):
+        try:
+            conf = _find_installation(conf)
+        except GitHubError as e:
+            if e.code == 5:
+                return {**base, "state": "not_installed"}
+            raise
+        inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf['app_id'])}")
+    return {**base, "state": "connected", "account": conf["account"], "bot": conf.get("bot_name"),
             "selection": inst.get("repository_selection"),  # "all" or "selected"
             "settings_url": f"https://github.com/settings/installations/{conf['installation_id']}",
             "repositories": installed_repos()}
@@ -182,10 +271,16 @@ def main(argv):
         conf = setup(argv[2], argv[4])
         print(f"GitHub App '{conf['slug']}' set up for {conf['account']} (installation {conf['installation_id']}).")
         print(f"Commits will be made as {conf['bot_name']}. You can now delete {argv[4]}.")
+    elif argv == ["disconnect"]:
+        r = disconnect()
+        print(f"Forgot the GitHub App{' ' + r['app'] if r['app'] else ''} on this computer."
+              + (f" Delete it on GitHub: {r['delete_url']}" if r["delete_url"] else ""))
     elif argv == ["status"]:
         s = status_info()
         if not s["configured"]:
-            print("GitHub App not set up.")
+            print("GitHub is not connected.")
+        elif s["state"] == "not_installed":
+            print(f"App {s['app']} exists but is not installed yet: {s['install_url']}")
         else:
             print(f"App {s['app']} on {s['account']}; installed on {len(s['repositories'])} repositories:")
             for r in s["repositories"]:

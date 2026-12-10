@@ -10,13 +10,21 @@ async function api(path, body) {
   return j;
 }
 
-// ---------- tabs ----------
-function showTab(name) {
-  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-  document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === name));
+// ---------- pages (left navigation, #hash routing) ----------
+const PAGES = ['overview', 'turtles', 'workflows', 'connections', 'activity', 'settings', 'terminal'];
+function showPage(name, focus = false) {
+  if (!PAGES.includes(name)) name = 'overview';
+  document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
+  // Moving between pages puts keyboard and screen-reader focus on the new page's heading (not on first load)
+  if (focus) { const h = document.querySelector(`#h-${name}`); if (h) h.focus(); }
+  document.querySelectorAll('.sidenav a[data-page]').forEach((a) => {
+    if (a.dataset.page === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  if (location.hash !== `#${name}`) history.replaceState(null, '', `#${name}`);
   if (name === 'terminal') setTimeout(fitTerm, 0);
+  if (name === 'connections') refreshGithub();
 }
-document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+window.addEventListener('hashchange', () => showPage(location.hash.slice(1), true));
 
 // ---------- terminal ----------
 const term = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 5000, convertEol: false });
@@ -27,7 +35,7 @@ function fitTerm() { try { fit.fit(); } catch { /* hidden */ } }
 window.addEventListener('resize', fitTerm);
 let ws = null;
 term.onData((d) => { if (ws && ws.readyState === 1) ws.send(d); });
-function termSize() { showTab('terminal'); fitTerm(); return { rows: term.rows, cols: term.cols }; }
+function termSize() { showPage('terminal'); fitTerm(); return { rows: term.rows, cols: term.cols }; }
 function attach(id, label) {
   if (ws) ws.close();
   term.reset();
@@ -55,12 +63,46 @@ async function refreshStatus() {
           <button class="small stop" data-id="${esc(v.id)}">Stop</button></td></tr>`).join('')
       : '<tr><td colspan="6">No turtles running.</td></tr>';
     renderProfiles();
+    renderOverview(s);
     const sel = $('#turtle-select');
     if (!sel.options.length) sel.innerHTML = s.turtles.map((t) => `<option>${esc(t)}</option>`).join('');
     renderModel(s.cred || {});
   } catch (e) {
     $('#vm-rows').innerHTML = `<tr><td colspan="6" class="msg bad">${esc(e.message)}</td></tr>`;
   }
+}
+function renderOverview(s) {
+  const vms = s.vms || [];
+  $('#ov-turtles').innerHTML = vms.length ? vms.map((v) => `<div class="row">
+      <span class="grow"><b>${esc(v.profile_name || v.turtle)}</b><br><span class="hint">${esc(v.profile ? 'profile' : v.mode)}, started ${esc(new Date(v.started).toLocaleTimeString())}</span></span>
+      <span class="badge ok">${esc(v.state || 'running')}</span>
+      <span>${v.mode !== 'job' ? `<button class="small go attach" data-id="${esc(v.id)}" data-label="${esc(v.profile_name || v.turtle)}">Open terminal</button> ` : ''}<button class="small stop" data-id="${esc(v.id)}">Stop</button></span>
+    </div>`).join('') : '<p class="hint">No turtles running. Start one from <a href="#turtles">Turtles</a>.</p>';
+  const c = s.capacity;
+  $('#sys-turtles').textContent = `${vms.length} of ${s.slots?.total ?? '?'} turtles running`;
+  $('#sys-mem').textContent = c ? `Memory ${(c.committed_mb / 1024).toFixed(1)} of ${(c.budget_mb / 1024).toFixed(1)} GB in use` : '';
+  if (c) {
+    $('#res-facts').innerHTML = `<dt>Memory for turtles</dt><dd>${esc(c.committed_mb)} of ${esc(c.budget_mb)} MB in use (${esc(c.available_mb)} MB free on this computer)</dd>
+      <dt>Disk</dt><dd>${esc(c.disk_free_gb)} GB free; each turtle workspace reserves 10 GB</dd>
+      <dt>Turtles at once</dt><dd>Up to ${esc(c.slots)} (network slots); memory allows about ${esc(c.memory_fits)}</dd>
+      <dt>Idle turtles</dt><dd>Stop after 30 minutes without activity (fixed); their workspace is kept</dd>
+      <dt>When full</dt><dd>New turtles wait in a queue and start when room frees up</dd>`;
+    $('#res-more').hidden = !c.more_slots_would_fit;
+    $('#res-more').innerHTML = `Turtles waited for a free slot today while memory had room. To allow ${esc(c.memory_fits)} at once, run
+      <code>./onboard.sh --slots ${esc(c.memory_fits)}</code> in the box-turtle folder (asks for your password once).`;
+  }
+}
+function renderAttention() {
+  const items = [];
+  if (connState.model === 'attention') items.push(`ChatGPT sign-in stopped working: turtles can't start. <a href="#connections">Sign in again</a>`);
+  if (connState.model === 'off') items.push(`ChatGPT isn't connected yet: turtles can't think without it. <a href="#connections">Connect</a>`);
+  if (connState.github === 'attention') items.push(`GitHub needs attention. <a href="#connections">See Connections</a>`);
+  if (connState.github === 'off' || connState.github === 'not_installed') items.push(`GitHub setup isn't finished. <a href="#connections">Finish it</a>`);
+  $('#ov-attention').innerHTML = items.length ? `<section class="card attention"><h2>Needs your attention (${items.length})</h2>
+    ${items.map((i) => `<p>${i}</p>`).join('')}</section>` : '';
+  const bad = items.length > 0;
+  $('#nav-conn').hidden = !bad;
+  $('#sys-state').textContent = bad ? 'System: needs attention' : 'System: OK';
 }
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
@@ -106,7 +148,7 @@ $('#launch').addEventListener('submit', async (e) => {
 $('#signin-start').addEventListener('click', async () => {
   const msg = $('#signin-msg'); msg.className = 'msg'; msg.textContent = 'Starting sign-in VM…';
   try { const r = await api('/api/login-start', termSize()); msg.textContent = ''; attach(r.id, 'sign-in'); }
-  catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; showTab('signin'); }
+  catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; showPage('connections'); }
 });
 
 // ---------- history ----------
@@ -222,7 +264,7 @@ document.addEventListener('click', async (e) => {
     try {
       const r = await api(`/api/profiles/${encodeURIComponent(b.dataset.pid)}/start`, termSize());
       if (r.queued) alert(`Queued: ${r.message}`); else attach(r.id, b.dataset.label);
-    } catch (er) { showTab('profiles'); alert(er.message); }
+    } catch (er) { showPage('turtles'); alert(er.message); }
     refreshStatus(); refreshProfiles();
   }
   if (b.classList.contains('profile-dequeue')) {
@@ -235,63 +277,126 @@ document.addEventListener('click', async (e) => {
 let github = null;
 const PROVIDERS = { openai: 'OpenAI (ChatGPT subscription)', 'openai-codex': 'OpenAI Codex', anthropic: 'Anthropic' };
 function setBadge(el, text, kind) { el.textContent = text; el.className = `badge ${kind}`; }
+const connState = { model: null, github: null };
 function renderModel(c) {
   const p = (c.providers || [])[0];
-  const head = $('#cred-badge'), state = $('#model-state'), facts = $('#model-facts');
-  if (c.ok && c.stored && p) {
-    setBadge(head, 'Signed in', 'ok'); setBadge(state, 'Signed in', 'ok');
-    const left = p.minutes_left > 0 ? `${p.minutes_left} min left` : 'expired, renews at next start';
-    facts.innerHTML = `<dt>Account</dt><dd>${esc(PROVIDERS[p.name] || p.name)}</dd>
-      <dt>Current token</dt><dd>${esc(left)}</dd>
-      <dt>Renewal</dt><dd>Automatic, on the host</dd>`;
-    $('#signin-start').textContent = 'Sign in again';
+  const state = $('#model-state'), facts = $('#model-facts'), ov = $('#ov-model'), att = $('#model-attention');
+  if (c.ok && c.stored && p && c.needs_attention) {
+    connState.model = 'attention';
+    setBadge(state, 'Needs attention', 'warn'); setBadge(ov, 'Needs attention', 'warn');
+    att.innerHTML = `<p class="note">The sign-in stopped working (for example after signing out of ChatGPT everywhere), so turtles
+      can't start. Sign in again.<br><span class="hint">${esc(c.needs_attention)}</span></p>`;
+  } else if (c.ok && c.stored && p) {
+    connState.model = 'ok';
+    setBadge(state, 'Connected', 'ok'); setBadge(ov, 'Connected', 'ok'); att.innerHTML = '';
   } else {
-    setBadge(head, c.ok ? 'Not signed in' : 'Status unknown', 'bad'); setBadge(state, c.ok ? 'Not signed in' : 'Unknown', 'bad');
-    facts.innerHTML = `<dt>Status</dt><dd>${c.ok ? 'No sign-in stored yet. Use Sign in below.' : esc(c.error || 'Could not read the sign-in status.')}</dd>`;
-    $('#signin-start').textContent = 'Sign in';
+    connState.model = c.ok ? 'off' : 'attention';
+    setBadge(state, c.ok ? 'Not connected' : 'Needs attention', c.ok ? '' : 'warn');
+    setBadge(ov, c.ok ? 'Not connected' : 'Needs attention', c.ok ? '' : 'warn');
+    att.innerHTML = c.ok ? '' : `<p class="note">${esc(c.error || 'Could not read the sign-in status.')}</p>`;
   }
+  if (c.ok && c.stored && p) {
+    const left = p.minutes_left > 0 ? `valid ${p.minutes_left} more min, then renewed automatically` : 'renewed at the next start';
+    facts.innerHTML = `<dt>Account</dt><dd>${esc(PROVIDERS[p.name] || p.name)}</dd>
+      <dt>Pass for turtles</dt><dd>${esc(left)}</dd>
+      <dt>Used by</dt><dd>All profiles</dd>`;
+    $('#signin-start').textContent = 'Sign in again';
+    $('#model-disconnect').hidden = false;
+  } else {
+    facts.innerHTML = `<dt>Status</dt><dd>No sign-in stored. Turtles can't start until you sign in.</dd>`;
+    $('#signin-start').textContent = 'Sign in';
+    $('#model-disconnect').hidden = true;
+  }
+  renderAttention();
 }
+$('#model-disconnect').addEventListener('click', async () => {
+  if (!confirm('Disconnect ChatGPT? Box Turtle forgets the sign-in on this computer. Running turtles keep working until their pass expires (under an hour); new turtles can\'t start until you sign in again.')) return;
+  const msg = $('#signin-msg'); msg.className = 'msg';
+  try { await api('/api/cred/disconnect', {}); msg.textContent = 'Disconnected.'; refreshStatus(); }
+  catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
 async function refreshGithub() {
-  const box = $('#github-detail'), state = $('#gh-state');
+  const box = $('#github-detail'), state = $('#gh-state'), ov = $('#ov-github');
   try {
     github = await fetch('/api/github').then((r) => r.json());
     if (!github.ok) throw new Error(github.error || 'unknown error');
-    if (!github.configured) {
-      setBadge(state, 'Not set up', 'warn');
-      box.innerHTML = `<p>Connect a GitHub App so agents can work on your repositories. One time, on github.com:</p>
-        <ol>
-          <li><b>Settings → Developer settings → GitHub Apps → New GitHub App.</b> Turn the webhook off. Give
-            <i>Contents</i>, <i>Pull requests</i> and <i>Issues</i> read &amp; write access.</li>
-          <li>Save, note the <b>App ID</b>, and <b>generate a private key</b> (.pem).</li>
-          <li><b>Install the app</b> on your account. Choosing <i>Only select repositories</i> limits what agents can ever reach.</li>
-          <li>On this computer, run:<br><code>python3 -I ~/Documents/BoxTurtle/dev/research/mgmt/bt-github.py setup --app-id &lt;ID&gt; --key &lt;file&gt;.pem</code></li>
-        </ol>`;
+    if (github.state === 'not_connected') {
+      connState.github = 'off';
+      setBadge(state, 'Not connected', ''); setBadge(ov, 'Not connected', '');
+      box.innerHTML = `<ol>
+          <li><b>Create the app:</b> GitHub opens with the Box Turtle app's settings filled in (no webhooks; access to code,
+            pull requests and issues). Click <i>Create GitHub App</i>. Its key comes back to this computer only.</li>
+          <li><b>Install it</b> on only the repositories turtles may use.</li>
+        </ol>
+        <div class="card-actions"><button type="button" id="gh-connect">Connect GitHub</button><span id="gh-msg" class="msg"></span></div>
+        <details><summary>Prefer the command line?</summary><p class="hint">Create the app on github.com yourself, then run
+          <code>python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id &lt;ID&gt; --key &lt;file&gt;.pem</code>.</p></details>`;
+    } else if (github.state === 'not_installed') {
+      connState.github = 'not_installed';
+      setBadge(state, 'Install the app', 'warn'); setBadge(ov, 'Not finished', 'warn');
+      box.innerHTML = `<p>The app <b>${esc(github.app)}</b> exists. Install it on the repositories turtles may use; choose
+          <i>Only select repositories</i> to set a hard limit.</p>
+        <div class="card-actions"><a class="button" href="${esc(github.install_url)}" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
+          <button type="button" class="secondary" id="gh-recheck">I've installed it</button>
+          <button type="button" class="secondary" id="gh-disconnect">Start over</button><span id="gh-msg" class="msg"></span></div>`;
     } else {
-      setBadge(state, 'Connected', 'ok');
+      connState.github = 'ok';
+      setBadge(state, 'Connected', 'ok'); setBadge(ov, 'Connected', 'ok');
       const all = github.selection === 'all';
       const n = github.repositories.length;
       box.innerHTML = `<dl class="facts">
-          <dt>App</dt><dd>${esc(github.app)}</dd>
-          <dt>Account</dt><dd>${esc(github.account)}</dd>
-          <dt>Agents commit as</dt><dd><code>${esc(github.bot)}</code></dd>
+          <dt>App</dt><dd>${esc(github.app)} on ${esc(github.account)}</dd>
+          <dt>Turtles commit as</dt><dd><code>${esc(github.bot)}</code></dd>
           <dt>Repositories</dt><dd>${all ? `All (${n}), including new ones` : `${n} selected`}</dd>
-          <dt>Token lifetime</dt><dd>1 hour, renewed automatically</dd>
+          <dt>Passes for turtles</dt><dd>1 hour, for the profile's repositories only, renewed automatically</dd>
         </dl>
         ${all ? `<p class="note">The app can reach <b>all</b> your repositories, so each profile's repository list is the only limit.
-          To set a hard limit, choose <i>Only select repositories</i> in the app's settings.</p>` : ''}
-        <div class="card-actions"><a href="${esc(github.settings_url)}" target="_blank" rel="noopener noreferrer">Change repositories on GitHub ↗</a></div>
+          To set a hard limit, choose <i>Only select repositories</i> on GitHub.</p>` : ''}
+        <div class="card-actions"><a class="button secondary" href="${esc(github.settings_url)}" target="_blank" rel="noopener noreferrer">Choose repositories on GitHub ↗</a>
+          <button type="button" class="secondary" id="gh-disconnect">Disconnect</button><span id="gh-msg" class="msg"></span></div>
         <details><summary>Show ${n} repositories</summary>
           <ul class="repo-list">${github.repositories.map((r) => `<li><code>${esc(r.split('/')[1])}</code></li>`).join('')}</ul>
         </details>
-        <p class="hint">Give a profile access in <b>Profiles → Edit → GitHub repositories</b>.</p>`;
+        <p class="hint">Give a profile access in <a href="#turtles">Turtles</a> → Edit → GitHub repositories.</p>`;
     }
-  } catch (e) { setBadge(state, 'Error', 'bad'); box.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; github = null; }
+  } catch (e) {
+    connState.github = 'attention';
+    setBadge(state, 'Needs attention', 'warn'); setBadge(ov, 'Needs attention', 'warn');
+    box.innerHTML = `<p class="note">Box Turtle couldn't use the GitHub App: ${esc(e.message)}</p>
+      <p class="hint">If the app or its key was deleted on GitHub, disconnect and connect again.</p>
+      <div class="card-actions"><button type="button" id="gh-disconnect" class="secondary">Disconnect</button><span id="gh-msg" class="msg"></span></div>`;
+    github = null;
+  }
   renderGithubSuggest();
+  renderAttention();
 }
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.id === 'gh-connect') {
+    b.disabled = true;
+    try {
+      const r = await api('/api/github/manifest', {});
+      const f = document.createElement('form');   // a plain form POST to GitHub, as its manifest flow expects
+      f.method = 'post'; f.action = r.post_url;
+      const i = document.createElement('input'); i.type = 'hidden'; i.name = 'manifest'; i.value = r.manifest;
+      f.appendChild(i); document.body.appendChild(f); f.submit();
+    } catch (er) { b.disabled = false; $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
+  }
+  if (b.id === 'gh-recheck') refreshGithub();
+  if (b.id === 'gh-disconnect') {
+    if (!confirm('Disconnect GitHub? Box Turtle forgets the app\'s key on this computer. Running turtles keep their current pass (under an hour). The app stays on GitHub until you delete it there.')) return;
+    try {
+      const r = await api('/api/github/disconnect', {});
+      refreshGithub();
+      if (r.delete_url && confirm('Disconnected. Open GitHub to delete the app as well?')) window.open(r.delete_url, '_blank', 'noopener');
+    } catch (er) { $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
+  }
+});
 function renderGithubSuggest() {
   const el = $('#github-suggest');
   if (!github || !github.ok) { el.textContent = ''; return; }
-  if (!github.configured) { el.textContent = 'GitHub App not set up yet (see the Sign-in tab).'; return; }
+  if (github.state !== 'connected') { el.textContent = 'GitHub isn\'t connected yet (see Connections).'; return; }
   el.innerHTML = 'Installed: ' + github.repositories.map((r) => `<button type="button" class="small secondary gh-add" data-repo="${esc(r)}">${esc(r)}</button>`).join(' ');
 }
 document.addEventListener('click', (e) => {
@@ -301,6 +406,7 @@ document.addEventListener('click', (e) => {
   if (!cur.includes(b.dataset.repo)) pform.github_repos.value = [...cur, b.dataset.repo].join('\n');
 });
 
+showPage(location.hash.slice(1) || 'overview');
 refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub();
 setInterval(refreshGithub, 60000);
 setInterval(refreshStatus, 3000); setInterval(refreshRuns, 4000); setInterval(refreshProfiles, 15000);

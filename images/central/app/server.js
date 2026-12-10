@@ -217,6 +217,14 @@ function readJson(req) {
     req.on('error', reject);
   });
 }
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function githubPage(body) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Box Turtle: GitHub</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1f2421;background:#f6f6f4}
+a{color:#2f6f4f}.btn{display:inline-block;padding:10px 16px;border-radius:8px;background:#2f6f4f;color:#fff;text-decoration:none}
+@media (prefers-color-scheme: dark){body{background:#161a18;color:#e6e9e7}a{color:#5fb38a}.btn{background:#5fb38a;color:#0c1410}}</style>
+</head><body>${body}</body></html>`;
+}
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript'],
@@ -234,6 +242,23 @@ const server = http.createServer(async (req, res) => {
       if (!sameToken(url.searchParams.get('token'))) return send(res, 401, 'Invalid token.', 'text/plain');
       res.writeHead(302, { 'set-cookie': `bt_session=${encodeURIComponent(TOKEN)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, location: '/' });
       return res.end();
+    }
+    // GitHub sends the browser back here after the app is created or installed. The session cookie is SameSite=Strict,
+    // so the browser does not send it on that redirect: these two pages work without it. The callback only acts with
+    // a single-use state the host issued (checked by the supervisor); neither page shows anything secret.
+    if (req.method === 'GET' && url.pathname === '/connections/github/callback') {
+      const r = await sup({ op: 'github_convert', code: url.searchParams.get('code') || '', state: url.searchParams.get('state') || '' }, 60000)
+        .catch((e) => ({ ok: false, error: String(e.message || e) }));
+      return send(res, r.ok ? 200 : 400, githubPage(r.ok
+        ? `<h1>GitHub App created</h1><p>The app <b>${escHtml(r.app)}</b> exists and its key is stored on this computer only.</p>
+           <p><b>Next:</b> install it on the repositories turtles may use. Choose <i>Only select repositories</i> to set a hard limit.</p>
+           <p><a class="btn" href="${escHtml(r.install_url)}">Install the app on GitHub</a></p>
+           <p><a href="/#connections">Back to Box Turtle</a></p>`
+        : `<h1>GitHub setup did not finish</h1><p>${escHtml(r.error)}</p><p><a href="/#connections">Back to Box Turtle</a></p>`), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'GET' && url.pathname === '/connections/github/installed') {
+      return send(res, 200, githubPage(`<h1>Installed</h1><p>GitHub finished installing the app. Box Turtle picks it up automatically.</p>
+        <p><a class="btn" href="/#connections">Back to Box Turtle</a></p>`), 'text/html; charset=utf-8');
     }
     if (!authed(req)) {
       return send(res, 401, 'Not signed in to the Box Turtle app. On the host, open the address in ' +
@@ -271,6 +296,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/runs') return send(res, 200, { ok: true, runs: q.list.all() });
     if (req.method === 'GET' && url.pathname === '/api/github') return send(res, 200, await sup({ op: 'github_status' }));
+    if (req.method === 'POST' && url.pathname === '/api/github/manifest') return send(res, 200, await sup({ op: 'github_manifest' }));
+    if (req.method === 'POST' && url.pathname === '/api/github/disconnect') return send(res, 200, await sup({ op: 'github_disconnect' }));
+    if (req.method === 'POST' && url.pathname === '/api/cred/disconnect') return send(res, 200, await sup({ op: 'cred_disconnect' }));
+    if (req.method === 'GET' && url.pathname === '/api/cred') return send(res, 200, await sup({ op: 'cred_status' }));
     let m;
     // ----- profiles -----
     if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all() });
