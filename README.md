@@ -53,4 +53,4 @@ runtime/             Portable Node.js, downloaded locally (not committed)
 Early foundation. Structure and documentation first; tooling will follow.
 
 ## License
-To be decided. See [LICENSE](LICENSE).
+Box Turtle is licensed under the [Apache License, Version 2.0](LICENSE) (SPDX: `Apache-2.0`).
