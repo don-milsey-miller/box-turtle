@@ -45,6 +45,7 @@ for (const col of ['github_repos TEXT', 'github_access TEXT', 'instance_id TEXT'
   if (!db.prepare('PRAGMA table_info(profiles)').all().some((c) => c.name === name)) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
 }
 P.migrate(db);
+const E = require('./events.js')(db);
 const q = {
   insert: db.prepare('INSERT INTO runs (id, turtle, mode, task, status, created) VALUES (?, ?, ?, ?, ?, ?)'),
   running: db.prepare("SELECT id FROM runs WHERE status = 'running'"),
@@ -148,7 +149,8 @@ async function collect() {
     let note = r.note || null;
     if (tar && tar.length > MAX_STORED_TAR) { tar = null; note = (note ? note + '; ' : '') + 'output files too large to keep'; }
     const failed = r.state === 'failed' || (r.mode === 'job' && r.exit_code !== 0);
-    T.vmEnded(id, r.note);
+    T.vmEnded(id, r.note, r.instance);
+    if (r.mode === 'job') E.ev('system', `A one-off job ${failed ? 'failed' : 'finished'}${r.answer ? `: ${String(r.answer).split('\n')[0].slice(0, 160)}` : ''}`, { level: failed ? 'problem' : 'info' });
     q.finish.run(failed ? 'failed' : 'done', r.ended || Date.now(),
       r.exit_code ?? null, r.answer ?? null, r.console ?? null, tar, JSON.stringify(tar ? tarNames(tar) : []), note, id);
   }
@@ -173,7 +175,47 @@ function tarNames(buf) {
 
 // ---------- turtles, tasks and the launch queue (turtles.js, ADR 0020) ----------
 const groupOf = (pid) => 'p-' + pid.slice(0, 38);
-const T = require('./turtles.js')({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB });
+const T = require('./turtles.js')({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev: E.ev });
+
+// ---------- connections: record when their state changes ----------
+const connLast = {};
+async function watchConnections() {
+  const states = {};
+  try {
+    const c = await sup({ op: 'cred_status' });
+    states.model = !c.ok ? 'attention' : c.needs_attention ? 'attention' : c.stored ? 'connected' : 'not connected';
+  } catch { /* supervisor busy */ }
+  try {
+    const g = await sup({ op: 'github_status' }, 60000);
+    states.github = !g.ok ? 'attention' : g.state === 'connected' ? 'connected' : g.state === 'not_installed' ? 'not installed' : 'not connected';
+  } catch { /* GitHub slow */ }
+  const label = { model: 'ChatGPT', github: 'GitHub' };
+  for (const [k, v] of Object.entries(states)) {
+    const before = connLast[k] ?? (q.metaGet.get(`conn_${k}`) || {}).value;
+    if (before && before !== v) {
+      E.ev('connection', v === 'attention' ? `${label[k]} needs attention` : `${label[k]}: ${v}`, { level: v === 'attention' ? 'attention' : 'info' });
+    }
+    connLast[k] = v; q.metaSet.run(`conn_${k}`, v);
+  }
+}
+setTimeout(() => watchConnections().catch(() => {}), 5000);
+setInterval(() => watchConnections().catch(() => {}), 60000);
+
+// ---------- notifications for "needs you" (owner: both browser and GNOME, no duplicates) ----------
+// A dashboard tab with notification permission that asked for status in the last 75 s shows it (background tabs
+// may poll only once a minute);
+// otherwise the host desktop shows it, and the browser later skips that one.
+let lastBrowserSeen = 0;
+const hostNotified = new Set();
+const setting = (k, d) => { const r = q.metaGet.get(k); return r ? r.value === '1' : d; };
+async function notifyOwner(row, force = false) {
+  if (!force && !setting('notify_enabled', true)) return 'off';
+  if (Date.now() - lastBrowserSeen < 75000) return 'browser';
+  const r = await sup({ op: 'notify', title: 'Box Turtle needs you', body: row.text, sound: setting('notify_sound', true) }).catch((e) => ({ ok: false, error: String(e.message) }));
+  if (r.ok) { hostNotified.add(row.id); return 'desktop'; }
+  return `failed: ${r.error}`;
+}
+E.onEvent((row) => { if (row.level === 'attention') notifyOwner(row).catch(() => {}); });
 setInterval(() => T.collectReports().catch(() => {}), 3000);
 setInterval(() => T.drain().catch(() => {}), 10000);
 
@@ -238,6 +280,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/connections/github/callback') {
       const r = await sup({ op: 'github_convert', code: url.searchParams.get('code') || '', state: url.searchParams.get('state') || '' }, 60000)
         .catch((e) => ({ ok: false, error: String(e.message || e) }));
+      if (r.ok) E.ev('connection', `GitHub App ${r.app} created; its key is stored on this computer`);
       return send(res, r.ok ? 200 : 400, githubPage(r.ok
         ? `<h1>GitHub App created</h1><p>The app <b>${escHtml(r.app)}</b> exists and its key is stored on this computer only.</p>
            <p><b>Next:</b> install it on the repositories turtles may use. Choose <i>Only select repositories</i> to set a hard limit.</p>
@@ -267,11 +310,15 @@ const server = http.createServer(async (req, res) => {
       return send(res, 415, { ok: false, error: 'JSON only' });
     }
     if (req.method === 'GET' && url.pathname === '/api/status') {
+      // Only a tab that can actually show notifications counts; otherwise the desktop shows them
+      if (url.searchParams.get('np') === 'granted') lastBrowserSeen = Date.now();
       const [list, cred] = await Promise.all([sup({ op: 'list' }), sup({ op: 'cred_status' })]);
       const vms = (list.vms || []).map((v) => { const tu = T.nameForInstance(v.instance); return tu ? { ...v, turtle_id: tu.id, turtle_name: tu.name } : v; });
       return send(res, 200, { ok: true, turtles: list.turtles || [], vms, slots: list.slots, cred: cred,
         capacity: list.capacity || null, models: list.models || [], tools: list.tools || P.TOOLS,
-        mem_max: (list.limits && list.limits.vm_mem_max_mb) || 2048 });
+        mem_max: (list.limits && list.limits.vm_mem_max_mb) || 2048,
+        attention: E.list({ level: 'attention', limit: 10 }).map((e) => ({ ...e, host_notified: hostNotified.has(e.id) })),
+        notify: { enabled: setting('notify_enabled', true), sound: setting('notify_sound', true) } });
     }
     if (req.method === 'POST' && url.pathname === '/api/launch') {
       const b = await readJson(req);
@@ -293,8 +340,84 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/runs') return send(res, 200, { ok: true, runs: q.list.all() });
     if (req.method === 'GET' && url.pathname === '/api/github') return send(res, 200, await sup({ op: 'github_status' }));
     if (req.method === 'POST' && url.pathname === '/api/github/manifest') return send(res, 200, await sup({ op: 'github_manifest' }));
-    if (req.method === 'POST' && url.pathname === '/api/github/disconnect') return send(res, 200, await sup({ op: 'github_disconnect' }));
-    if (req.method === 'POST' && url.pathname === '/api/cred/disconnect') return send(res, 200, await sup({ op: 'cred_disconnect' }));
+    if (req.method === 'POST' && url.pathname === '/api/github/disconnect') {
+      const r = await sup({ op: 'github_disconnect' });
+      if (r.ok) E.ev('connection', 'Disconnected GitHub on this computer');
+      return send(res, 200, r);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/cred/disconnect') {
+      const r = await sup({ op: 'cred_disconnect' });
+      if (r.ok) E.ev('connection', 'Disconnected ChatGPT on this computer');
+      return send(res, 200, r);
+    }
+    // ----- overview, activity, diagnostics, settings (#9) -----
+    if (req.method === 'GET' && url.pathname === '/api/overview') {
+      const ov = T.overview();
+      const tlist = await T.list();
+      const c = await sup({ op: 'cred_status' }).catch(() => ({}));
+      return send(res, 200, { ok: true, ...ov,
+        counts: { turtles: tlist.length, running: tlist.filter((x) => x.vm).length, waiting: ov.active.filter((k) => k.state === 'blocked').length,
+          working: ov.active.filter((k) => ['working', 'starting'].includes(k.state)).length, queued: ov.active.filter((k) => k.state === 'queued').length },
+        recent: E.list({ limit: 8 }),
+        checklist: { model: !!(c.ok && c.stored && !c.needs_attention), github: connLast.github === 'connected', turtle: tlist.length > 0, task: ov.anyDone,
+          hidden: setting('getting_started_hidden', false) } });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/overview/hide-checklist') { q.metaSet.run('getting_started_hidden', '1'); return send(res, 200, { ok: true }); }
+    if (req.method === 'GET' && url.pathname === '/api/activity') {
+      const p = url.searchParams;
+      return send(res, 200, { ok: true, events: E.list({ kind: p.get('kind') || '', level: p.get('level') || '', before: p.get('before') || 0, limit: p.get('limit') || 50 }) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/diagnostics') {
+      // Everything a bug report needs, secrets removed; turtle terminal output only when asked (it may hold what you typed)
+      const withConsole = url.searchParams.get('console') === '1';
+      const [list, diag] = await Promise.all([sup({ op: 'list' }), sup({ op: 'diagnostics' })]);
+      const bundle = {
+        generated: new Date().toISOString(), note: 'Box Turtle diagnostics. Secrets were removed. Nothing was sent anywhere.',
+        versions: diag.versions, capacity: list.capacity, limits: list.limits, slots: list.slots,
+        running: (list.vms || []).map((v) => ({ id: v.id, state: v.state, mem_mb: v.mem_mb, idle_s: v.idle_s, task: v.task })),
+        turtles: (await T.list()).map((x) => ({ id: x.id, name: x.name, profile: x.profile_name, vm_state: x.vm_state, task: x.task && { state: x.task.state, title: E.redact(x.task.title), report: E.redact(x.task.report || '') } })),
+        profiles: q.profList.all().map((p) => ({ name: p.name, kind: p.kind, github_access: p.github_access || '', repositories: (p.github_repos || '').split('\n').filter(Boolean).length })),
+        events: E.all(),
+        runs: db.prepare(`SELECT id, turtle, mode, status, created, finished, exit_code, note${withConsole ? ', console' : ''} FROM runs ORDER BY created DESC LIMIT 200`).all()
+          .map((r) => ({ ...r, note: E.redact(r.note || ''), ...(withConsole ? { console: E.redact(r.console || '').slice(-20000) } : {}) })),
+        supervisor_log: (diag.log || []).map(E.redact),
+      };
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store',
+        'content-disposition': `attachment; filename="box-turtle-diagnostics-${new Date().toISOString().slice(0, 10)}.json"` });
+      return res.end(JSON.stringify(bundle, null, 1));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/settings') {
+      const [list, v] = await Promise.all([sup({ op: 'list' }), sup({ op: 'versions' })]);
+      return send(res, 200, { ok: true, notify: { enabled: setting('notify_enabled', true), sound: setting('notify_sound', true) },
+        limits: list.limits, bounds: list.limit_bounds, manual: !!q.metaGet.get('limits_manual') && q.metaGet.get('limits_manual').value === '1',
+        versions: v.versions, capacity: list.capacity });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/settings/notifications') {
+      const b = await readJson(req);
+      if (typeof b.enabled === 'boolean') q.metaSet.run('notify_enabled', b.enabled ? '1' : '0');
+      if (typeof b.sound === 'boolean') q.metaSet.run('notify_sound', b.sound ? '1' : '0');
+      return send(res, 200, { ok: true, notify: { enabled: setting('notify_enabled', true), sound: setting('notify_sound', true) } });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/notify-test') {
+      const row = { id: -Date.now(), text: 'Test: this is how Box Turtle tells you a turtle needs you.' };
+      return send(res, 200, { ok: true, via: await notifyOwner(row, true) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/limits') {
+      const b = await readJson(req);
+      const r = await sup({ op: 'set_limits', limits: b.limits || {} });
+      if (r.ok) { q.metaSet.run('limits_manual', '1'); E.ev('system', `Resource limits set by hand: ${Object.entries(r.limits).map(([k, v]) => `${k} ${v}`).join(', ')}`); }
+      return send(res, 200, r);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/limits/reset') {
+      const r = await sup({ op: 'reset_limits' });
+      if (r.ok) { q.metaSet.run('limits_manual', '0'); E.ev('system', 'Resource limits back to automatic'); }
+      return send(res, 200, r);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/selftest') {
+      const r = await sup({ op: 'selftest' }, 300000);
+      E.ev('system', `Self-test ${r.ok ? 'passed' : 'found a problem'}: ${(r.checks || []).filter((c) => c.pass === false).map((c) => c.name).join('; ') || 'all checks passed'}`, { level: r.ok ? 'info' : 'problem' });
+      return send(res, 200, r);
+    }
     if (req.method === 'GET' && url.pathname === '/api/cred') return send(res, 200, await sup({ op: 'cred_status' }));
     let m;
     // ----- profiles -----
@@ -312,14 +435,22 @@ const server = http.createServer(async (req, res) => {
         if (need) return send(res, 409, need);
         q.profUpdate.run(p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
           p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, b.id);
+        const e = P.expansion(old, p);
+        E.ev('profile', e.any ? `Changed the profile ${p.name}; you approved: ${P.describeExpansion(e, p.github_access).replace(/^This gives turtles from this profile /, '')}` : `Changed the profile ${p.name}`);
         return send(res, 200, { ok: true, id: b.id });
       }
       if (q.profByName.get(p.name)) return send(res, 400, { ok: false, field: 'name', error: `Another profile is already called "${p.name}". Choose a different name.` });
       const need = approvalNeeded(null, p, b.approve_access);
       if (need) return send(res, 409, need);
-      return send(res, 200, { ok: true, id: insertProfile(p) });
+      const nid = insertProfile(p);
+      E.ev('profile', `Created the profile ${p.name}${p.github_repos.length ? ` (you approved ${p.github_access} access to ${p.github_repos.join(', ')})` : ''}`);
+      return send(res, 200, { ok: true, id: nid });
     }
-    if (req.method === 'POST' && url.pathname === '/api/profiles/examples') return send(res, 200, { ok: true, added: addExamples() });
+    if (req.method === 'POST' && url.pathname === '/api/profiles/examples') {
+      const added = addExamples();
+      if (added.length) E.ev('profile', `Added example profiles: ${added.join(', ')}`);
+      return send(res, 200, { ok: true, added });
+    }
     if (req.method === 'POST' && url.pathname === '/api/profiles/import') {
       const b = await readJson(req);
       const { fields, files } = P.parseExport(b.data);
@@ -328,6 +459,7 @@ const server = http.createServer(async (req, res) => {
       if (need) return send(res, 409, need);
       const id = insertProfile(fields);
       insertFiles(id, files);
+      E.ev('profile', `Imported the profile ${fields.name}${fields.github_repos.length ? ` (you approved ${fields.github_access} access to ${fields.github_repos.join(', ')})` : ''}`);
       return send(res, 200, { ok: true, id, name: fields.name });
     }
     if (req.method === 'GET' && url.pathname === '/api/github/protection') {
@@ -359,6 +491,7 @@ const server = http.createServer(async (req, res) => {
         for (const tu of T.ofProfile(id)) await T.remove(tu.id);
         await sup({ op: 'artifact_delete', group: groupOf(id) });
         q.filesDeleteAll.run(id); q.profDelete.run(id);
+        E.ev('profile', `Deleted the profile ${prof.name}`);
         return send(res, 200, { ok: true });
       }
       if (req.method === 'POST' && sub === '/files') {

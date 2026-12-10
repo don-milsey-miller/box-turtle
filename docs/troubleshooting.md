@@ -51,6 +51,14 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Self-test: "cannot reach the local network" fails | The firewall policy is missing or changed. Run `./onboard.sh` again (it re-applies the system step if needed) |
 | Self-test: local network check skipped | Box Turtle found no open port on your router to test against. The rule is still in place; it just couldn't be verified |
 
+## Notifications and diagnostics
+| Problem | Fix |
+|---|---|
+| No notification when a turtle needs me | Settings → Notifications: check it's on. With a dashboard tab open, choose **Allow browser notifications** (or the browser shows nothing and the desktop doesn't either, because the tab counts as open only once allowed). **Send a test notification** shows which path is used |
+| "Browser notifications are blocked" | Allow notifications for the dashboard in the browser's site settings, then reload |
+| No sound from the browser | Browsers play sounds only after you have clicked somewhere on the page; the desktop notification always can |
+| I need to report a problem | Activity → **Export diagnostics** saves one file with passwords and tokens removed. Tick "Include turtle terminal output" only if needed: it may contain what you typed |
+
 ## Starting over
 ```bash
 ./onboard.sh --remove           # keeps profiles, history and sign-ins

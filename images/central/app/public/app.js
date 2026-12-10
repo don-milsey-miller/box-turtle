@@ -28,6 +28,9 @@ function showPage(name, focus = false) {
   const hash = name === 'turtle' ? `#turtle/${encodeURIComponent(param)}` : `#${name}`;
   if (location.hash !== hash) history.replaceState(null, '', hash);
   if (name === 'turtle') refreshTurtleDetail();
+  if (name === 'overview') refreshOverview();
+  if (name === 'activity') loadActivity(true);
+  if (name === 'settings') loadSettings();
   if (name === 'terminal') setTimeout(fitTerm, 0);
   if (name === 'connections') refreshGithub();
 }
@@ -64,7 +67,8 @@ function attach(id, label, turtleId) {
 let lastStatus = null;
 async function refreshStatus() {
   try {
-    const s = await api('/api/status');
+    const np = 'Notification' in window ? Notification.permission : 'unsupported';
+    const s = await api(`/api/status?np=${np}`);
     lastStatus = s;
     const c = s.capacity;
     $('#slots').textContent = `(${s.slots?.free ?? '?'} of ${s.slots?.total ?? '?'} slots free` +
@@ -72,6 +76,7 @@ async function refreshStatus() {
       (c?.more_slots_would_fit ? ` · launches waited for a slot today; memory allows about ${c.memory_fits}: run ./onboard.sh --slots ${c.memory_fits}` : '');
     renderProfiles();
     renderOverview(s);
+    handleAttention(s);
     const sel = $('#turtle-select');
     if (!sel.options.length) sel.innerHTML = s.turtles.map((t) => `<option>${esc(t)}</option>`).join('');
     renderModel(s.cred || {});
@@ -96,6 +101,18 @@ function renderOverview(s) {
   $('#sys-turtles').textContent = `${vms.length} of ${s.slots?.total ?? '?'} turtles running`;
   $('#sys-mem').textContent = c ? `Memory ${(c.committed_mb / 1024).toFixed(1)} of ${(c.budget_mb / 1024).toFixed(1)} GB in use` : '';
   if (c) {
+    const pct = (a, b) => Math.max(0, Math.min(100, Math.round((a / Math.max(b, 1)) * 100)));
+    const bars = `<div class="meter"><span>Memory for turtles: <b>${(c.committed_mb / 1024).toFixed(1)} of ${(c.budget_mb / 1024).toFixed(1)} GB</b> in use</span>
+        <div class="bar" role="img" aria-label="${pct(c.committed_mb, c.budget_mb)} percent of turtle memory in use"><div style="width:${pct(c.committed_mb, c.budget_mb)}%"></div></div></div>
+      <div class="meter"><span>Free memory on this computer: <b>${(c.available_mb / 1024).toFixed(1)} GB</b> · disk: <b>${esc(c.disk_free_gb)} GB</b> free</span></div>
+      ${c.next_refusal ? `<p class="hint">A new turtle would wait right now: ${c.next_refusal === 'memory' ? 'not enough memory' : c.next_refusal === 'disk' ? 'not enough disk' : 'no free slot'}.</p>` : ''}`;
+    // Compact for the Overview's narrow column; Settings shows the full wording
+    $('#ov-system').innerHTML = `<div class="meter"><div class="kv"><span>Turtle memory</span><b>${(c.committed_mb / 1024).toFixed(1)} / ${(c.budget_mb / 1024).toFixed(1)} GB</b></div>
+        <div class="bar" role="img" aria-label="${pct(c.committed_mb, c.budget_mb)} percent of turtle memory in use"><div style="width:${pct(c.committed_mb, c.budget_mb)}%"></div></div></div>
+      <div class="kv"><span>Free memory</span><b>${(c.available_mb / 1024).toFixed(1)} GB</b></div>
+      <div class="kv"><span>Free disk</span><b>${esc(Math.round(c.disk_free_gb))} GB</b></div>
+      ${c.next_refusal ? `<p class="hint">New turtles would wait right now (${c.next_refusal === 'memory' ? 'memory' : c.next_refusal === 'disk' ? 'disk' : 'no free slot'}).</p>` : ''}`;
+    $('#res-bars').innerHTML = bars;
     $('#res-facts').innerHTML = `<dt>Memory for turtles</dt><dd>${esc(c.committed_mb)} of ${esc(c.budget_mb)} MB in use (${esc(c.available_mb)} MB free on this computer)</dd>
       <dt>Disk</dt><dd>${esc(c.disk_free_gb)} GB free; each turtle workspace reserves 10 GB</dd>
       <dt>Turtles at once</dt><dd>Up to ${esc(c.slots)} (network slots); memory allows about ${esc(c.memory_fits)}</dd>
@@ -117,8 +134,10 @@ function renderAttention() {
       items.push(`<b>${esc(tu.name)}</b> needs you on "${esc(tu.task.title)}": ${esc(tu.task.report || '')} <a href="#turtle/${encodeURIComponent(tu.id)}">Open</a>`);
     }
   }
-  $('#ov-attention').innerHTML = items.length ? `<section class="card attention"><h2>Needs your attention (${items.length})</h2>
+  const html = items.length ? `<section class="card attention"><h2>Needs your attention (${items.length})</h2>
     ${items.map((i) => `<p>${i}</p>`).join('')}</section>` : '';
+  $('#ov-attention').innerHTML = html;
+  $('#act-attention').innerHTML = html;
   const bad = items.length > 0;
   $('#nav-conn').hidden = !bad;
   $('#sys-state').textContent = bad ? 'System: needs attention' : 'System: OK';
@@ -193,6 +212,181 @@ document.addEventListener('click', async (e) => {
   const files = JSON.parse(run.files_list || '[]');
   $('#rd-files').innerHTML = files.length ? `Output files: ${files.map(esc).join(', ')} · <a href="/api/runs/${encodeURIComponent(run.id)}/files.tar">download (.tar)</a>` : 'No output files.';
 });
+
+// ---------- overview (#9) ----------
+const LEVEL_KIND = { attention: 'warn', problem: 'bad', info: '' };
+function eventRow(e) {
+  const exists = e.turtle_id && turtles.some((x) => x.id === e.turtle_id);   // no link to a turtle that was deleted
+  const link = exists ? ` <a href="#turtle/${encodeURIComponent(e.turtle_id)}">Open</a>` : '';
+  return `<div class="row event ${esc(e.level)}"><span class="ev-time hint" title="${esc(new Date(e.time).toLocaleString())}">${esc(ago(e.time))}</span>
+    <span class="grow">${esc(e.text)}${link}</span>${e.level !== 'info' ? `<span class="badge ${LEVEL_KIND[e.level]}">${e.level === 'attention' ? 'Needs you' : 'Problem'}</span>` : ''}</div>`;
+}
+function ago(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return 'just now'; if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`; return new Date(t).toLocaleDateString();
+}
+async function refreshOverview() {
+  let o;
+  try { o = await api('/api/overview'); } catch { return; }
+  const c = o.counts;
+  $('#ov-counts').innerHTML = [
+    [`${c.turtles}`, 'Turtles', `${c.running} running`, '#turtles'],
+    [`${c.working + c.queued}`, 'Tasks in progress', c.queued ? `${c.queued} waiting for room` : 'working now', '#turtles'],
+    [`${o.done24}`, 'Tasks done', 'last 24 hours', '#activity'],
+    [`${c.waiting}`, 'Need you', c.waiting ? 'see above' : 'nothing right now', '#activity'],
+  ].map(([n, label, sub, href]) => `<a class="card stat" href="${href}"><span class="stat-n">${esc(n)}</span><span>${esc(label)}</span><span class="hint">${esc(sub)}</span></a>`).join('');
+  $('#ov-work').innerHTML = o.active.length ? o.active.map((k) => `<div class="row">
+      <span class="grow"><a href="#turtle/${encodeURIComponent(k.turtle_id)}"><b>${esc(k.turtle_name)}</b></a>: ${esc(k.title)}
+        ${k.report && k.state === 'blocked' ? `<br><span class="hint">${esc(k.report)}</span>` : ''}</span>
+      <span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span></div>`).join('')
+    : '<p class="hint">No tasks in progress. Open a turtle and choose <b>Assign a task</b>.</p>';
+  $('#ov-recent').innerHTML = o.recent.length ? o.recent.map(eventRow).join('') : '<p class="hint">Nothing yet. What your turtles do appears here in plain language.</p>';
+  const ck = o.checklist, items = [
+    [ck.model, 'Connect your ChatGPT subscription', 'Turtles think with it.', '#connections', 'Connect'],
+    [ck.github, 'Connect GitHub', 'Where turtles keep and share their work.', '#connections', 'Connect'],
+    [ck.turtle, 'Create your first turtle', 'Pick a profile: Planner, Developer, Tester, or your own.', '#turtles', 'New turtle'],
+    [ck.task, 'Give it a task', 'Open the turtle and choose Assign a task.', '#turtles', 'Turtles'],
+  ];
+  const allDone = items.every((x) => x[0]);
+  $('#ov-start').hidden = ck.hidden || allDone;
+  $('#ov-start-list').innerHTML = items.map(([done, title, sub, href, btn]) => `<li class="${done ? 'done' : ''}">
+      <span class="badge ${done ? 'ok' : ''}">${done ? 'Done' : 'To do'}</span>
+      <span class="grow"><b>${esc(title)}</b><br><span class="hint">${esc(sub)}</span></span>
+      ${done ? '' : `<a class="button secondary" href="${href}">${esc(btn)}</a>`}</li>`).join('');
+}
+$('#ov-start-hide').addEventListener('click', async () => { await api('/api/overview/hide-checklist', {}).catch(() => {}); $('#ov-start').hidden = true; });
+$('#qa-new-turtle').addEventListener('click', () => setTimeout(() => openNewTurtle(null), 50));
+$('#qa-new-profile').addEventListener('click', () => setTimeout(() => openProfile(null), 50));
+setInterval(() => { if ($('#page-overview').classList.contains('active')) refreshOverview(); }, 5000);
+
+// ---------- activity (#9) ----------
+const FILTERS = [['', 'All'], ['attention', 'Needs you'], ['problem', 'Problems'], ['task', 'Tasks'], ['turtle', 'Turtles'],
+  ['connection', 'Connections'], ['profile', 'Profiles'], ['system', 'System']];
+let actFilter = '', actOldest = 0;
+function renderFilters() {
+  $('#act-filters').innerHTML = FILTERS.map(([v, label]) => `<button type="button" class="chip-btn" data-filter="${v}" aria-pressed="${v === actFilter}">${esc(label)}</button>`).join('');
+}
+async function loadActivity(reset) {
+  if (reset) { actOldest = 0; renderFilters(); }
+  const level = ['attention', 'problem'].includes(actFilter) ? actFilter : '', kind = level ? '' : actFilter;
+  let r;
+  try { r = await api(`/api/activity?limit=50&kind=${kind}&level=${level}${actOldest ? `&before=${actOldest}` : ''}`); } catch (e) { $('#act-list').innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; return; }
+  const html = r.events.map(eventRow).join('');
+  if (reset) $('#act-list').innerHTML = html || '<p class="hint">Nothing here for this filter.</p>';
+  else $('#act-list').insertAdjacentHTML('beforeend', html);
+  if (r.events.length) actOldest = r.events[r.events.length - 1].id;
+  $('#act-more').hidden = r.events.length < 50;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-filter]');
+  if (b) { actFilter = b.dataset.filter; loadActivity(true); }
+});
+$('#act-more').addEventListener('click', () => loadActivity(false));
+$('#diag-console').addEventListener('change', (e) => { $('#diag-export').href = `/api/diagnostics${e.target.checked ? '?console=1' : ''}`; });
+setInterval(() => { if ($('#page-activity').classList.contains('active') && !actOldest) loadActivity(true); }, 10000);
+
+// ---------- settings (#9) ----------
+const LIMIT_KEYS = ['reserve_mb', 'vm_mem_max_mb', 'artifact_max_mb', 'artifact_group_mb', 'artifact_total_mb'];
+async function loadSettings(refill = false) {
+  let st;
+  try { st = await api('/api/settings'); } catch (e) { $('#limits-msg').textContent = e.message; return; }
+  $('#notify-enabled').checked = st.notify.enabled; $('#notify-sound').checked = st.notify.sound;
+  setBadge($('#res-mode'), st.manual ? 'Manual limits' : 'Automatic', st.manual ? 'warn' : 'ok');
+  const f = $('#limits-form');
+  if (refill || !$('#limits-box').open || !f.contains(document.activeElement)) {
+    for (const k of LIMIT_KEYS) {
+      f[k].value = st.limits[k];
+      const [lo, hi] = st.bounds[k];
+      f[k].min = lo; f[k].max = hi;
+      f.querySelector(`[data-bound="${k}"]`).textContent = `Safe range ${lo}–${hi}`;
+    }
+  }
+  updatePermission();
+  const v = st.versions || {};
+  $('#about-facts').innerHTML = `<dt>Pi Coding Agent</dt><dd>${esc(v.pi || 'unknown')}</dd><dt>Firecracker</dt><dd>${esc(v.firecracker || 'unknown')}</dd>
+    <dt>Guest kernel</dt><dd>${esc(v.kernel || 'unknown')}</dd><dt>Control API</dt><dd>version ${esc(v.api)}</dd>`;
+}
+$('#limits-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $('#limits-msg'), want = {};
+  for (const k of LIMIT_KEYS) want[k] = Number(f[k].value);
+  msg.className = 'msg';
+  try {
+    const r = await api('/api/limits', { limits: want });
+    const changed = LIMIT_KEYS.filter((k) => r.limits[k] !== want[k]);
+    msg.textContent = changed.length ? `Saved. Corrected to the safe range: ${changed.map((k) => `${k.replace(/_/g, ' ')} ${want[k]} → ${r.limits[k]}`).join('; ')}.` : 'Saved.';
+    loadSettings(true); refreshStatus();
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
+$('#limits-reset').addEventListener('click', async () => {
+  try { await api('/api/limits/reset', {}); $('#limits-msg').textContent = 'Back to automatic.'; loadSettings(true); refreshStatus(); }
+  catch (er) { $('#limits-msg').className = 'msg bad'; $('#limits-msg').textContent = er.message; }
+});
+async function saveNotify() {
+  try { await api('/api/settings/notifications', { enabled: $('#notify-enabled').checked, sound: $('#notify-sound').checked }); $('#notify-msg').textContent = 'Saved.'; }
+  catch (er) { $('#notify-msg').className = 'msg bad'; $('#notify-msg').textContent = er.message; }
+}
+$('#notify-enabled').addEventListener('change', saveNotify);
+$('#notify-sound').addEventListener('change', saveNotify);
+function updatePermission() {
+  const b = $('#notify-permission');
+  if (!('Notification' in window)) { b.hidden = true; return; }
+  b.hidden = Notification.permission === 'granted';
+  b.textContent = Notification.permission === 'denied' ? 'Browser notifications are blocked (allow them in the browser\'s site settings)' : 'Allow browser notifications';
+  b.disabled = Notification.permission === 'denied';
+}
+$('#notify-permission').addEventListener('click', async () => { if ('Notification' in window) await Notification.requestPermission(); updatePermission(); });
+$('#notify-test').addEventListener('click', async () => {
+  const msg = $('#notify-msg'); msg.className = 'msg';
+  try {
+    const r = await api('/api/notify-test', {});
+    if (r.via === 'browser') { showNotice({ id: -1, text: 'Test: this is how Box Turtle tells you a turtle needs you.' }, true); msg.textContent = 'Sent to this browser.'; }
+    else msg.textContent = r.via === 'desktop' ? 'Sent to your desktop.' : `Not sent: ${r.via}`;
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
+$('#selftest-run').addEventListener('click', async (e) => {
+  const b = e.target, msg = $('#selftest-msg');
+  b.disabled = true; msg.className = 'msg'; msg.textContent = 'Running (about 15 seconds)…'; $('#selftest-results').innerHTML = '';
+  try {
+    const r = await fetch('/api/selftest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json());
+    msg.textContent = r.ok ? 'All checks passed.' : `Found a problem${r.error ? `: ${r.error}` : ''}.`;
+    $('#selftest-results').innerHTML = (r.checks || []).map((c) => `<li><span class="badge ${c.pass === false ? 'bad' : c.pass ? 'ok' : ''}">${c.pass === false ? 'Fail' : c.pass ? 'Pass' : 'Skipped'}</span> ${esc(c.name)} <span class="hint">${esc(c.detail)}</span></li>`).join('');
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  b.disabled = false;
+});
+
+// ---------- browser notifications for "needs you" (the desktop handles them when no tab is open) ----------
+let seenAttention = null;
+function chime() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [[660, 0], [880, 0.18]].forEach(([f, at]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + at);
+      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + at + 0.35);
+      o.start(ctx.currentTime + at); o.stop(ctx.currentTime + at + 0.4);
+    });
+  } catch { /* no audio */ }
+}
+function showNotice(e, sound) {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const n = new Notification('Box Turtle needs you', { body: e.text, icon: '/favicon-64.png', tag: `bt-${e.id}` });
+    n.onclick = () => { window.focus(); if (e.turtle_id) location.hash = `#turtle/${encodeURIComponent(e.turtle_id)}`; n.close(); };
+  }
+  if (sound) chime();
+}
+function handleAttention(s) {
+  const list = s.attention || [];
+  if (seenAttention === null) { seenAttention = new Set(list.map((e) => e.id)); return; }   // never notify about the past
+  for (const e of list) {
+    if (seenAttention.has(e.id)) continue;
+    seenAttention.add(e.id);
+    if (!e.host_notified && s.notify && s.notify.enabled) showNotice(e, s.notify.sound);
+  }
+}
 
 // ---------- turtles (named instances of profiles) and their tasks ----------
 const TASK_LABEL = { queued: 'Queued', starting: 'Starting', working: 'Working', blocked: 'Waiting for you', done: 'Done',

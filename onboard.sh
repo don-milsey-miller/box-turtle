@@ -157,7 +157,8 @@ if [ ! -s "$MODELS" ] || [ "$BT_HOME/turtles/pi-base/rootfs.ext4" -nt "$MODELS" 
     const m = require("/opt/turtle/node_modules/@earendil-works/pi-ai/dist/models.generated.js");
     const o = (m.MODELS || m.default || {}).openai || {};
     const ids = Object.keys(o).filter((k) => /^[A-Za-z0-9._-]{1,80}$/.test(k) && !/luna|image|tts|whisper|embed|audio|realtime|search|healthcare/i.test(k));
-    process.stdout.write(JSON.stringify({ provider: "openai", models: ids.sort() }));' > "$MODELS.tmp" \
+    const pi = require("/opt/turtle/node_modules/@earendil-works/pi-coding-agent/package.json").version;
+    process.stdout.write(JSON.stringify({ provider: "openai", models: ids.sort(), pi }));' > "$MODELS.tmp" \
     && mv -f "$MODELS.tmp" "$MODELS" && echo "  pi-base: $(python3 -c "import json;print(len(json.load(open(\"$MODELS\"))[\"models\"]))") model ids listed" \
     || { rm -f "$MODELS.tmp"; warn "could not list Pi's models (the profile editor won't suggest model ids)"; }
 fi
@@ -170,6 +171,7 @@ changed=
 for f in bt-supervisor.py bt-cred.py bt-github.py; do
   cmp -s "$ROOT/host/$f" "$BT_HOME/host/$f" || { install -m 600 "$ROOT/host/$f" "$BT_HOME/host/$f"; changed=1; }
 done
+install -m 644 "$ROOT/images/central/app/public/favicon-64.png" "$BT_HOME/host/icon.png"   # desktop notifications
 unit_text="# Box Turtle host supervisor: runs central command and starts turtles. Installed by onboard.sh.
 # Logs: journalctl --user-unit bt-supervisor
 [Unit]

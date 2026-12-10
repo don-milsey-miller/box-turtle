@@ -40,7 +40,7 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 
 | Request | Parameters and limits | Reply |
 |---|---|---|
-| `list` | none | Registered turtle images, running VMs (with state, idle time, task and how many terminals are attached), slots (total, free), `api` version, host memory, capacity (memory budget, committed, disk free, why the next launch would be refused, how many turtles memory allows, today's peaks and refusals), effective limits, Pi's OpenAI model ids in the turtle image and the tools a profile may choose |
+| `list` | none | Registered turtle images, running VMs (with state, idle time, task and how many terminals are attached), slots (total, free), `api` version, host memory, capacity (memory budget, committed, disk free, why the next launch would be refused, how many turtles memory allows, today's peaks and refusals), effective limits and their safe bounds, Pi's OpenAI model ids in the turtle image and the tools a profile may choose |
 | `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `instance`: an instance id (interactive only); `mem_mb`: 128 up to the memory limit (default 2048); `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`), and `settings`: `model` (`[A-Za-z0-9._-]{1,80}`), `thinking` (off…max), `tools` (any of read, bash, edit, write, grep, find, ls), written as Pi's `settings.json` with provider `openai`. `assignment` (with an instance): `id` (`t-` + 12 hex), `title` (≤ 200), `message` (≤ 20,000), `resume`; the guest starts Pi with `--session-id <id>` and the task (or a resume note) as its first message. One running VM per instance or profile. Refusals carry a `reason`: `no_slot`, `memory`, `disk` (central command queues the first two) or `instance_busy` (with `running_id`) | `id`, `slot` |
 | `stop` | `id` | Clean stop (see lifecycle) |
 | `attach` | `id` of a running interactive turtle | Switches the connection to the turtle's terminal (raw bytes both ways) |
@@ -54,6 +54,10 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 | `github_disconnect` | none | Forgets the app's key and settings on the host. The app stays on GitHub |
 | `login_start` | `rows`, `cols` | Starts a sign-in turtle; its new sign-in is imported into the host store when it stops |
 | `task_events` | none | Task reports received since the last call (task, VM, instance, state, message, time); central command polls it |
+| `notify` | `title` (≤ 80), `body` (≤ 300), `sound` | Shows a GNOME notification (and plays its sound) on the owner's desktop. Plain text; control characters removed; at most one per 5 s and 30 per hour |
+| `diagnostics` | none | The supervisor's recent log lines (it never logs secrets) and versions, for the diagnostics export |
+| `versions` | none | Firecracker, guest kernel, Pi and control API versions |
+| `reset_limits` | none | Removes manual limits: back to automatic |
 | `selftest` | none | Starts a job turtle with a fixed task and fixed network checks; returns each check's result |
 | `instance_create` | `size_gb`: 1–50 (default 10); `group`: `[a-z0-9-]{1,40}`, not starting with `job-` | The new instance. Refused with `reason: disk` if all workspaces plus the shared file quota would leave under 5 GB free |
 | `instance_delete` | `id` (`i-` + 8 hex) | Deletes the workspace. Refused while it runs |

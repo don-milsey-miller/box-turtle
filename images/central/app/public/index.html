@@ -35,19 +35,44 @@
     <h1 id="h-overview" tabindex="-1">Overview</h1>
     <p class="hint lead">What your turtles are doing, and anything that needs you.</p>
     <div id="ov-attention"></div>
-    <div class="cols">
-      <div class="col-main">
-        <section class="card">
-          <div class="card-head"><h2>Running turtles</h2><a href="#turtles">All turtles</a></div>
+    <section id="ov-start" class="card" aria-labelledby="ov-start-h" hidden>
+      <div class="card-head"><h2 id="ov-start-h">Get started</h2><button class="small secondary" id="ov-start-hide">Hide</button></div>
+      <ol id="ov-start-list" class="checklist"></ol>
+    </section>
+    <div class="ov-grid">
+    <div class="stats" id="ov-counts"></div>
+      <div class="ov-main">
+        <section class="card" aria-labelledby="ov-work-h">
+          <div class="card-head"><h2 id="ov-work-h">Current work</h2><a href="#turtles">All turtles</a></div>
+          <div id="ov-work" class="list"><p class="hint">Loading…</p></div>
+        </section>
+        <section class="card" aria-labelledby="ov-run-h">
+          <div class="card-head"><h2 id="ov-run-h">Running turtles</h2></div>
           <div id="ov-turtles" class="list"><p class="hint">Loading…</p></div>
         </section>
-        <p class="hint">The full overview (workflow, task counts, recent activity) arrives with #9.</p>
+        <section class="card" aria-labelledby="ov-recent-h">
+          <div class="card-head"><h2 id="ov-recent-h">Recent activity</h2><a href="#activity">All activity</a></div>
+          <div id="ov-recent" class="list"><p class="hint">Loading…</p></div>
+        </section>
       </div>
-      <aside class="col-side">
+      <aside class="ov-side">
+        <section class="card" aria-labelledby="ov-qa-h">
+          <h2 id="ov-qa-h">Quick actions</h2>
+          <div class="quick">
+            <a class="button" href="#turtles" id="qa-new-turtle">New turtle</a>
+            <a class="button secondary" href="#turtles">Assign a task</a>
+            <a class="button secondary" href="#turtles" id="qa-new-profile">New profile</a>
+            <a class="button secondary" href="#connections">Connections</a>
+          </div>
+        </section>
         <section class="card">
           <div class="card-head"><h2>Connections</h2><a href="#connections">Manage</a></div>
           <div class="kv"><span>ChatGPT (model)</span><span id="ov-model" class="badge">…</span></div>
           <div class="kv"><span>GitHub</span><span id="ov-github" class="badge">…</span></div>
+        </section>
+        <section class="card" aria-labelledby="ov-sys-h">
+          <div class="card-head"><h2 id="ov-sys-h">This computer</h2><a href="#settings">Details</a></div>
+          <div id="ov-system"></div>
         </section>
       </aside>
     </div>
@@ -288,35 +313,90 @@
 
   <!-- ================= Activity ================= -->
   <section id="page-activity" class="page" aria-labelledby="h-activity">
-    <h1 id="h-activity" tabindex="-1">Activity</h1>
-    <p class="hint lead">Jobs and turtle sessions. Plain-language activity and diagnostics export arrive with #9.</p>
-    <table><thead><tr><th>When</th><th>Turtle</th><th>Mode</th><th>Task</th><th>Status</th><th>Answer</th></tr></thead>
-      <tbody id="run-rows"></tbody></table>
-    <div id="run-detail" hidden>
-      <h2 id="rd-title"></h2>
-      <p id="rd-meta"></p>
-      <h3>Task</h3><pre id="rd-task"></pre>
-      <h3>Answer</h3><pre id="rd-answer"></pre>
-      <p id="rd-files"></p>
-      <details><summary>Console log</summary><pre id="rd-console"></pre></details>
+    <div class="card-head">
+      <div><h1 id="h-activity" tabindex="-1">Activity</h1>
+        <p class="hint lead">What happened, in plain language. Turtles handle routine problems themselves; only what needs you is flagged. Kept for 30 days.</p></div>
+      <span class="card-actions">
+        <label class="inline"><input type="checkbox" id="diag-console"> Include turtle terminal output</label>
+        <a class="button secondary" id="diag-export" href="/api/diagnostics" download>Export diagnostics</a>
+      </span>
     </div>
+    <div id="act-attention"></div>
+    <div class="filters" role="group" aria-label="Filter activity" id="act-filters"></div>
+    <section class="card" aria-label="Activity history">
+      <div id="act-list" class="list"><p class="hint">Loading…</p></div>
+      <p><button class="secondary" id="act-more" hidden>Show older</button></p>
+    </section>
+    <details class="block">
+      <summary>Turtle sessions and one-off jobs (console logs)</summary>
+      <table><thead><tr><th>When</th><th>Turtle</th><th>Mode</th><th>Task</th><th>Status</th><th>Answer</th></tr></thead>
+        <tbody id="run-rows"></tbody></table>
+      <div id="run-detail" hidden>
+        <h2 id="rd-title"></h2>
+        <p id="rd-meta"></p>
+        <h3>Task</h3><pre id="rd-task"></pre>
+        <h3>Answer</h3><pre id="rd-answer"></pre>
+        <p id="rd-files"></p>
+        <details><summary>Console log</summary><pre id="rd-console"></pre></details>
+      </div>
+    </details>
+    <p class="hint">Diagnostics are a file on this computer, with passwords and tokens removed. Nothing is sent anywhere unless you send the file yourself.</p>
   </section>
 
   <!-- ================= Settings ================= -->
   <section id="page-settings" class="page" aria-labelledby="h-settings">
     <h1 id="h-settings" tabindex="-1">Settings</h1>
     <p class="hint lead">Box Turtle manages resources by itself. You don't need to change anything here for everyday use.</p>
-    <section class="card">
-      <div class="card-head"><h2>Resources</h2><span class="badge ok">Automatic</span></div>
+    <section class="card" aria-labelledby="set-res-h">
+      <div class="card-head"><h2 id="set-res-h">Resources</h2><span id="res-mode" class="badge ok">Automatic</span></div>
+      <div id="res-bars"></div>
       <dl id="res-facts" class="facts"></dl>
       <p id="res-more" class="note" hidden></p>
-      <p class="hint">Manual limits come with #9.</p>
+      <details id="limits-box">
+        <summary>Manual limits (advanced)</summary>
+        <form id="limits-form" novalidate>
+          <p class="wide hint">Values outside the safe range are corrected, and you're told why. "Back to automatic" undoes everything here.</p>
+          <label>Memory kept for you and the system (MB) <input name="reserve_mb" type="number" step="64"><span class="hint" data-bound="reserve_mb"></span></label>
+          <label>Largest memory for one turtle (MB) <input name="vm_mem_max_mb" type="number" step="64"><span class="hint" data-bound="vm_mem_max_mb"></span></label>
+          <label>Largest shared file (MB) <input name="artifact_max_mb" type="number"><span class="hint" data-bound="artifact_max_mb"></span></label>
+          <label>Shared files per group (MB) <input name="artifact_group_mb" type="number"><span class="hint" data-bound="artifact_group_mb"></span></label>
+          <label>Shared files in total (MB) <input name="artifact_total_mb" type="number"><span class="hint" data-bound="artifact_total_mb"></span></label>
+          <div class="wide card-actions"><button type="submit">Save limits</button>
+            <button type="button" class="secondary" id="limits-reset">Back to automatic</button>
+            <span id="limits-msg" class="msg" role="status"></span></div>
+        </form>
+      </details>
+    </section>
+    <section class="card" aria-labelledby="set-notify-h">
+      <h2 id="set-notify-h">Notifications</h2>
+      <p class="hint">When a turtle needs you: a notification and a sound. With a dashboard tab open, the browser shows it; otherwise your desktop does.</p>
+      <label class="inline"><input type="checkbox" id="notify-enabled"> Notify me when a turtle needs me</label>
+      <label class="inline"><input type="checkbox" id="notify-sound"> Play a sound</label>
+      <div class="card-actions">
+        <button type="button" class="secondary" id="notify-permission">Allow browser notifications</button>
+        <button type="button" class="secondary" id="notify-test">Send a test notification</button>
+        <span id="notify-msg" class="msg" role="status"></span>
+      </div>
+    </section>
+    <section class="card" aria-labelledby="set-backup-h">
+      <div class="card-head"><h2 id="set-backup-h">Backup</h2><span class="badge">Off</span></div>
+      <p class="hint">A private copy of profiles, turtles and history in a repository you own, off until you turn it on. Coming with #14.</p>
     </section>
     <section class="card">
       <h2>Dashboard access</h2>
       <dl class="facts"><dt>Address</dt><dd>This computer only</dd>
         <dt>Another browser</dt><dd>Open the sign-in address saved in <code>~/.local/share/box-turtle/mgmt/app-url</code> once</dd></dl>
     </section>
+    <details class="card" id="about-box">
+      <summary>About this installation</summary>
+      <dl class="facts" id="about-facts"></dl>
+      <div class="card-actions">
+        <button type="button" class="secondary" id="selftest-run">Run the self-test</button>
+        <a class="button secondary" href="/api/diagnostics" download>Export diagnostics</a>
+        <span id="selftest-msg" class="msg" role="status"></span>
+      </div>
+      <ul id="selftest-results" class="checks"></ul>
+    </details>
   </section>
 
   <!-- ================= Terminal (opened from a turtle) ================= -->

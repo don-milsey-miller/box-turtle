@@ -72,6 +72,22 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - Planned: workflows, where turtles in the same workflow hand work to each other through central command, with
   their activity recorded. There is no chat interface in central command; you talk to a turtle in its terminal.
 
+## Overview, activity and notifications
+- **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist
+  until setup is done, counts, current work, running turtles, quick actions, connections, recent activity and this
+  computer's memory and disk. Current.
+- **Activity**: a plain-language history of turtles, tasks, profiles (including access you approved), connections
+  and the system, with filters. Routine problems are recorded without demanding attention; only what needs you is
+  flagged. Kept 30 days on this computer; anything shaped like a password, token or key is removed before it is
+  stored. Current.
+- **Diagnostics export**: one file with versions, resources, events, sessions and the supervisor's recent log, secrets
+  removed; turtle terminal output only if you tick it. Nothing is sent anywhere. Current.
+- **Notifications**: when a turtle needs you, a notification and a sound. A dashboard tab with notification
+  permission shows it; otherwise your desktop (GNOME) does, and the browser skips that one, so you never get both.
+  Can be turned off in Settings. Current.
+- **Settings**: resources on automatic, with manual limits under advanced (unsafe values are corrected and
+  explained; "Back to automatic" undoes them), notifications, dashboard access, versions and the self-test. Current.
+
 ## Credentials and connections
 - Managed on the dashboard's **Connections** page: connected, not connected, needs attention; connect, reconnect and
   disconnect. Secrets are never shown or sent to central command. Current.
