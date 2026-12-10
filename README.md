@@ -1,4 +1,9 @@
-# Box Turtle 🐢
+<p align="center">
+  <img src="docs/images/box-turtle-logo.png" width="360"
+       alt="Box Turtle logo: a cartoon box turtle whose shell is a sandbox, with a small robot building a sandcastle inside">
+</p>
+
+# Box Turtle
 
 A self-hosted platform for creating and running small, single-purpose AI agents ("turtles") on one Linux
 computer. Each turtle is [Pi Coding Agent](https://github.com/earendil-works/pi) with a role, instructions and
