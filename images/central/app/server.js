@@ -254,7 +254,7 @@ function readJson(req) {
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function githubPage(body) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Box Turtle: GitHub</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1f2421;background:#f6f6f4}
+<title>Box Turtle: GitHub</title><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1f2421;background:#f6f6f4}
 a{color:#2f6f4f}.btn{display:inline-block;padding:10px 16px;border-radius:8px;background:#2f6f4f;color:#fff;text-decoration:none}
 @media (prefers-color-scheme: dark){body{background:#161a18;color:#e6e9e7}a{color:#5fb38a}.btn{background:#5fb38a;color:#0c1410}}</style>
 </head><body>${body}</body></html>`;
@@ -263,6 +263,9 @@ const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
+  '/logo.png': ['logo.png', 'image/png'],
+  '/favicon-32.png': ['favicon-32.png', 'image/png'],
+  '/favicon-64.png': ['favicon-64.png', 'image/png'],
   '/xterm.js': [require.resolve('@xterm/xterm/lib/xterm.js'), 'text/javascript'],
   '/xterm.css': [require.resolve('@xterm/xterm/css/xterm.css'), 'text/css'],
   '/addon-fit.js': [require.resolve('@xterm/addon-fit/lib/addon-fit.js'), 'text/javascript'],
@@ -293,6 +296,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/connections/github/installed') {
       return send(res, 200, githubPage(`<h1>Installed</h1><p>GitHub finished installing the app. Box Turtle picks it up automatically.</p>
         <p><a class="btn" href="/#connections">Back to Box Turtle</a></p>`), 'text/html; charset=utf-8');
+    }
+    // The logo and tab icons are public (they are in the project's repository); everything else needs the session
+    if (req.method === 'GET' && ['/logo.png', '/favicon-32.png', '/favicon-64.png'].includes(url.pathname)) {
+      const [file, type] = STATIC[url.pathname];
+      return send(res, 200, fs.readFileSync(path.join(PUBLIC, file)), type);
     }
     if (!authed(req)) {
       return send(res, 401, 'Not signed in to the Box Turtle app. On the host, open the address in ' +

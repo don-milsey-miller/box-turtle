@@ -5,6 +5,10 @@
 
 Concept mockup (a visual reference, not a specification): [dashboard-concept.png](dashboard-concept.png).
 
+Logo: [../images/box-turtle-logo.png](../images/box-turtle-logo.png) (full-size source:
+`box-turtle-logo-source.png`). The dashboard uses a 352 px copy in the left menu (`public/logo.png`, shown at
+176 px) and the turtle's face as the tab icon (`favicon-32.png`, `favicon-64.png`).
+
 ## Principles
 - **Plain language.** "Turtle", "profile", "workflow", "workspace", "shared files". No VM ids, slots, cgroups or
   vsock on main screens; those live under **Advanced** sections.
