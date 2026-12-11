@@ -80,4 +80,5 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 ./onboard.sh --remove           # keeps profiles, history and sign-ins
 ./onboard.sh                    # set up again
 ```
-`./onboard.sh --remove --purge` also deletes all data and sign-ins.
+`./onboard.sh --remove --purge` also deletes all data, sign-ins and Box Turtle's Podman images. The GitHub Apps stay on
+GitHub until you delete them there (Settings → Developer settings → GitHub Apps).

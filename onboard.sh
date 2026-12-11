@@ -7,7 +7,7 @@
 #   ./onboard.sh --rebuild        rebuild the central command and turtle images even if unchanged
 #   ./onboard.sh --no-self-test   skip the final self-test
 #   ./onboard.sh --remove         stop and remove the service and the system network setup (keeps your data)
-#   ./onboard.sh --remove --purge also delete Box Turtle's data and stored sign-ins
+#   ./onboard.sh --remove --purge also delete Box Turtle's data, stored sign-ins and its Podman images
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
@@ -54,6 +54,10 @@ if [ -n "$REMOVE" ]; then
   step "Removing Box Turtle"
   systemctl --user disable --now bt-supervisor 2>/dev/null && ok "service stopped" || true
   rm -f "$UNIT"; systemctl --user daemon-reload
+  # Runtime folder (RAM): sockets, locks and central command's VM config, whose kernel command line holds the
+  # dashboard's access token. Nothing in it is needed once the service has stopped.
+  RT=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/box-turtle
+  [ -d "$RT" ] && rm -rf "$RT" && ok "runtime files removed"
   if ip -br link | grep -q '^bt-tap'; then
     echo "  The network setup needs sudo to remove:"
     sudo bash "$ROOT/host/setup-host.sh" --remove
@@ -61,7 +65,17 @@ if [ -n "$REMOVE" ]; then
   if [ -n "$PURGE" ]; then
     printf '  Delete %s (profiles, history, images) and %s (sign-ins)? Type yes: ' "$BT_HOME" "$CRED_DIR"
     read -r answer
-    [ "$answer" = yes ] && rm -rf "$BT_HOME" "$CRED_DIR" && ok "data and sign-ins deleted" || echo "  kept."
+    if [ "$answer" = yes ]; then
+      rm -rf "$BT_HOME" "$CRED_DIR" && ok "data and sign-ins deleted"
+      # Box Turtle's own Podman images (central command, turtle images, the old bt-mgmt name); nothing else
+      imgs=$(podman images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E '^localhost/bt-(central|turtle-[a-z0-9-]+|mgmt):' || true)
+      if [ -n "$imgs" ]; then
+        # shellcheck disable=SC2086
+        podman rmi $imgs >/dev/null 2>&1 && ok "Box Turtle's Podman images deleted" || warn "some Podman images could not be deleted: $imgs"
+      fi
+    else
+      echo "  kept."
+    fi
   else
     echo "  Kept $BT_HOME and $CRED_DIR. Use --remove --purge to delete them."
   fi

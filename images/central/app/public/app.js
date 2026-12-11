@@ -53,20 +53,26 @@ window.addEventListener('resize', fitTerm);
 let ws = null;
 term.onData((d) => { if (ws && ws.readyState === 1) ws.send(d); });
 function termSize() { showPage('terminal'); fitTerm(); Object.assign(lastSize, { rows: term.rows, cols: term.cols }); return { rows: term.rows, cols: term.cols }; }
-function attach(id, label, turtleId) {
+// onEnd (optional): called when this terminal's VM stops (not when you leave it or open another terminal)
+function attach(id, label, turtleId, onEnd) {
   if (ws) ws.close();
   term.reset();
   showPage('terminal');
   $('#term-title').textContent = `${label} (${id})`;
   const tu = turtleId ? turtles.find((x) => x.id === turtleId) : turtles.find((x) => x.vm && x.vm.id === id);
-  $('#term-back').href = tu ? `#turtle/${encodeURIComponent(tu.id)}` : '#turtles';
+  $('#term-back').href = onEnd ? '#connections' : tu ? `#turtle/${encodeURIComponent(tu.id)}` : '#turtles';
   const busy = tu && tu.task && ['working', 'starting'].includes(tu.task.state);
   $('#term-note').hidden = !busy;
   if (busy) $('#term-note').textContent = `${tu.name} is working on "${tu.task.title}". What you type here goes into the same conversation, during the task.`;
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/attach?id=${encodeURIComponent(id)}`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
-  ws.onclose = (e) => { $('#term-title').textContent = `${label} (${id}): ${e.reason || 'disconnected'}`; term.write('\r\n\x1b[2m[disconnected]\x1b[0m\r\n'); };
+  const mine = ws;
+  ws.onclose = (e) => {
+    $('#term-title').textContent = `${label} (${id}): ${e.reason || 'disconnected'}`;
+    term.write('\r\n\x1b[2m[disconnected]\x1b[0m\r\n');
+    if (onEnd && ws === mine && e.reason === 'VM stopped') onEnd();
+  };
   term.focus();
 }
 
@@ -130,6 +136,34 @@ function renderOverview(s) {
       <code>./onboard.sh --slots ${esc(c.memory_fits)}</code> in the box-turtle folder (asks for your password once).`;
   }
 }
+// Setup pop-up (owner, 2026-12-11): until ChatGPT and GitHub are set up, a modal makes the required actions
+// impossible to miss. Not on Connections (that is where you do them). "Later" hides it for this browser session.
+let setupShownThisLoad = false;
+function maybeShowSetup() {
+  const d = $('#setup-dialog');
+  const known = connState.model !== null && connState.github !== null;
+  const modelOk = connState.model === 'ok', ghOk = connState.github === 'ok';
+  const mergerOk = ghOk && github?.merger?.state === 'connected';
+  if (d.open && modelOk && ghOk) { d.close(); return; }
+  if (!known || (modelOk && ghOk) || setupShownThisLoad || d.open || sessionStorage.getItem('bt-setup-later')
+      || $('#page-connections').classList.contains('active') || document.querySelector('dialog[open]')) return;
+  const steps = [
+    [modelOk, 'Connect your ChatGPT subscription', connState.model === 'attention' ? 'The sign-in stopped working: sign in again.' : 'Turtles think with it. Required.'],
+    [ghOk, 'Connect GitHub', connState.github === 'not_installed' ? 'The app exists: install it on the repositories turtles may use. Required.'
+      : connState.github === 'attention' ? 'Box Turtle can\'t use the GitHub App: see Connections. Required.' : 'Where turtles keep and share their work. Required.'],
+    [mergerOk, 'Set up merging', 'A second GitHub App, so only merges you approve can reach main. Strongly recommended.'],
+  ];
+  const left = steps.slice(0, 2).filter((x) => !x[0]).length;
+  $('#setup-dialog-lead').innerHTML = `<b>Turtles can't work until ${left === 1 ? 'this step is' : 'these steps are'} done.</b> It takes a few minutes, all on the Connections page.`;
+  $('#setup-dialog-steps').innerHTML = steps.map(([done, title, sub]) => `<li class="${done ? 'done' : ''}">
+      <span class="badge ${done ? 'ok' : 'warn'}">${done ? 'Done' : 'To do'}</span>
+      <span class="grow"><b>${esc(title)}</b><br><span class="hint">${esc(sub)}</span></span></li>`).join('');
+  setupShownThisLoad = true;
+  d.showModal();
+  $('#setup-go').focus();
+}
+$('#setup-go').addEventListener('click', () => $('#setup-dialog').close());
+$('#setup-later').addEventListener('click', () => { sessionStorage.setItem('bt-setup-later', '1'); $('#setup-dialog').close(); });
 function renderAttention() {
   const items = [];
   if (connState.model === 'attention') items.push(`ChatGPT sign-in stopped working: turtles can't start. <a href="#connections">Sign in again</a>`);
@@ -145,6 +179,7 @@ function renderAttention() {
     ${items.map((i) => `<p>${i}</p>`).join('')}</section>` : '';
   $('#ov-attention').innerHTML = html;
   $('#act-attention').innerHTML = html;
+  maybeShowSetup();
   const bad = items.length > 0;
   $('#nav-conn').hidden = !bad;
   $('#sys-state').textContent = bad ? 'System: needs attention' : 'System: OK';
@@ -192,9 +227,24 @@ $('#launch').addEventListener('submit', async (e) => {
 // ---------- sign-in ----------
 $('#signin-start').addEventListener('click', async () => {
   const msg = $('#signin-msg'); msg.className = 'msg'; msg.textContent = 'Starting sign-in VM…';
-  try { const r = await api('/api/login-start', termSize()); msg.textContent = ''; attach(r.id, 'sign-in'); }
+  try { const r = await api('/api/login-start', termSize()); msg.textContent = ''; attach(r.id, 'sign-in', null, signinEnded); }
   catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; showPage('connections'); }
 });
+// When the sign-in VM stops (/quit), go back to Connections and say whether the sign-in was saved
+async function signinEnded() {
+  term.write('\r\n\x1b[1mSign-in finished. Taking you back to Connections…\x1b[0m\r\n');
+  await new Promise((r) => setTimeout(r, 1500));
+  if (!$('#page-terminal').classList.contains('active')) return;   // you already went somewhere else
+  location.hash = '#connections';
+  const msg = $('#signin-msg'); msg.className = 'msg'; msg.textContent = 'Checking the sign-in…';
+  for (let i = 0; i < 6; i++) {   // the host stores the sign-in as the VM stops; give it a few seconds
+    await refreshStatus();
+    if (connState.model === 'ok') { msg.className = 'msg ok'; msg.textContent = 'Signed in: turtles can use your ChatGPT subscription.'; return; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  msg.className = 'msg bad';
+  msg.textContent = "Sign-in didn't finish, so nothing was saved. Choose Sign in to try again (type /login in the terminal, then paste the whole address your browser ends on).";
+}
 
 // ---------- history ----------
 async function refreshRuns() {

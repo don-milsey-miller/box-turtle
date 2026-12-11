@@ -119,6 +119,17 @@
     </details>
   </section>
 
+  <!-- Setup pop-up: shown while required setup (ChatGPT, GitHub) isn't finished; "Later" hides it for this session -->
+  <dialog id="setup-dialog" aria-labelledby="setup-dialog-title" aria-describedby="setup-dialog-lead">
+    <h2 id="setup-dialog-title">Finish setting up Box Turtle</h2>
+    <p id="setup-dialog-lead" class="lead"></p>
+    <ol id="setup-dialog-steps" class="checklist"></ol>
+    <div class="dialog-actions">
+      <a class="button" id="setup-go" href="#connections">Go to Connections</a>
+      <button type="button" class="secondary" id="setup-later">Later</button>
+    </div>
+  </dialog>
+
   <dialog id="profile-dialog" aria-labelledby="profile-dialog-title">
     <form id="profile-form" novalidate>
       <h2 id="profile-dialog-title" class="wide">Edit profile</h2>
