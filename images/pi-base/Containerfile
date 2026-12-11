@@ -22,7 +22,7 @@ COPY extensions/ /opt/turtle/extensions/
 COPY pre-push.sh /opt/turtle/git-hooks/pre-push
 WORKDIR /opt/turtle
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-fund --no-audit
+RUN NPM_CONFIG_UPDATE_NOTIFIER=false npm ci --omit=dev --no-fund --no-audit --loglevel=error
 COPY init-turtle.sh /init-turtle.sh
 RUN chmod 755 /init-turtle.sh /usr/local/bin/gh /usr/local/bin/git-credential-bt /usr/local/bin/bt-artifact /usr/local/bin/bt-task /usr/local/bin/bt-message /opt/turtle/git-hooks/pre-push && mkdir -p /work /agent \
  && git config --system core.hooksPath /opt/turtle/git-hooks

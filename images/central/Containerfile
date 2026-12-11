@@ -5,7 +5,7 @@ FROM docker.io/library/node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa
 RUN apt-get update && apt-get install -y --no-install-recommends socat iproute2 && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/mgmt
 COPY app/package.json app/package-lock.json ./
-RUN npm ci --omit=dev --no-fund --no-audit
+RUN NPM_CONFIG_UPDATE_NOTIFIER=false npm ci --omit=dev --no-fund --no-audit --loglevel=error
 COPY app/ ./
 COPY mgmt-init.sh /mgmt-init.sh
 RUN chmod 755 /mgmt-init.sh && mkdir -p /data

@@ -59,7 +59,7 @@ label.wide { grid-column: 1 / -1; }
 input, select, textarea { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); cursor: pointer; }
 button.small { padding: 2px 10px; font-size: 12px; background: none; color: var(--bad); border-color: var(--bad); }
-.msg { color: var(--muted); } .msg.bad { color: var(--bad); }
+.msg { color: var(--muted); } .msg.bad { color: var(--bad); } .msg.ok { color: var(--ok); font-weight: 600; }
 .status-running { color: var(--warn); } .status-done { color: var(--ok); } .status-failed, .status-lost { color: var(--bad); }
 pre { white-space: pre-wrap; word-break: break-word; background: var(--card); border: 1px solid var(--line); padding: 10px; border-radius: 6px; max-height: 420px; overflow: auto; }
 .hint { color: var(--muted); }
@@ -228,3 +228,11 @@ button.fnode { cursor: pointer; }
 
 /* GitHub card: the merging app is a second step (ADR 0024) */
 #gh-merger-h { margin: 1.4rem 0 0.6rem; padding-top: 1.1rem; border-top: 1px solid var(--line); font-size: 1rem; }
+
+/* Setup pop-up (first visit): required actions, impossible to miss */
+#setup-dialog { width: min(620px, 94vw); padding: 22px 24px 8px; border: 2px solid var(--warn, #b7791f); border-radius: 12px;
+  background: var(--card); color: var(--fg); box-shadow: 0 16px 48px rgba(0,0,0,.45); }
+#setup-dialog::backdrop { background: rgba(0,0,0,.55); }
+#setup-dialog h2 { margin: 0 0 6px; font-size: 1.35rem; }
+#setup-dialog .lead { margin: 0 0 14px; }
+#setup-dialog .dialog-actions { position: static; padding: 12px 0 14px; }

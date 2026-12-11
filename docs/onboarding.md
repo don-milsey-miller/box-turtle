@@ -38,7 +38,8 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 3. **Connect ChatGPT** on the **Connections** page: choose **Sign in**. A terminal with Pi opens: type `/login`,
    choose **OpenAI (ChatGPT subscription)**, open the address it shows and sign in. Your browser ends on a page that
    doesn't load (`http://127.0.0.1:1455/…`): that's expected. Copy that whole address, paste it into the terminal,
-   then type `/quit`. The sign-in is stored on this computer, never in central command.
+   then type `/quit`. The dashboard takes you back to Connections and says whether the sign-in was saved. The
+   sign-in is stored on this computer, never in central command.
 4. **Connect GitHub** (required) on the same page: choose **Connect GitHub**. GitHub opens with the Box Turtle app's
    settings filled in; choose **Create GitHub App**. Back in Box Turtle, choose **Install the app on GitHub** and pick
    the repositories turtles may use (**Only select repositories** sets a hard limit). The app's key goes to this
@@ -56,8 +57,8 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 | `--slots N` | Network slots: the most turtles that can run at once (default 4, up to 16). Memory usually limits it first; the dashboard says when more slots would fit. Changing it runs the system step again |
 | `--rebuild` | Rebuild both images even if their sources haven't changed |
 | `--no-self-test` | Skip the self-test |
-| `--remove` | Stop and remove the service and the system network setup. Your profiles, history and sign-ins are kept |
-| `--remove --purge` | Also delete Box Turtle's data and stored sign-ins (asks first) |
+| `--remove` | Stop and remove the service, its runtime files and the system network setup. Your profiles, history and sign-ins are kept |
+| `--remove --purge` | Also delete Box Turtle's data, stored sign-ins and its Podman images (asks first). Your GitHub Apps stay on GitHub: delete them there if you no longer want them |
 
 ## Where things live
 | Path | Contents |

@@ -136,6 +136,10 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 
 ## First run
 1. `./onboard.sh` finishes and prints the dashboard address. The first visit signs the browser in (app-url).
+   **Setup pop-up (owner, 2026-12-11):** while ChatGPT or GitHub isn't set up (or needs attention), a modal
+   "Finish setting up Box Turtle" opens on any page except Connections: "Turtles can't work until these steps are
+   done", then ChatGPT (required), GitHub (required) and merging (strongly recommended), each Done or To do, with
+   **Go to Connections** (focused) and **Later** (hides it for this browser session; it returns on the next visit).
 2. **Overview** shows a **Get started** checklist instead of empty panels: this computer is ready (done), connect
    ChatGPT, connect GitHub, start your first turtle. Each item has one button. The list stays until done
    or hidden.

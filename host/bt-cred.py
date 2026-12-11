@@ -4,7 +4,7 @@
 The host keeps the refresh token; VMs get only a short-lived access token. Only this tool renews tokens
 (under a lock), because OpenAI issues a new refresh token on every renewal and the old one stops working.
 
-  python3 -I bt-cred.py status                 # what is stored and when it expires (never prints secrets)
+  python3 -I bt-cred.py status                 # what is stored and when it expires (never prints secrets); exit 1 if nothing
   python3 -I bt-cred.py import FILE            # store a Pi auth.json (from a sign-in VM)
   python3 -I bt-cred.py remove                 # forget the sign-in on this computer (disconnect)
   python3 -I bt-cred.py issue OUT [MINUTES]    # write a VM auth.json valid for at least MINUTES (default 45),
@@ -149,7 +149,7 @@ def remove():
 def cmd_status():
     if not os.path.exists(STORE):
         print(f"No sign-in stored ({STORE}).")
-        return
+        sys.exit(1)   # onboarding relies on this: exit status 0 only when a sign-in is stored
     print(f"Stored sign-in: {STORE}")
     describe(load_store())
 

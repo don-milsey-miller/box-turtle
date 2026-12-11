@@ -75,7 +75,8 @@ def _api(method, path, auth, body=None):
                  **({"content-type": "application/json"} if body is not None else {})})
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+            raw = r.read()
+            return json.loads(raw) if raw.strip() else {}   # 204 No Content (DELETE) has no body
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")[:300]
         err = GitHubError(f"GitHub {method} {path.split('?')[0]} failed ({e.code}): {detail}")
