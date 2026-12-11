@@ -100,11 +100,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   own branch rules still apply. **Send back** returns it to the step that made the code with your note; **Reject**
   ends the run. Approval steps placed mid-run work the same way without merging. Current.
 - **Turtles and main:** turtles are told never to push to, merge into or approve for main; `git push` to main and
-  `gh pr merge` / `gh pr review --approve` are refused inside the turtle. These are guards, not a lock: a turtle
-  with write access holds a GitHub token that GitHub would let merge a pull request or write to main through its
-  API (tested). Requiring a review on main on GitHub stops a turtle merging its own pull requests or writing to
-  main, but not approving and merging one you opened. Give write access only where that risk is acceptable. A
-  real lock is being designed.
+  `gh pr merge` / `gh pr review --approve` are refused inside the turtle. These are guards. The lock is **Lock
+  main** (see Credentials and connections): turtles' tokens come from a different GitHub App than merges, and a
+  locked main accepts updates only from the merging app and you. On a repository whose main isn't locked, a turtle
+  with write access could still merge through GitHub's API (tested), so lock main wherever a profile can write.
 - **Messages:** turtles in the same run message each other with `bt-message`, in any direction and at any time.
   Central command checks that both are in the same active run, delivers the message into the recipient's
   conversation (starting it if it was stopped) and records it; messages to anyone else are refused and recorded.
@@ -145,9 +144,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   requests and issues), installed on only the repositories turtles may use. GitHub returns a one-time code that only
   the host exchanges for the app's private key, which stays on the host. A profile lists repositories and an access
   level (read or write); at launch the turtle gets a 1-hour token limited to exactly those repositories. Current.
+- **Merging app:** a second GitHub App, also created from the dashboard, whose key also stays on the host and whose
+  tokens never reach a turtle. It merges a pull request only when you press **Approve and merge**, and **Lock main**
+  uses it to add a GitHub ruleset to a repository's default branch: no updates, deletion or force-push except by the
+  merging app and repository admins (you). On a locked main, turtles can't push, merge or approve their way in, even
+  through GitHub's API. GitHub Free can't lock private repositories; there the guard inside each turtle is the only
+  protection. Current.
 - Default is no access: a profile gets only the connections and repositories you grant it.
-- Merging into `main` needs your approval. Planned: branch-based work, with testing against a specific commit
-  before you merge.
 
 ## Isolation
 - Each turtle runs in its own Firecracker microVM: its own kernel, hardware virtualization (KVM), fixed memory.

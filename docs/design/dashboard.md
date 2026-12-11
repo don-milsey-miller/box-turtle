@@ -68,6 +68,9 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   GitHub repositories with read only or read and write).
 - **Approval:** widening access (a new repository, read to write) shows what it allows and needs an explicit
   "I approve this access" before saving. Turtles can never widen their own access.
+- **Lock main:** for each repository with write access, whether main is locked (only merges you approve can update
+  it) and a **Lock main** button; if merging isn't set up, a link to Connections; for a private repository on
+  GitHub Free, that GitHub can't lock it.
 - **Advanced:** project rules (`AGENTS.md`), input files (to `/work/inputs`), memory (automatic 512 MB, or more),
   model (ChatGPT subscription), workspace size, export, import, duplicate, delete.
 - Errors appear next to the field, in words that say how to fix them.
@@ -97,6 +100,9 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Each card: state, what it's used for and by which profiles, actions (Sign in again / Disconnect; choose
   repositories on GitHub), and a folded "How it works".
 - Not connected: numbered setup steps. Needs attention: what broke and the one action that fixes it.
+- The GitHub card has a second step, **Merging your approvals** (ADR 0024): the merging app's state, with its own
+  setup steps, a note when it is missing from some of the turtle app's repositories, and Disconnect merging. The
+  approval panel says when merging isn't set up yet.
 - Secrets are never shown.
 
 ### Activity

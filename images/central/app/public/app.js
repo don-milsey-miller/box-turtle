@@ -605,23 +605,45 @@ function updateApproval() {
   }
   checkProtection(access === 'write' ? repos : []);
 }
-let protectionReq = 0;
+let protectionReq = 0, protectionRepos = [];
+// Main-branch lock (ADR 0024): only merges you approve can update a locked main; turtles can't merge or push to it
+function lockLine(x, merger) {
+  const name = esc(x.repo.split('/')[1]);
+  if (x.locked) return `<li>${name}: <span class="badge ok">Main locked</span> only merges you approve can update ${esc(x.branch)}</li>`;
+  if (!x.protectable) return `<li>${name}: GitHub can't lock branches of private repositories on your plan; the guard inside each turtle is the only protection</li>`;
+  if (!merger) return `<li>${name}: not locked. <a href="#connections">Set up merging</a> first, then lock main here.</li>`;
+  if (x.locked === null) return `<li>${name}: not locked. Add ${name} to the merging app on GitHub (<a href="#connections">Connections</a>), then lock main here.</li>`;
+  return `<li>${name}: not locked. <button type="button" class="small gh-lock" data-repo="${esc(x.repo)}">Lock main</button></li>`;
+}
 async function checkProtection(repos) {
   const el = $('#gh-protection'), mine = ++protectionReq;
+  protectionRepos = repos;
   if (!repos.length) { el.innerHTML = ''; return; }
-  el.innerHTML = '<p class="hint">Checking whether main is protected on GitHub…</p>';
+  el.innerHTML = '<p class="hint">Checking whether main is locked on GitHub…</p>';
   try {
     const r = await api(`/api/github/protection?repos=${encodeURIComponent(repos.join(','))}`);
     if (mine !== protectionReq) return;
-    const unprotected = r.repos.filter((x) => !x.protected);
-    el.innerHTML = unprotected.length ? `<div class="note"><b>Main isn't protected on GitHub</b> for ${unprotected.map((x) => esc(x.repo.split('/')[1])).join(', ')}.
-      Turtles are told never to push to main and a guard inside each turtle refuses it, but only GitHub can enforce it.
-      <ul>${unprotected.map((x) => `<li>${esc(x.repo.split('/')[1])}: ${x.protectable
-        ? `<a href="${esc(x.settings_url)}" target="_blank" rel="noopener noreferrer">protect ${esc(x.branch)} on GitHub ↗</a> (require a pull request)`
-        : `GitHub can't protect branches of private repositories on your plan; the turtle's guard is the only protection`}</li>`).join('')}</ul></div>`
-      : '<p class="hint">Main is protected on GitHub for every repository with write access.</p>';
-  } catch (e) { if (mine === protectionReq) el.innerHTML = `<p class="hint">Couldn't check branch protection: ${esc(e.message)}</p>`; }
+    const merger = github?.merger?.state === 'connected';
+    const open = r.repos.filter((x) => !x.locked);
+    el.innerHTML = open.length ? `<div class="note"><b>Main isn't locked</b> for ${open.map((x) => esc(x.repo.split('/')[1])).join(', ')}.
+      Turtles are told never to merge or push to main, and a guard inside each turtle refuses it, but with write access
+      GitHub would still let them. Locking main lets only merges you approve here update it.
+      <ul>${r.repos.map((x) => lockLine(x, merger)).join('')}</ul><span id="gh-lock-msg" class="msg"></span></div>`
+      : `<p class="hint">Main is locked for every repository with write access: only merges you approve can update it.</p>`;
+  } catch (e) { if (mine === protectionReq) el.innerHTML = `<p class="hint">Couldn't check whether main is locked: ${esc(e.message)}</p>`; }
 }
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button.gh-lock');
+  if (!b) return;
+  b.disabled = true; b.textContent = 'Locking…';
+  try {
+    await api('/api/github/lock', { repo: b.dataset.repo });
+    checkProtection(protectionRepos);
+  } catch (er) {
+    b.disabled = false; b.textContent = 'Lock main';
+    const m = $('#gh-lock-msg'); if (m) { m.className = 'msg bad'; m.textContent = er.message; }
+  }
+});
 document.addEventListener('change', (e) => {
   if (e.target.closest('#gh-repo-list') || e.target.name === 'github_access') updateApproval();
 });
@@ -812,6 +834,30 @@ $('#model-disconnect').addEventListener('click', async () => {
   try { await api('/api/cred/disconnect', {}); msg.textContent = 'Disconnected.'; refreshStatus(); }
   catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
 });
+// The merging app (ADR 0024): the only app allowed to update a locked main, used only when you approve a merge
+function mergerHtml(m) {
+  const head = '<h3 id="gh-merger-h">Merging your approvals</h3>';
+  if (m.state === 'not_connected') return `${head}<p>Turtles and merges use separate GitHub Apps, so a turtle can never merge into main
+      itself: only merges you approve here can, once main is locked. Set up the second app the same way:</p>
+    <ol><li><b>Create the merging app:</b> GitHub opens with its settings filled in (code, pull requests, repository
+      settings for locking main). Click <i>Create GitHub App</i>. Its key stays on this computer; turtles never get it.</li>
+      <li><b>Install it</b> on the repositories whose pull requests you approve here.</li>
+      <li><b>Lock main</b> for each repository in the profile editor.</li></ol>
+    <div class="card-actions"><button type="button" class="gh-connect" data-app="merger">Set up merging</button><span id="gh-merger-msg" class="msg"></span></div>`;
+  if (m.state === 'not_installed') return `${head}<p>The merging app <b>${esc(m.app)}</b> exists. Install it on the repositories turtles use.</p>
+    <div class="card-actions"><a class="button" href="${esc(m.install_url)}" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
+      <button type="button" class="secondary" id="gh-recheck">I've installed it</button>
+      <button type="button" class="secondary gh-disconnect" data-app="merger">Start over</button><span id="gh-merger-msg" class="msg"></span></div>`;
+  if (m.state === 'attention') return `${head}<p class="note">Box Turtle couldn't use the merging app: ${esc(m.error || '')}</p>
+    <div class="card-actions"><button type="button" class="secondary gh-disconnect" data-app="merger">Disconnect merging</button><span id="gh-merger-msg" class="msg"></span></div>`;
+  const missing = (github?.repositories || []).filter((r) => !m.repositories.includes(r));
+  return `${head}<dl class="facts"><dt>App</dt><dd>${esc(m.app)}</dd>
+      <dt>Repositories</dt><dd>${m.selection === 'all' ? `All (${m.repositories.length})` : `${m.repositories.length} selected`}</dd></dl>
+    ${missing.length ? `<p class="note">Not installed on ${missing.length} of the turtle app's repositories, so you can't approve merges there yet.</p>` : ''}
+    <p class="hint">Lock main for each repository in <a href="#turtles">Turtles</a> → Edit → GitHub repositories.</p>
+    <div class="card-actions"><a class="button secondary" href="${esc(m.settings_url)}" target="_blank" rel="noopener noreferrer">Choose repositories on GitHub ↗</a>
+      <button type="button" class="secondary gh-disconnect" data-app="merger">Disconnect merging</button><span id="gh-merger-msg" class="msg"></span></div>`;
+}
 async function refreshGithub() {
   const box = $('#github-detail'), state = $('#gh-state'), ov = $('#ov-github');
   try {
@@ -825,7 +871,7 @@ async function refreshGithub() {
             pull requests and issues). Click <i>Create GitHub App</i>. Its key comes back to this computer only.</li>
           <li><b>Install it</b> on only the repositories turtles may use.</li>
         </ol>
-        <div class="card-actions"><button type="button" id="gh-connect">Connect GitHub</button><span id="gh-msg" class="msg"></span></div>
+        <div class="card-actions"><button type="button" id="gh-connect" class="gh-connect" data-app="turtle">Connect GitHub</button><span id="gh-msg" class="msg"></span></div>
         <details><summary>Prefer the command line?</summary><p class="hint">Create the app on github.com yourself, then run
           <code>python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id &lt;ID&gt; --key &lt;file&gt;.pem</code>.</p></details>`;
     } else if (github.state === 'not_installed') {
@@ -835,7 +881,7 @@ async function refreshGithub() {
           <i>Only select repositories</i> to set a hard limit.</p>
         <div class="card-actions"><a class="button" href="${esc(github.install_url)}" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
           <button type="button" class="secondary" id="gh-recheck">I've installed it</button>
-          <button type="button" class="secondary" id="gh-disconnect">Start over</button><span id="gh-msg" class="msg"></span></div>`;
+          <button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Start over</button><span id="gh-msg" class="msg"></span></div>`;
     } else {
       connState.github = 'ok';
       setBadge(state, 'Connected', 'ok'); setBadge(ov, 'Connected', 'ok');
@@ -850,18 +896,19 @@ async function refreshGithub() {
         ${all ? `<p class="note">The app can reach <b>all</b> your repositories, so each profile's repository list is the only limit.
           To set a hard limit, choose <i>Only select repositories</i> on GitHub.</p>` : ''}
         <div class="card-actions"><a class="button secondary" href="${esc(github.settings_url)}" target="_blank" rel="noopener noreferrer">Choose repositories on GitHub ↗</a>
-          <button type="button" class="secondary" id="gh-disconnect">Disconnect</button><span id="gh-msg" class="msg"></span></div>
+          <button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Disconnect</button><span id="gh-msg" class="msg"></span></div>
         <details><summary>Show ${n} repositories</summary>
           <ul class="repo-list">${github.repositories.map((r) => `<li><code>${esc(r.split('/')[1])}</code></li>`).join('')}</ul>
         </details>
-        <p class="hint">Give a profile access in <a href="#turtles">Turtles</a> → Edit → GitHub repositories.</p>`;
+        <p class="hint">Give a profile access in <a href="#turtles">Turtles</a> → Edit → GitHub repositories.</p>
+        ${mergerHtml(github.merger || { state: 'not_connected' })}`;
     }
   } catch (e) {
     connState.github = 'attention';
     setBadge(state, 'Needs attention', 'warn'); setBadge(ov, 'Needs attention', 'warn');
     box.innerHTML = `<p class="note">Box Turtle couldn't use the GitHub App: ${esc(e.message)}</p>
       <p class="hint">If the app or its key was deleted on GitHub, disconnect and connect again.</p>
-      <div class="card-actions"><button type="button" id="gh-disconnect" class="secondary">Disconnect</button><span id="gh-msg" class="msg"></span></div>`;
+      <div class="card-actions"><button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Disconnect</button><span id="gh-msg" class="msg"></span></div>`;
     github = null;
   }
   renderAttention();
@@ -870,24 +917,27 @@ async function refreshGithub() {
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.id === 'gh-connect') {
+  if (b.classList.contains('gh-connect')) {
     b.disabled = true;
+    const msg = $(b.dataset.app === 'merger' ? '#gh-merger-msg' : '#gh-msg');
     try {
-      const r = await api('/api/github/manifest', {});
+      const r = await api('/api/github/manifest', { app: b.dataset.app });
       const f = document.createElement('form');   // a plain form POST to GitHub, as its manifest flow expects
       f.method = 'post'; f.action = r.post_url;
       const i = document.createElement('input'); i.type = 'hidden'; i.name = 'manifest'; i.value = r.manifest;
       f.appendChild(i); document.body.appendChild(f); f.submit();
-    } catch (er) { b.disabled = false; $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
+    } catch (er) { b.disabled = false; msg.className = 'msg bad'; msg.textContent = er.message; }
   }
   if (b.id === 'gh-recheck') refreshGithub();
-  if (b.id === 'gh-disconnect') {
-    if (!confirm('Disconnect GitHub? Box Turtle forgets the app\'s key on this computer. Running turtles keep their current pass (under an hour). The app stays on GitHub until you delete it there.')) return;
+  if (b.classList.contains('gh-disconnect')) {
+    const merger = b.dataset.app === 'merger', msg = $(merger ? '#gh-merger-msg' : '#gh-msg');
+    if (!confirm(merger ? 'Disconnect the merging app? Box Turtle forgets its key on this computer, and you can\'t approve merges until you set it up again. Locked branches stay locked on GitHub.'
+      : 'Disconnect GitHub? Box Turtle forgets the app\'s key on this computer. Running turtles keep their current pass (under an hour). The app stays on GitHub until you delete it there.')) return;
     try {
-      const r = await api('/api/github/disconnect', {});
+      const r = await api('/api/github/disconnect', { app: merger ? 'merger' : 'turtle' });
       refreshGithub();
       if (r.delete_url && confirm('Disconnected. Open GitHub to delete the app as well?')) window.open(r.delete_url, '_blank', 'noopener');
-    } catch (er) { $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
+    } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
   }
 });
 // ---------- workflows (#10, #11) ----------
@@ -1252,6 +1302,8 @@ function gateHtml(r) {
   const c = g.code, pr = g.pr, final = g.kind === 'final' || g.idx >= r.steps.length - 1;
   const matches = c && pr && pr.head_sha === c.commit, open = pr && pr.state === 'open';
   const canMerge = !c || (open && matches);
+  if (c && final && !github) refreshGithub();   // the run page polls, so the note appears on the next refresh
+  const noMerger = c && final && github && github.merger?.state !== 'connected';
   return `<section class="card attention gate" aria-labelledby="gate-h"><h2 id="gate-h">${c && final ? 'Approve and merge?' : `Your approval: ${esc(g.title)}`}</h2>
     <dl>
       <dt>From</dt><dd>${esc(g.from || '')}: ${esc(g.report || '')}</dd>
@@ -1260,6 +1312,7 @@ function gateHtml(r) {
         ${pr ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> the pull request is still at the tested commit' : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
         <dt>GitHub says</dt><dd>${esc({ clean: 'ready to merge', blocked: 'blocked by a branch rule (for example a required review)', dirty: 'conflicts with main', behind: 'behind main', unstable: 'checks are failing or running', unknown: 'still checking' }[pr.mergeable_state] || pr.mergeable_state || 'unknown')}</dd>` : ''}` : '<dt>Code</dt><dd>None handed off: approving lets the run go on.</dd>'}
     </dl>
+    ${noMerger ? `<p class="note">Merging isn't set up, so Approve and merge can't merge yet. <a href="#connections">Set up merging</a> on Connections (a separate GitHub App, so turtles can never merge themselves).</p>` : ''}
     <label>Note (optional for approve; tells the turtle what to fix when you send it back) <textarea id="gate-note" rows="2" maxlength="4000"></textarea></label>
     <div class="dialog-actions" style="position: static">
       <button type="button" id="gate-approve" ${canMerge ? '' : 'disabled'}>${c && final ? 'Approve and merge' : 'Approve'}</button>

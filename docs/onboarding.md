@@ -44,7 +44,11 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
    the repositories turtles may use (**Only select repositories** sets a hard limit). The app's key goes to this
    computer only. (Command-line alternative: `python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id
    <ID> --key <file>.pem` for an app you created yourself.)
-5. Run `./onboard.sh` again to run the self-test.
+5. **Set up merging** (strongly recommended) in the same GitHub card: a second GitHub App that only merges what you
+   approve, so turtles can never merge into main themselves. Choose **Set up merging**, then **Create GitHub App**,
+   then install it on the same repositories. Then, for each repository a profile can write to, choose **Lock main**
+   in the profile editor. (Command line: `bt-github.py setup-merger --app-id <ID> --key <file>.pem`.)
+6. Run `./onboard.sh` again to run the self-test.
 
 ## Options
 | Option | Use |
@@ -63,7 +67,7 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 | `~/.local/share/box-turtle/instances/` | Each turtle's durable workspace (`work.ext4`, 10 GB reserved, sparse) |
 | `~/.local/share/box-turtle/artifacts/` | Files turtles shared with their group |
 | `~/.local/share/box-turtle/limits.json`, `capacity.json` | Adjusted limits; daily peaks and refused launches |
-| `~/.config/box-turtle/credentials/` | Model sign-in and GitHub App key (only readable by you) |
+| `~/.config/box-turtle/credentials/` | Model sign-in and the two GitHub App keys (only readable by you) |
 | `~/.config/systemd/user/bt-supervisor.service` | The service |
 
 Problems: see [troubleshooting.md](troubleshooting.md).

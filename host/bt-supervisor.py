@@ -495,7 +495,7 @@ class Supervisor:
         self.limits = clamp_limits(self.load_limits_file(), host_memory()["mem_total_mb"])
         self.capacity = self.load_capacity()
         self.inst_lock = asyncio.Lock()
-        self.gh_states = {}         # single-use GitHub manifest states -> expiry (time.time())
+        self.gh_states = {}         # single-use GitHub manifest states -> (expiry, "turtle" | "merger")
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
         self.msg_events = []        # messages sent and acknowledged by turtles (bt-message), drained by central command
         self.notify_times = []      # recent desktop notifications (rate limit)
@@ -1520,28 +1520,48 @@ class Supervisor:
             return {"ok": True}
         return {"ok": False, "error": "unknown op"}
 
-    def github_manifest(self):
-        """A manifest for creating the Box Turtle GitHub App from the dashboard, with a single-use state (1 hour)."""
+    def github_manifest(self, app="turtle"):
+        """A manifest for creating one of Box Turtle's GitHub Apps from the dashboard (the turtle app, or the merger app
+        that alone may update a locked main: ADR 0024), with a single-use state (1 hour) that remembers which."""
+        if app not in ("turtle", "merger"):
+            return {"ok": False, "error": "app must be turtle or merger"}
         now = time.time()
-        self.gh_states = {k: v for k, v in self.gh_states.items() if v > now}
+        self.gh_states = {k: v for k, v in self.gh_states.items() if v[0] > now}
         if len(self.gh_states) >= 10:
             return {"ok": False, "error": "too many GitHub setups started; wait an hour or finish one"}
         state = secrets.token_urlsafe(24)
-        self.gh_states[state] = now + 3600
+        self.gh_states[state] = (now + 3600, app)
         base = f"http://{RELAY[0]}:{RELAY[1]}/connections/github"
-        m = btgithub.manifest(f"{base}/callback", f"{base}/installed", secrets.token_hex(3))
+        m = btgithub.manifest(f"{base}/callback", f"{base}/installed", secrets.token_hex(3), app)
         return {"ok": True, "post_url": f"https://github.com/settings/apps/new?state={state}", "manifest": json.dumps(m)}
 
     async def github_convert(self, req):
         """GitHub sent the browser back with a one-time code. Only a state this host issued is accepted (once)."""
         state, code = req.get("state"), req.get("code")
-        if not isinstance(state, str) or self.gh_states.pop(state, 0) < time.time():
+        expires, app = self.gh_states.pop(state, (0, None)) if isinstance(state, str) else (0, None)
+        if expires < time.time():
             return {"ok": False, "error": "this GitHub setup link has expired or was already used; start again"}
         try:
-            r = await asyncio.to_thread(btgithub.convert, code)
+            r = await asyncio.to_thread(btgithub.convert, code, app)
         except btgithub.GitHubError as e:
             return {"ok": False, "error": f"GitHub: {e}"}
-        log(f"GitHub App {r['app']} created and its key stored on this host")
+        log(f"GitHub {'merging app' if app == 'merger' else 'App'} {r['app']} created and its key stored on this host")
+        return {"ok": True, "kind": app, **r}
+
+    async def github_lock(self, req):
+        """Lock a repository's main branch so that only the merger app (your approvals) and repository admins can
+        update it. At most one every 5 seconds; logged."""
+        repo = req.get("repo")
+        now = time.time()
+        if now - getattr(self, "lock_last", 0) < 5:
+            return {"ok": False, "error": "one at a time; try again in a few seconds"}
+        self.lock_last = now
+        try:
+            r = await asyncio.to_thread(btgithub.lock_main, repo)
+        except btgithub.GitHubError as e:
+            log(f"lock of main in {str(repo)[:140]} refused: {e}")
+            return {"ok": False, "error": str(e)}
+        log(f"locked {r['branch']} in {r['repo']}: only approved merges update it")
         return {"ok": True, **r}
 
     async def github_merge(self, req):
@@ -1660,12 +1680,18 @@ class Supervisor:
             elif op == "github_merge":   # only after the owner pressed Approve in the dashboard (ADR 0023)
                 resp = await self.github_merge(req)
             elif op == "github_manifest":
-                resp = self.github_manifest()
+                resp = self.github_manifest(req.get("app", "turtle"))
             elif op == "github_convert":
                 resp = await self.github_convert(req)
             elif op == "github_disconnect":
-                resp = {"ok": True, **btgithub.disconnect()}
-                log("GitHub App forgotten on this host")
+                app = req.get("app", "turtle")
+                if app not in ("turtle", "merger"):
+                    resp = {"ok": False, "error": "app must be turtle or merger"}
+                else:
+                    resp = {"ok": True, **btgithub.disconnect(app)}
+                    log(f"GitHub {'merging ' if app == 'merger' else ''}app forgotten on this host")
+            elif op == "github_lock":   # only when the owner pressed Lock main in the dashboard (ADR 0024)
+                resp = await self.github_lock(req)
             elif op == "cred_disconnect":
                 removed = await asyncio.to_thread(btcred.remove)
                 self.cred_problem = None

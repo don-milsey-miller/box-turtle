@@ -1,33 +1,50 @@
 #!/usr/bin/env python3
 """bt-github.py: GitHub App access for Box Turtle turtles. Python stdlib + openssl CLI.
 
-The host keeps the GitHub App's private key. Turtles get installation tokens that expire after 1 hour and are
-limited to their profile's repositories and access level. See docs/architecture.md.
+Two GitHub Apps (ADR 0024). The host keeps both private keys.
+  * turtle app: turtles get installation tokens that expire after 1 hour, limited to their profile's repositories
+    and access level. Never allowed to update a locked main branch.
+  * merger app: merges a pull request only after the owner pressed Approve and merge, and locks main (a ruleset that
+    lets only the merger app and repository admins update it). Its tokens never leave the host.
+See docs/architecture.md.
 
   python3 -I bt-github.py setup --app-id N --key FILE.pem   # manual alternative to the dashboard: store the key
+  python3 -I bt-github.py setup-merger --app-id N --key FILE.pem   # the same for the merger app
   python3 -I bt-github.py disconnect                        # forget the app (key and settings) on this computer
   python3 -I bt-github.py status                            # app, account, installed repositories (no secrets)
   python3 -I bt-github.py check OWNER/REPO [read|write]      # mint a token for one repo and test it (prints no token)
 
-Files (mode 600, folder 700): ~/.config/box-turtle/credentials/github-app.pem, github-app.json
+Files (mode 600, folder 700): ~/.config/box-turtle/credentials/github-app.pem, github-app.json (turtle app),
+github-merger.pem, github-merger.json (merger app)
 """
 import base64, calendar, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 CRED_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "box-turtle", "credentials")
 KEY = os.path.join(CRED_DIR, "github-app.pem")
 CONF = os.path.join(CRED_DIR, "github-app.json")
+MERGER_KEY = os.path.join(CRED_DIR, "github-merger.pem")
+MERGER_CONF = os.path.join(CRED_DIR, "github-merger.json")
+APPS = {"turtle": (KEY, CONF), "merger": (MERGER_KEY, MERGER_CONF)}
+RULESET_NAME = "Box Turtle: only approved merges update main"
+ADMIN_ROLE = 5   # GitHub's built-in repository role id for "admin" (ruleset bypass actor)
 API = "https://api.github.com"
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 PERMISSIONS = {
     "read": {"contents": "read", "metadata": "read"},
     "write": {"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read"},
+    # host-side lookups of pull requests (the approval gate), never given to a turtle
+    "prread": {"contents": "read", "pull_requests": "read", "metadata": "read"},
+    # merger app only, never given to a turtle
+    "merge": {"contents": "write", "pull_requests": "write", "metadata": "read"},
+    "admin": {"administration": "write", "metadata": "read"},
 }
+MERGER_PERMISSIONS = {"contents": "write", "pull_requests": "write", "administration": "write", "metadata": "read"}
 REUSE_MIN_SECONDS = 15 * 60
 _cache = {}
 
 
 class GitHubError(Exception):
-    """A GitHub App problem; .code: 3 = not set up."""
+    """A GitHub App problem; .code: 3 = not set up, 5 = not installed, 6 = merger app not set up."""
     def __init__(self, msg, code=1):
         super().__init__(msg)
         self.code = code
@@ -37,15 +54,17 @@ def _b64url(b):
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
-def _jwt(app_id):
-    """App JWT (RS256), valid 9 minutes, backdated 60 s for clock skew. Signed with the openssl CLI."""
+def _jwt(conf):
+    """App JWT (RS256), valid 9 minutes, backdated 60 s for clock skew. Signed with the openssl CLI, with the key of
+    the app the settings belong to (conf["_app"]: turtle or merger)."""
+    key = APPS[conf.get("_app", "turtle")][0]
     now = int(time.time())
     head = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
-    body = _b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}).encode())
+    body = _b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(conf["app_id"])}).encode())
     signing_input = f"{head}.{body}".encode()
-    r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", KEY], input=signing_input, capture_output=True)
+    r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", key], input=signing_input, capture_output=True)
     if r.returncode != 0:
-        raise GitHubError(f"openssl could not sign with {KEY}: {r.stderr.decode(errors='replace')[:200]}")
+        raise GitHubError(f"openssl could not sign with {key}: {r.stderr.decode(errors='replace')[:200]}")
     return f"{head}.{body}.{_b64url(r.stdout)}"
 
 
@@ -66,39 +85,68 @@ def _api(method, path, auth, body=None):
         raise GitHubError(f"could not reach GitHub: {e}")
 
 
-def load_conf(need_installation=True):
+def load_conf(need_installation=True, app="turtle"):
     """The stored app settings. need_installation: also make sure the app is installed (finding the installation the
     first time after the app was created); raises code 5 if it isn't."""
-    if not (os.path.exists(CONF) and os.path.exists(KEY)):
+    key, path = APPS[app]
+    if not (os.path.exists(path) and os.path.exists(key)):
+        if app == "merger":
+            raise GitHubError("The merging app isn't set up. On the dashboard: Connections, GitHub, Set up merging.", 6)
         raise GitHubError("GitHub is not connected. Connect it on the dashboard's Connections page.", 3)
-    with open(CONF) as f:
-        conf = json.load(f)
+    with open(path) as f:
+        conf = {**json.load(f), "_app": app}
     if need_installation and not conf.get("installation_id"):
         conf = _find_installation(conf)
     return conf
 
 
+def _save_conf(conf):
+    _write_private(APPS[conf.get("_app", "turtle")][1], json.dumps({k: v for k, v in conf.items() if k != "_app"}))
+
+
 def _find_installation(conf):
-    insts = _api("GET", "/app/installations", f"Bearer {_jwt(conf['app_id'])}")
+    merger = conf.get("_app") == "merger"
+    insts = _api("GET", "/app/installations", f"Bearer {_jwt(conf)}")
     if not insts:
-        raise GitHubError("the Box Turtle GitHub App is not installed yet: install it on the repositories turtles may use", 5)
+        raise GitHubError("the Box Turtle merging app is not installed yet: install it on the repositories you approve merges for"
+                          if merger else "the Box Turtle GitHub App is not installed yet: install it on the repositories turtles may use", 5)
     if len(insts) > 1:
         raise GitHubError("the app has several installations; Box Turtle expects one (your personal account)")
     inst = insts[0]
+    if merger and os.path.exists(CONF):
+        with open(CONF) as f:
+            account = json.load(f).get("account")
+        if account and account.lower() != inst["account"]["login"].lower():
+            raise GitHubError(f"the merging app is installed on {inst['account']['login']}, but turtles work on {account}; install it on {account}")
     conf = {**conf, "installation_id": inst["id"], "account": inst["account"]["login"]}
-    _write_private(CONF, json.dumps(conf))
+    _save_conf(conf)
+    if merger:
+        return conf
     tok = mint_raw(conf, None, "read")
     bot = _api("GET", f"/users/{conf['slug']}%5Bbot%5D", f"token {tok['token']}")
     conf["bot_name"] = f"{conf['slug']}[bot]"
     conf["bot_email"] = f"{bot['id']}+{conf['slug']}[bot]@users.noreply.github.com"
-    _write_private(CONF, json.dumps(conf))
+    _save_conf(conf)
     return conf
 
 
 # GitHub App manifest (https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest):
 # the dashboard posts this to github.com; GitHub sends the browser back with a one-time code that only this host
 # exchanges for the app's private key. Webhooks off; the permissions turtles may ever be given.
-def manifest(redirect_url, setup_url, suffix):
+def manifest(redirect_url, setup_url, suffix, app="turtle"):
+    if app == "merger":   # never given to a turtle; the only app allowed to update a locked main
+        return {
+            "name": f"Box Turtle merger {suffix}",
+            "url": "https://github.com/don-milsey-miller/box-turtle",
+            "description": "Merges the pull requests you approve in Box Turtle, and locks main so only those merges update it.",
+            "hook_attributes": {"url": "https://example.com/box-turtle-webhooks-off", "active": False},
+            "redirect_url": redirect_url,
+            "setup_url": setup_url,
+            "setup_on_update": True,
+            "public": False,
+            "default_permissions": MERGER_PERMISSIONS,
+            "default_events": [],
+        }
     return {
         "name": f"Box Turtle {suffix}",
         "url": "https://github.com/don-milsey-miller/box-turtle",
@@ -113,7 +161,7 @@ def manifest(redirect_url, setup_url, suffix):
     }
 
 
-def convert(code):
+def convert(code, app="turtle"):
     """Exchange the one-time manifest code for the new app's credentials; store the key on this host only."""
     if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", code):
         raise GitHubError("bad code from GitHub")
@@ -123,22 +171,23 @@ def convert(code):
         raise GitHubError("GitHub's reply did not contain the app's key")
     os.makedirs(CRED_DIR, mode=0o700, exist_ok=True)
     os.chmod(CRED_DIR, 0o700)
-    _write_private(KEY, pem.encode(), "wb")
-    conf = {"app_id": int(r["id"]), "slug": r["slug"], "account": (r.get("owner") or {}).get("login"), "installation_id": None}
-    _write_private(CONF, json.dumps(conf))
+    _write_private(APPS[app][0], pem.encode(), "wb")
+    conf = {"app_id": int(r["id"]), "slug": r["slug"], "account": (r.get("owner") or {}).get("login"), "installation_id": None,
+            "_app": app}
+    _save_conf(conf)
     _cache.clear()
     return {"app": r["slug"], "install_url": f"https://github.com/apps/{r['slug']}/installations/new"}
 
 
-def disconnect():
+def disconnect(app="turtle"):
     """Forget the app on this host. The app itself stays on GitHub until the owner deletes it there."""
     slug = None
     try:
-        with open(CONF) as f:
+        with open(APPS[app][1]) as f:
             slug = json.load(f).get("slug")
     except (OSError, ValueError):
         pass
-    for p in (KEY, CONF):
+    for p in APPS[app]:
         try:
             os.unlink(p)
         except FileNotFoundError:
@@ -155,23 +204,23 @@ def _write_private(path, data, mode="w"):
     os.replace(tmp, path)
 
 
-def setup(app_id, key_file):
+def setup(app_id, key_file, app="turtle"):
     os.makedirs(CRED_DIR, mode=0o700, exist_ok=True)
     os.chmod(CRED_DIR, 0o700)
     with open(key_file, "rb") as f:
         pem = f.read()
     if b"PRIVATE KEY" not in pem:
         raise GitHubError(f"{key_file} does not look like a private key (.pem)")
-    _write_private(KEY, pem, "wb")
-    jwt = _jwt(app_id)
-    app = _api("GET", "/app", f"Bearer {jwt}")
+    _write_private(APPS[app][0], pem, "wb")
+    jwt = _jwt({"app_id": int(app_id), "_app": app})
+    info = _api("GET", "/app", f"Bearer {jwt}")
     insts = _api("GET", "/app/installations", f"Bearer {jwt}")
     if not insts:
         raise GitHubError("the app is not installed anywhere yet: install it on your account (Only select repositories)")
     if len(insts) > 1:
         raise GitHubError("the app has several installations; Box Turtle expects one (your personal account)")
-    conf = {"app_id": int(app_id), "slug": app["slug"], "installation_id": None}
-    _write_private(CONF, json.dumps(conf))
+    conf = {"app_id": int(app_id), "slug": info["slug"], "installation_id": None, "_app": app}
+    _save_conf(conf)
     _cache.clear()
     return _find_installation(conf)
 
@@ -180,7 +229,7 @@ def mint_raw(conf, repos, access):
     body = {"permissions": PERMISSIONS[access]}
     if repos is not None:
         body["repositories"] = [r.split("/", 1)[1] for r in repos]
-    t = _api("POST", f"/app/installations/{conf['installation_id']}/access_tokens", f"Bearer {_jwt(conf['app_id'])}", body)
+    t = _api("POST", f"/app/installations/{conf['installation_id']}/access_tokens", f"Bearer {_jwt(conf)}", body)
     exp = calendar.timegm(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))  # UTC
     return {"token": t["token"], "expires": exp}
 
@@ -278,10 +327,14 @@ def _pr_view(repo, p, info):
 
 
 def pull_request(repo, branch):
-    """The newest pull request from this branch (open first), with what the approval gate shows. None if there is none."""
-    conf = load_conf()
-    repos = check_repos([repo], conf)
-    tok = mint_raw(conf, repos, "read")["token"]
+    """The newest pull request from this branch (open first), with what the approval gate shows. None if there is none.
+    Asked as the merger app when it can see the repository: GitHub's merge state is worked out for the asker, and on a
+    locked main only the merger app may merge (ADR 0024)."""
+    try:
+        tok = _merger_token(repo, "prread")
+    except GitHubError:
+        conf = load_conf()
+        tok = mint_raw(conf, check_repos([repo], conf), "prread")["token"]
     try:
         info = _api("GET", f"/repos/{repo}", f"token {tok}")
         owner = repo.split("/")[0]
@@ -298,12 +351,23 @@ def pull_request(repo, branch):
             pass
 
 
+def _merger_token(repo, access):
+    """A merger app token for one repository (never handed to a turtle)."""
+    conf = load_conf(app="merger")
+    repos = check_repos([repo], conf)
+    try:
+        return mint_raw(conf, repos, access)["token"]
+    except GitHubError as e:
+        if getattr(e, "http", None) in (404, 422):
+            raise GitHubError(f"the merging app isn't installed on {repo}: add {repo} to it on GitHub (Connections, GitHub)")
+        raise
+
+
 def merge(repo, number, sha):
     """Merge a pull request the owner approved: only an open PR into the default branch, from another branch, whose head is
-    still exactly the tested commit (GitHub refuses the merge if the head moved: the sha parameter)."""
-    conf = load_conf()
-    repos = check_repos([repo], conf)
-    tok = mint_raw(conf, repos, "write")["token"]
+    still exactly the tested commit (GitHub refuses the merge if the head moved: the sha parameter). Done by the merger
+    app, the only app a locked main accepts (ADR 0024)."""
+    tok = _merger_token(repo, "merge")
     try:
         info = _api("GET", f"/repos/{repo}", f"token {tok}")
         p = _api("GET", f"/repos/{repo}/pulls/{int(number)}", f"token {tok}")
@@ -324,9 +388,80 @@ def merge(repo, number, sha):
             pass
 
 
+def _is_lock(rs, branch, merger_id, turtle_id):
+    """Whether a ruleset locks the default branch so that only the merger app (and admins) can update it."""
+    if rs.get("enforcement") != "active" or rs.get("target") != "branch":
+        return False
+    inc = ((rs.get("conditions") or {}).get("ref_name") or {}).get("include") or []
+    if not ({"~DEFAULT_BRANCH", "~ALL", f"refs/heads/{branch}"} & set(inc)):
+        return False
+    if "update" not in {x.get("type") for x in rs.get("rules") or []}:
+        return False
+    apps = {a.get("actor_id") for a in rs.get("bypass_actors") or [] if a.get("actor_type") == "Integration"}
+    return merger_id in apps and turtle_id not in apps
+
+
+def lock_status(repo, branch):
+    """locked: a ruleset lets only the merger app (and admins) update main. None if the merger app can't tell."""
+    try:
+        mconf = load_conf(app="merger")
+        tok = _merger_token(repo, "admin")
+    except GitHubError:
+        return None
+    try:
+        tconf = load_conf()
+        found = _api("GET", f"/repos/{repo}/rulesets?per_page=100", f"token {tok}")
+        for x in found or []:
+            rs = _api("GET", f"/repos/{repo}/rulesets/{x['id']}", f"token {tok}")
+            if _is_lock(rs, branch, mconf["app_id"], tconf["app_id"]):
+                return True
+        return False
+    except GitHubError as e:
+        if getattr(e, "http", None) in (403, 404):
+            return False
+        raise
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
+def lock_main(repo):
+    """Create (or repair) the ruleset that lets only the merger app and repository admins update the default branch:
+    no direct pushes, no merges by turtles, no deletion or force-push (ADR 0024). The owner asked for it."""
+    mconf = load_conf(app="merger")
+    tok = _merger_token(repo, "admin")
+    try:
+        info = _api("GET", f"/repos/{repo}", f"token {tok}")
+        body = {"name": RULESET_NAME, "target": "branch", "enforcement": "active",
+                "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                "rules": [{"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+                "bypass_actors": [{"actor_id": int(mconf["app_id"]), "actor_type": "Integration", "bypass_mode": "always"},
+                                  {"actor_id": ADMIN_ROLE, "actor_type": "RepositoryRole", "bypass_mode": "always"}]}
+        try:
+            existing = [x for x in _api("GET", f"/repos/{repo}/rulesets?per_page=100", f"token {tok}") or [] if x.get("name") == RULESET_NAME]
+            if existing:
+                _api("PUT", f"/repos/{repo}/rulesets/{existing[0]['id']}", f"token {tok}", body)
+            else:
+                _api("POST", f"/repos/{repo}/rulesets", f"token {tok}", body)
+        except GitHubError as e:
+            if getattr(e, "http", None) in (403, 404) and info.get("private"):
+                raise GitHubError(f"GitHub can't lock main of private repositories on your plan ({repo}); "
+                                  "the guard inside each turtle is the only protection there")
+            raise
+        return {"repo": repo, "branch": info.get("default_branch") or "main", "locked": True}
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
 def protection(repos):
-    """For each repository: its default branch and whether GitHub protects it (classic branch protection or a ruleset
-    that requires pull requests or restricts updates). Box Turtle's own push guard is only a guard (ADR 0019)."""
+    """For each repository: its default branch, whether GitHub protects it (classic branch protection or a ruleset
+    that requires pull requests or restricts updates) and whether it is locked so only the merger app updates it
+    (locked: None when the merger app isn't set up or installed there). The push guard is only a guard (ADR 0019)."""
     conf = load_conf()
     repos = check_repos(repos, conf)
     tok = mint_raw(conf, repos, "read")["token"]
@@ -346,7 +481,7 @@ def protection(repos):
             protectable = bool(b.get("protected"))
         protected = bool(b.get("protected")) or bool(kinds & {"pull_request", "update", "non_fast_forward"})
         out.append({"repo": r, "branch": branch, "protected": protected, "private": bool(info.get("private")),
-                    "protectable": protected or protectable,
+                    "protectable": protected or protectable, "locked": lock_status(r, branch),
                     "settings_url": f"https://github.com/{r}/settings/rules"})
     return out
 
@@ -356,8 +491,8 @@ def identity():
     return {"name": conf["bot_name"], "email": conf["bot_email"]}
 
 
-def installed_repos():
-    conf = load_conf()
+def installed_repos(app="turtle"):
+    conf = load_conf(app=app)
     tok = mint_raw(conf, None, "read")
     names, page = [], 1
     while True:
@@ -368,24 +503,24 @@ def installed_repos():
         page += 1
 
 
-def status_info():
+def _app_status(app):
     """state: not_connected | not_installed | connected (errors raise GitHubError: shown as needs attention)."""
     try:
-        conf = load_conf(need_installation=False)
+        conf = load_conf(need_installation=False, app=app)
     except GitHubError as e:
-        if e.code == 3:
+        if e.code in (3, 6):
             return {"configured": False, "state": "not_connected"}
         raise
     base = {"configured": True, "app": conf["slug"], "install_url": f"https://github.com/apps/{conf['slug']}/installations/new",
             "app_settings_url": f"https://github.com/settings/apps/{conf['slug']}"}
     if conf.get("installation_id"):
         try:
-            inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf['app_id'])}")
+            inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf)}")
         except GitHubError as e:
             if getattr(e, "http", None) != 404:
                 raise
             conf["installation_id"] = None   # uninstalled on GitHub: look for a new installation below
-            _write_private(CONF, json.dumps(conf))
+            _save_conf(conf)
     if not conf.get("installation_id"):
         try:
             conf = _find_installation(conf)
@@ -393,11 +528,23 @@ def status_info():
             if e.code == 5:
                 return {**base, "state": "not_installed"}
             raise
-        inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf['app_id'])}")
+        inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf)}")
     return {**base, "state": "connected", "account": conf["account"], "bot": conf.get("bot_name"),
             "selection": inst.get("repository_selection"),  # "all" or "selected"
             "settings_url": f"https://github.com/settings/installations/{conf['installation_id']}",
-            "repositories": installed_repos()}
+            "repositories": installed_repos(app)}
+
+
+def status_info():
+    """The turtle app's status, with the merger app's under "merger" (ADR 0024). A merger problem never hides the
+    turtle app's state: it is reported as merger.state = "attention"."""
+    out = _app_status("turtle")
+    if out["state"] == "connected":
+        try:
+            out["merger"] = _app_status("merger")
+        except GitHubError as e:
+            out["merger"] = {"configured": True, "state": "attention", "error": str(e)}
+    return out
 
 
 def main(argv):
@@ -406,6 +553,10 @@ def main(argv):
         conf = setup(argv[2], argv[4])
         print(f"GitHub App '{conf['slug']}' set up for {conf['account']} (installation {conf['installation_id']}).")
         print(f"Commits will be made as {conf['bot_name']}. You can now delete {argv[4]}.")
+    elif argv[:1] == ["setup-merger"] and len(argv) == 5 and argv[1] == "--app-id" and argv[3] == "--key":
+        conf = setup(argv[2], argv[4], app="merger")
+        print(f"Merging app '{conf['slug']}' set up for {conf['account']} (installation {conf['installation_id']}).")
+        print(f"You can now delete {argv[4]}.")
     elif argv == ["disconnect"]:
         r = disconnect()
         print(f"Forgot the GitHub App{' ' + r['app'] if r['app'] else ''} on this computer."

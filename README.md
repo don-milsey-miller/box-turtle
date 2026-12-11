@@ -72,6 +72,7 @@ Windows and macOS are not supported.
 | ChatGPT subscription sign-in, refreshed on the host | Works |
 | Profiles: create, edit, duplicate, import/export, Planner/Developer/Tester examples, model/thinking/tools, approval for wider access, push guard for main | Works |
 | GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works |
+| Lock main: a separate merging app, so only merges you approve can update main | Works |
 | Connections page: ChatGPT and GitHub connect, reconnect, disconnect, needs-attention states | Works |
 | Documentation, standards, profile format | Drafts |
 | Independent security review | Planned |
