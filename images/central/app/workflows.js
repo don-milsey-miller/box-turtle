@@ -507,8 +507,10 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   async function openGate(run, g) {
     const gate = { ...g, code: latestCode(run.id), opened: Date.now() };
     s.runGate.run('approval', JSON.stringify(gate), null, run.id);
+    let url = null;   // the pull request, so Activity can open it (best effort: the gate works without it)
+    if (gate.code) try { const pr = await sup({ op: 'github_pr', repo: gate.code.repo, branch: gate.code.branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
     ev('workflow', `${run.name} needs your approval${gate.code ? `: merge ${gate.code.repo} ${gate.code.branch} (tested at ${gate.code.commit.slice(0, 10)})` : ''}`,
-      { level: 'attention' });
+      { level: 'attention', url });
     return { ok: true, gate: true };
   }
   function gateOf(run) {
@@ -532,14 +534,20 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       return { ok: true };
     }
     const c = gate.code;
-    const pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch });
-    if (!pr.ok) throw new WorkflowError(`GitHub: ${pr.error}`, 502);
-    if (!pr.pr || pr.pr.state !== 'open') throw new WorkflowError(`There is no open pull request from ${c.branch} in ${c.repo}. Send it back asking for one, or reject the run.`, 409);
-    if (pr.pr.head_sha !== c.commit) throw new WorkflowError(`The pull request changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
-    const m = await sup({ op: 'github_merge', repo: c.repo, number: pr.pr.number, commit: c.commit });
-    if (!m.ok) throw new WorkflowError(`GitHub didn't merge it: ${m.error}`, 409);
+    // A refused merge is recorded in Activity (D12) as well as shown to you; the run keeps waiting for your approval
+    let pr, m;
+    const refuse = (msg, code) => {
+      ev('workflow', `You approved ${run.name}, but it was not merged: ${msg}`, { level: 'problem', url: pr && pr.pr ? pr.pr.url : null });
+      return new WorkflowError(msg, code);
+    };
+    try { pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch }); } catch (e) { throw refuse(`GitHub couldn't be reached: ${e.message || e}`, 502); }
+    if (!pr.ok) throw refuse(`GitHub: ${pr.error}`, 502);
+    if (!pr.pr || pr.pr.state !== 'open') throw refuse(`There is no open pull request from ${c.branch} in ${c.repo}. Send it back asking for one, or reject the run.`, 409);
+    if (pr.pr.head_sha !== c.commit) throw refuse(`The pull request changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
+    try { m = await sup({ op: 'github_merge', repo: c.repo, number: pr.pr.number, commit: c.commit }); } catch (e) { throw refuse(`GitHub couldn't be reached: ${e.message || e}`, 502); }
+    if (!m.ok) throw refuse(`GitHub didn't merge it: ${m.error}`, 409);
     s.runGate.run('approval', JSON.stringify({ ...gate, merged: { number: m.number, url: m.url, sha: m.sha, method: m.method, time: Date.now() } }), null, run.id);
-    await finish(s.runGet.get(run.id), 'done', `You approved; merged pull request #${m.number} into ${pr.pr.base} (${c.commit.slice(0, 10)})${n ? `. ${n}` : ''}`);
+    await finish(s.runGet.get(run.id), 'done', `You approved; merged pull request #${m.number} into ${pr.pr.base} (${c.commit.slice(0, 10)})${n ? `. ${n}` : ''}`, m.url);
     return { ok: true, merged: m.number, url: m.url };
   }
   // Send back: to the step that made the code (or the turtle step before the gate), with your note; no round counted
@@ -614,7 +622,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return startStep(fresh, Math.max(idx, 0), { kind: 'retry', note: n, previous: last ? last.message : '' });
   }
 
-  async function finish(run, state, note) {
+  async function finish(run, state, note, url = null) {
     s.runFinish.run(state, Date.now(), note || null, run.id);
     s.msgDropRun.run(run.id);
     const members = s.memOfRun.all(run.id);
@@ -629,7 +637,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       if (vm && (state === 'cancelled' || !vm.attached)) await sup({ op: 'stop', id: vm.id });
     }
     ev('workflow', state === 'done' ? `${run.name} is done: ${note}` : `${run.name} was ${state}${note ? `: ${note}` : ''}`,
-      { level: 'info' });
+      { level: 'info', url });
   }
 
   async function cancel(runId) {

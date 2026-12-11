@@ -114,7 +114,8 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   until setup is done, counts, current work, running turtles, quick actions, connections, recent activity and this
   computer's memory and disk. Current.
 - **Activity**: a plain-language history of turtles, tasks, profiles (including access you approved), connections
-  and the system, with filters. Routine problems are recorded without demanding attention; only what needs you is
+  and the system, with filters. Events about a pull request (waiting for approval, merged, approval refused) link to
+  it on GitHub, opened in a new tab. Routine problems are recorded without demanding attention; only what needs you is
   flagged. Kept 30 days on this computer; anything shaped like a password, token or key is removed before it is
   stored. Current.
 - **Diagnostics export**: one file with versions, resources, events, sessions and the supervisor's recent log, secrets

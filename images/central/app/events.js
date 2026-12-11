@@ -5,6 +5,7 @@
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 const KINDS = ['turtle', 'task', 'workflow', 'connection', 'profile', 'system'];
 const LEVELS = ['info', 'attention', 'problem'];
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[0-9]{1,9}$/;
 
 // Anything shaped like a credential is replaced before storing or exporting
 const SECRET_PATTERNS = [
@@ -27,8 +28,10 @@ module.exports = function events(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, kind TEXT NOT NULL,
     level TEXT NOT NULL, text TEXT NOT NULL, turtle_id TEXT, task_id TEXT, detail TEXT);
   CREATE INDEX IF NOT EXISTS events_time ON events (time);`);
+  // A pull request the event is about, opened from Activity in a new tab (only GitHub pull request addresses)
+  if (!db.prepare('PRAGMA table_info(events)').all().some((c) => c.name === 'url')) db.exec('ALTER TABLE events ADD COLUMN url TEXT');
   const st = {
-    insert: db.prepare('INSERT INTO events (time, kind, level, text, turtle_id, task_id, detail) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    insert: db.prepare('INSERT INTO events (time, kind, level, text, turtle_id, task_id, detail, url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
     prune: db.prepare('DELETE FROM events WHERE time < ?'),
     all: db.prepare('SELECT * FROM events WHERE time >= ? ORDER BY id DESC'),
   };
@@ -36,9 +39,10 @@ module.exports = function events(db) {
 
   function ev(kind, text, o = {}) {
     const k = KINDS.includes(kind) ? kind : 'system', l = LEVELS.includes(o.level) ? o.level : 'info';
+    const url = PR_URL.test(o.url || '') ? o.url : null;
     const r = st.insert.run(Date.now(), k, l, redact(text).slice(0, 2000), o.turtle_id || null, o.task_id || null,
-      o.detail ? redact(JSON.stringify(o.detail)).slice(0, 8000) : null);
-    const row = { id: Number(r.lastInsertRowid), time: Date.now(), kind: k, level: l, text: redact(text), turtle_id: o.turtle_id || null, task_id: o.task_id || null };
+      o.detail ? redact(JSON.stringify(o.detail)).slice(0, 8000) : null, url);
+    const row = { id: Number(r.lastInsertRowid), time: Date.now(), kind: k, level: l, text: redact(text), turtle_id: o.turtle_id || null, task_id: o.task_id || null, url };
     for (const fn of listeners) { try { fn(row); } catch { /* a listener never breaks recording */ } }
     return row;
   }
@@ -48,7 +52,7 @@ module.exports = function events(db) {
     if (KINDS.includes(kind)) { where.push('kind = ?'); args.push(kind); }
     if (LEVELS.includes(level)) { where.push('level = ?'); args.push(level); }
     if (Number(before) > 0) { where.push('id < ?'); args.push(Number(before)); }
-    return db.prepare(`SELECT id, time, kind, level, text, turtle_id, task_id FROM events WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ${lim}`).all(...args);
+    return db.prepare(`SELECT id, time, kind, level, text, turtle_id, task_id, url FROM events WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ${lim}`).all(...args);
   }
   const prune = () => st.prune.run(Date.now() - KEEP_MS);
   prune();
