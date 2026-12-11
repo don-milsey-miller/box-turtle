@@ -19,7 +19,7 @@ The files are readable JSON, not encrypted: anyone who can read the repository c
 private. A backup is at most 20 MB.
 
 ## Set up (once)
-On the dashboard, **Connections**, card **Backup repository**:
+On the dashboard, **Connections**, GitHub card, **Backups** → **Set up** (it opens a side panel):
 1. **Make a private repository** (the button opens GitHub with a name and *Private* filled in). Use it for backups
    only.
 2. **Set up the backup app**: GitHub opens with the app's settings filled in (access to code only, no webhooks).
@@ -27,7 +27,7 @@ On the dashboard, **Connections**, card **Backup repository**:
 3. **Install it** on **only** that repository: choose *Only select repositories* and select just the backup
    repository.
 
-The card shows **Ready** when Box Turtle has checked the repository, and automatic backups turn on (the first one
+Backups shows **Connected** when Box Turtle has checked the repository, and automatic backups turn on (the first one
 runs within the hour). Before every backup and every restore it
 checks again, and refuses if any check fails:
 - the backup app is installed on exactly one repository;
@@ -69,7 +69,7 @@ What restore does and doesn't do:
 
 ### On a new computer
 1. Install Box Turtle (`./onboard.sh`) and sign in to ChatGPT. Sign-ins are never in a backup.
-2. Connections → Backup repository: set up the backup app again and install it on your **existing** backup
+2. Connections → GitHub → Backups: set up the backup app again and install it on your **existing** backup
    repository.
 3. Settings → Backups → Restore….
 4. Connect GitHub and set up merging again (Connections). Profiles keep their repository lists. Choose **Lock main**
@@ -78,7 +78,7 @@ What restore does and doesn't do:
 
 ## Turn off or disconnect
 - Untick **Back up automatically**: no more uploads. Your backups stay in the repository.
-- **Disconnect** on the Backup repository card: Box Turtle forgets the backup app's key on this computer (and your
+- **Disconnect** in the Backups panel (Connections → GitHub → Backups → Manage): Box Turtle forgets the backup app's key on this computer (and your
   on/off choice: when you set up a backup repository again, automatic backups are on again). Delete the
   app on GitHub (Settings → Developer settings → GitHub Apps) and the repository yourself if you no longer want them.
 

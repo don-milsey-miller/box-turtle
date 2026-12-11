@@ -73,7 +73,7 @@ Windows and macOS are not supported.
 | Profiles: create, edit, duplicate, import/export, Planner/Developer/Tester examples, model/thinking/tools, approval for wider access, push guard for main | Works |
 | GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works |
 | Lock main: a separate merging app, so only merges you approve can update main | Works |
-| Connections page: ChatGPT and GitHub connect, reconnect, disconnect, needs-attention states | Works |
+| Connections page: providers (OpenAI, GitHub with Turtle access, Approved merges, Backups), summary, filters and search, side panels to set up and manage, one status vocabulary | Works |
 | Documentation, standards, profile format | Drafts |
 | Independent security review | Planned |
 | Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works |

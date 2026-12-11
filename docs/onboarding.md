@@ -40,17 +40,17 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
    doesn't load (`http://127.0.0.1:1455/…`): that's expected. Copy that whole address, paste it into the terminal,
    then type `/quit`. The dashboard takes you back to Connections and says whether the sign-in was saved. The
    sign-in is stored on this computer, never in central command.
-4. **Connect GitHub** (required) on the same page: choose **Connect GitHub**. GitHub opens with the Box Turtle app's
+4. **Connect GitHub** (required) on the same page: on the GitHub card, **Turtle access** → **Set up**, then **Connect GitHub**. GitHub opens with the Box Turtle app's
    settings filled in; choose **Create GitHub App**. Back in Box Turtle, choose **Install the app on GitHub** and pick
    the repositories turtles may use (**Only select repositories** sets a hard limit). The app's key goes to this
    computer only. (Command-line alternative: `python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id
    <ID> --key <file>.pem` for an app you created yourself.)
-5. **Set up merging** (strongly recommended) in the same GitHub card: a second GitHub App that only merges what you
-   approve, so turtles can never merge into main themselves. Choose **Set up merging**, then **Create GitHub App**,
+5. **Approved merges** (strongly recommended), on the same GitHub card: a second GitHub App that only merges what you
+   approve, so turtles can never merge into main themselves. Choose **Set up**, then **Set up merging**, then **Create GitHub App**,
    then install it on the same repositories. Then, for each repository a profile can write to, choose **Lock main**
    in the profile editor. (Command line: `bt-github.py setup-merger --app-id <ID> --key <file>.pem`.)
 6. Run `./onboard.sh` again to run the self-test.
-7. **Backups** (optional): Connections → **Backup repository**, then Settings → Backups. See [backup.md](backup.md).
+7. **Backups** (optional): on the GitHub card, **Backups** → **Set up**. See [backup.md](backup.md).
 
 ## Options
 | Option | Use |
