@@ -224,7 +224,9 @@ document.addEventListener('click', async (e) => {
 const LEVEL_KIND = { attention: 'warn', problem: 'bad', info: '' };
 function eventRow(e) {
   const exists = e.turtle_id && turtles.some((x) => x.id === e.turtle_id);   // no link to a turtle that was deleted
-  const link = exists ? ` <a href="#turtle/${encodeURIComponent(e.turtle_id)}">Open</a>` : '';
+  let link = exists ? ` <a href="#turtle/${encodeURIComponent(e.turtle_id)}">Open</a>` : '';
+  const pr = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/.exec(e.url || '');   // opens in a new tab
+  if (pr) link += ` <a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open on GitHub (new tab)">Pull request #${pr[1]} ↗</a>`;
   return `<div class="row event ${esc(e.level)}"><span class="ev-time hint" title="${esc(new Date(e.time).toLocaleString())}">${esc(ago(e.time))}</span>
     <span class="grow">${esc(e.text)}${link}</span>${e.level !== 'info' ? `<span class="badge ${LEVEL_KIND[e.level]}">${e.level === 'attention' ? 'Needs you' : 'Problem'}</span>` : ''}</div>`;
 }

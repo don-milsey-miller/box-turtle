@@ -102,6 +102,8 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 ### Activity
 - **Needs you** block on top (same rule as Overview).
 - History in plain language with time and kind; filters: All, Turtles, Workflows, Connections, System.
+- An event about a pull request (a run waiting for your approval, merged, or not merged) has a **Pull request #N ↗**
+  link that opens it on GitHub in a new tab. The same rows appear in Overview's recent activity.
 - **Export diagnostics** saves detailed logs (secrets removed, kept 30 days on this computer) as a file. Nothing is
   sent anywhere automatically. No live view of turtles' conversations.
 
