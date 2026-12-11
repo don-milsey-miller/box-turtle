@@ -143,7 +143,11 @@ async function collect() {
   for (const { id } of q.running.all()) {
     let r;
     try { r = await sup({ op: 'result', id }); } catch { return; }
-    if (!r.ok) { q.finish.run('lost', Date.now(), null, null, null, null, null, r.error || 'unknown', id); continue; }
+    if (!r.ok) {   // the supervisor no longer knows this VM (it restarted): its task is interrupted, not left working
+      T.vmEnded(id, 'its turtle stopped when Box Turtle restarted', null);
+      q.finish.run('lost', Date.now(), null, null, null, null, null, r.error || 'unknown', id);
+      continue;
+    }
     if (!r.done) continue;
     let tar = r.tar_b64 ? Buffer.from(r.tar_b64, 'base64') : null;
     let note = r.note || null;
@@ -154,6 +158,7 @@ async function collect() {
     q.finish.run(failed ? 'failed' : 'done', r.ended || Date.now(),
       r.exit_code ?? null, r.answer ?? null, r.console ?? null, tar, JSON.stringify(tar ? tarNames(tar) : []), note, id);
   }
+  T.reconcile(new Set(q.running.all().map((x) => x.id)));
 }
 setInterval(() => collect().catch(() => {}), 2000);
 

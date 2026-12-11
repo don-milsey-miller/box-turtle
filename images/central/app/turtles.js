@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     taskFinish: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), finished = ? WHERE id = ?'),
     // A task waiting for the person stays "blocked" when its turtle stops; only working tasks become interrupted
     taskByVm: db.prepare("SELECT * FROM tasks WHERE vm_id = ? AND state IN ('starting', 'working')"),
+    tasksOnVms: db.prepare("SELECT * FROM tasks WHERE vm_id IS NOT NULL AND state IN ('starting', 'working')"),
     tasksDel: db.prepare('DELETE FROM tasks WHERE turtle_id = ?'),
     enqueue: db.prepare(`INSERT INTO launch_queue (turtle_id, task_id, rows, cols, created, reason) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT (turtle_id) DO UPDATE SET reason = excluded.reason, task_id = coalesce(excluded.task_id, launch_queue.task_id)`),
@@ -269,6 +270,14 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     }
   }
 
+  // Backstop (#13): a working task whose VM is no longer running (the supervisor restarted, or its end was missed)
+  // is interrupted and recorded, never left "working" forever. runningVms: ids of runs central command still tracks.
+  function reconcile(runningVms) {
+    for (const task of t.tasksOnVms.all()) {
+      if (!runningVms.has(task.vm_id)) vmEnded(task.vm_id, 'its turtle stopped when Box Turtle restarted');
+    }
+  }
+
   let draining = false;
   async function drain() {
     if (draining) return;
@@ -350,7 +359,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
         turtle_id: k.turtle_id, turtle_name: k.turtle_name, started: k.started, created: k.created })) };
   }
 
-  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, drain,
+  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, reconcile, drain,
     setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
     rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); const n = checkName(name, id); t.rename.run(n, id); ev('turtle', `Renamed ${tu.name} to ${n}`, { turtle_id: id }); return { ok: true }; },
     ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),
