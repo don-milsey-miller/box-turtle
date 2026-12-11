@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """bt-github.py: GitHub App access for Box Turtle turtles. Python stdlib + openssl CLI.
 
-Two GitHub Apps (ADR 0024). The host keeps both private keys.
+Three GitHub Apps (ADR 0024, 0025). The host keeps all private keys.
   * turtle app: turtles get installation tokens that expire after 1 hour, limited to their profile's repositories
     and access level. Never allowed to update a locked main branch.
   * merger app: merges a pull request only after the owner pressed Approve and merge, and locks main (a ruleset that
     lets only the merger app and repository admins update it). Its tokens never leave the host.
-See docs/architecture.md.
+  * backup app (optional, ADR 0025): contents write on one private repository, for the owner's opt-in backups.
+    Its tokens never leave the host; turtles can never be given that repository.
+See docs/architecture.md and docs/backup.md.
 
   python3 -I bt-github.py setup --app-id N --key FILE.pem   # manual alternative to the dashboard: store the key
   python3 -I bt-github.py setup-merger --app-id N --key FILE.pem   # the same for the merger app
@@ -15,7 +17,7 @@ See docs/architecture.md.
   python3 -I bt-github.py check OWNER/REPO [read|write]      # mint a token for one repo and test it (prints no token)
 
 Files (mode 600, folder 700): ~/.config/box-turtle/credentials/github-app.pem, github-app.json (turtle app),
-github-merger.pem, github-merger.json (merger app)
+github-merger.pem, github-merger.json (merger app), github-backup.pem, github-backup.json (backup app)
 """
 import base64, calendar, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
@@ -24,7 +26,9 @@ KEY = os.path.join(CRED_DIR, "github-app.pem")
 CONF = os.path.join(CRED_DIR, "github-app.json")
 MERGER_KEY = os.path.join(CRED_DIR, "github-merger.pem")
 MERGER_CONF = os.path.join(CRED_DIR, "github-merger.json")
-APPS = {"turtle": (KEY, CONF), "merger": (MERGER_KEY, MERGER_CONF)}
+BACKUP_KEY = os.path.join(CRED_DIR, "github-backup.pem")
+BACKUP_CONF = os.path.join(CRED_DIR, "github-backup.json")
+APPS = {"turtle": (KEY, CONF), "merger": (MERGER_KEY, MERGER_CONF), "backup": (BACKUP_KEY, BACKUP_CONF)}
 RULESET_NAME = "Box Turtle: only approved merges update main"
 ADMIN_ROLE = 5   # GitHub's built-in repository role id for "admin" (ruleset bypass actor)
 API = "https://api.github.com"
@@ -37,14 +41,18 @@ PERMISSIONS = {
     # merger app only, never given to a turtle
     "merge": {"contents": "write", "pull_requests": "write", "metadata": "read"},
     "admin": {"administration": "write", "metadata": "read"},
+    # backup app only (ADR 0025), never given to a turtle
+    "backup": {"contents": "write", "metadata": "read"},
 }
 MERGER_PERMISSIONS = {"contents": "write", "pull_requests": "write", "administration": "write", "metadata": "read"}
+BACKUP_PERMISSIONS = {"contents": "write", "metadata": "read"}
 REUSE_MIN_SECONDS = 15 * 60
 _cache = {}
 
 
 class GitHubError(Exception):
-    """A GitHub App problem; .code: 3 = not set up, 5 = not installed, 6 = merger app not set up."""
+    """A GitHub App problem; .code: 3 = not set up, 5 = not installed, 6 = merger app not set up, 7 = backup app not
+    set up."""
     def __init__(self, msg, code=1):
         super().__init__(msg)
         self.code = code
@@ -93,6 +101,8 @@ def load_conf(need_installation=True, app="turtle"):
     if not (os.path.exists(path) and os.path.exists(key)):
         if app == "merger":
             raise GitHubError("The merging app isn't set up. On the dashboard: Connections, GitHub, Set up merging.", 6)
+        if app == "backup":
+            raise GitHubError("The backup app isn't set up. On the dashboard: Connections, Backup repository.", 7)
         raise GitHubError("GitHub is not connected. Connect it on the dashboard's Connections page.", 3)
     with open(path) as f:
         conf = {**json.load(f), "_app": app}
@@ -107,21 +117,24 @@ def _save_conf(conf):
 
 def _find_installation(conf):
     merger = conf.get("_app") == "merger"
+    backup = conf.get("_app") == "backup"
     insts = _api("GET", "/app/installations", f"Bearer {_jwt(conf)}")
     if not insts:
-        raise GitHubError("the Box Turtle merging app is not installed yet: install it on the repositories you approve merges for"
+        raise GitHubError("the Box Turtle backup app is not installed yet: install it on your private backup repository only" if backup
+                          else "the Box Turtle merging app is not installed yet: install it on the repositories you approve merges for"
                           if merger else "the Box Turtle GitHub App is not installed yet: install it on the repositories turtles may use", 5)
     if len(insts) > 1:
         raise GitHubError("the app has several installations; Box Turtle expects one (your personal account)")
     inst = insts[0]
-    if merger and os.path.exists(CONF):
+    if (merger or backup) and os.path.exists(CONF):
         with open(CONF) as f:
             account = json.load(f).get("account")
         if account and account.lower() != inst["account"]["login"].lower():
-            raise GitHubError(f"the merging app is installed on {inst['account']['login']}, but turtles work on {account}; install it on {account}")
+            what = "backup" if backup else "merging"
+            raise GitHubError(f"the {what} app is installed on {inst['account']['login']}, but turtles work on {account}; install it on {account}")
     conf = {**conf, "installation_id": inst["id"], "account": inst["account"]["login"]}
     _save_conf(conf)
-    if merger:
+    if merger or backup:
         return conf
     tok = mint_raw(conf, None, "read")
     bot = _api("GET", f"/users/{conf['slug']}%5Bbot%5D", f"token {tok['token']}")
@@ -135,6 +148,19 @@ def _find_installation(conf):
 # the dashboard posts this to github.com; GitHub sends the browser back with a one-time code that only this host
 # exchanges for the app's private key. Webhooks off; the permissions turtles may ever be given.
 def manifest(redirect_url, setup_url, suffix, app="turtle"):
+    if app == "backup":   # optional; one private repository; never given to a turtle (ADR 0025)
+        return {
+            "name": f"Box Turtle backup {suffix}",
+            "url": "https://github.com/don-milsey-miller/box-turtle",
+            "description": "Saves your Box Turtle backups (profiles, turtles, workflows, settings) to one private repository you choose.",
+            "hook_attributes": {"url": "https://example.com/box-turtle-webhooks-off", "active": False},
+            "redirect_url": redirect_url,
+            "setup_url": setup_url,
+            "setup_on_update": True,
+            "public": False,
+            "default_permissions": BACKUP_PERMISSIONS,
+            "default_events": [],
+        }
     if app == "merger":   # never given to a turtle; the only app allowed to update a locked main
         return {
             "name": f"Box Turtle merger {suffix}",
@@ -251,12 +277,20 @@ def check_repos(repos, conf=None):
     return sorted(out)
 
 
+def _refuse_backup_repo(repos):
+    """Turtles may never get a token for the backup repository (ADR 0025)."""
+    b = backup_repo_name()
+    if b and any(r.lower() == b.lower() for r in repos):
+        raise GitHubError(f"{b} is your Box Turtle backup repository; turtles can't be given access to it")
+
+
 def mint(repos, access):
     """Installation token for exactly these repositories, cached while more than 15 minutes remain."""
     if access not in PERMISSIONS:
         raise GitHubError("access must be read or write")
     conf = load_conf()
     repos = check_repos(repos, conf)
+    _refuse_backup_repo(repos)
     key = (tuple(repos), access)
     hit = _cache.get(key)
     if hit and hit["expires"] - time.time() > REUSE_MIN_SECONDS:
@@ -272,7 +306,9 @@ def mint_fresh(repos, access):
     if access not in PERMISSIONS:
         raise GitHubError("access must be read or write")
     conf = load_conf()
-    return mint_raw(conf, check_repos(repos, conf), access)
+    repos = check_repos(repos, conf)
+    _refuse_backup_repo(repos)
+    return mint_raw(conf, repos, access)
 
 
 def revoke(token):
@@ -513,7 +549,7 @@ def _app_status(app):
     try:
         conf = load_conf(need_installation=False, app=app)
     except GitHubError as e:
-        if e.code in (3, 6):
+        if e.code in (3, 6, 7):
             return {"configured": False, "state": "not_connected"}
         raise
     base = {"configured": True, "app": conf["slug"], "install_url": f"https://github.com/apps/{conf['slug']}/installations/new",
@@ -542,7 +578,7 @@ def _app_status(app):
 
 def status_info():
     """The turtle app's status, with the merger app's under "merger" (ADR 0024). A merger problem never hides the
-    turtle app's state: it is reported as merger.state = "attention"."""
+    turtle app's state: it is reported as merger.state = "attention". The backup app is reported by backup_status."""
     out = _app_status("turtle")
     if out["state"] == "connected":
         try:
@@ -550,6 +586,193 @@ def status_info():
         except GitHubError as e:
             out["merger"] = {"configured": True, "state": "attention", "error": str(e)}
     return out
+
+# ---------- backups (ADR 0025): one private repository, contents only, tokens never leave the host ----------
+BACKUP_MAX_BYTES = 20 * 1024 * 1024
+BACKUP_MAX_FILES = 2000
+BACKUP_PATH_RE = re.compile(r"^(box-turtle-backup\.json|README\.md|turtles\.json|settings\.json"
+                            r"|profiles/[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.json|workflows/[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.json)$")
+NEW_REPO_URL = "https://github.com/new?name=box-turtle-backup&visibility=private&description=Box+Turtle+backups"
+
+
+def backup_repo_name():
+    """The backup repository last verified on this host (no network), or None."""
+    try:
+        with open(BACKUP_CONF) as f:
+            return json.load(f).get("repo")
+    except (OSError, ValueError):
+        return None
+
+
+def _backup_target():
+    """Check the destination before every backup or restore read and return (conf, repo info, token). Fails closed:
+    exactly one selected repository, private, the turtle app's account, and the turtle app not installed on it."""
+    conf = load_conf(app="backup")
+    inst = _api("GET", f"/app/installations/{conf['installation_id']}", f"Bearer {_jwt(conf)}")
+    if inst.get("repository_selection") != "selected":
+        raise GitHubError("the backup app is installed on all your repositories; on GitHub choose 'Only select repositories' "
+                          "and select just your backup repository")
+    tok = mint_raw(conf, None, "backup")["token"]
+    try:
+        repos = _api("GET", "/installation/repositories?per_page=5", f"token {tok}")
+        names = [x["full_name"] for x in repos.get("repositories", [])]
+        if repos.get("total_count", len(names)) != 1 or len(names) != 1:
+            raise GitHubError(f"the backup app must be installed on exactly one repository (it has {repos.get('total_count', len(names))}); "
+                              "on GitHub select just your backup repository")
+        info = _api("GET", f"/repos/{names[0]}", f"token {tok}")
+        if info.get("private") is not True or info.get("visibility", "private") != "private":
+            raise GitHubError(f"{names[0]} is not private; backups stop until it is private again (and check what was already pushed)")
+        if os.path.exists(CONF):
+            with open(CONF) as f:
+                account = json.load(f).get("account")
+            if account and account.lower() != info["owner"]["login"].lower():
+                raise GitHubError(f"{names[0]} isn't owned by {account}, the account turtles work on")
+            try:
+                turtle_repos = installed_repos("turtle")
+            except GitHubError as e:
+                if e.code not in (3, 5):   # not connected or not installed: no turtle can get any token
+                    raise GitHubError(f"couldn't check that turtles have no access to {names[0]}: {e}")
+                turtle_repos = []
+            if any(r.lower() == names[0].lower() for r in turtle_repos):
+                raise GitHubError(f"the turtle app is installed on {names[0]}, so turtles could be given your backups; "
+                                  "remove that repository from the turtle app on GitHub")
+        if conf.get("repo") != info["full_name"]:
+            conf["repo"] = info["full_name"]
+            _save_conf(conf)
+        return conf, info, tok
+    except BaseException:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+        raise
+
+
+def _blob_sha(data):
+    import hashlib
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _empty(e):
+    return getattr(e, "http", None) in (404, 409)
+
+
+def backup_push(files, message):
+    """Commit exactly these files (path -> bytes) as the new tip of the backup repository's default branch.
+    Unchanged blobs are not uploaded again; an unchanged tree makes no commit. Never forced."""
+    if not isinstance(files, dict) or "README.md" not in files or "box-turtle-backup.json" not in files:
+        raise GitHubError("a backup needs its manifest and README")
+    if len(files) > BACKUP_MAX_FILES or sum(len(v) for v in files.values()) > BACKUP_MAX_BYTES:
+        raise GitHubError("the backup is larger than 20 MB")
+    for path in files:
+        if not BACKUP_PATH_RE.match(path):
+            raise GitHubError(f"unexpected file in backup: {path[:100]}")
+    conf, info, tok = _backup_target()
+    auth = f"token {tok}"
+    repo, branch = info["full_name"], info.get("default_branch") or "main"
+    try:
+        try:
+            ref = _api("GET", f"/repos/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='')}", auth)
+        except GitHubError as e:
+            if not _empty(e):
+                raise
+            _api("PUT", f"/repos/{repo}/contents/README.md", auth, {"message": "Start Box Turtle backups",
+                 "content": base64.b64encode(files["README.md"]).decode(), "branch": branch})
+            ref = _api("GET", f"/repos/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='')}", auth)
+        parent = ref["object"]["sha"]
+        base_tree = _api("GET", f"/repos/{repo}/git/commits/{parent}", auth)["tree"]["sha"]
+        tree = _api("GET", f"/repos/{repo}/git/trees/{base_tree}?recursive=1", auth)
+        have = {} if tree.get("truncated") else {x["path"]: x["sha"] for x in tree.get("tree", []) if x.get("type") == "blob"}
+        entries = []
+        for path in sorted(files):
+            data = files[path]
+            sha = _blob_sha(data)
+            if have.get(path) != sha:
+                got = _api("POST", f"/repos/{repo}/git/blobs", auth, {"content": base64.b64encode(data).decode(), "encoding": "base64"})
+                if got.get("sha") != sha:
+                    raise GitHubError(f"GitHub stored {path} with an unexpected checksum")
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": sha})
+        new_tree = _api("POST", f"/repos/{repo}/git/trees", auth, {"tree": entries})["sha"]
+        if new_tree == base_tree:
+            return {"repo": repo, "changed": False, "commit": parent}
+        commit = _api("POST", f"/repos/{repo}/git/commits", auth, {"message": message[:200], "tree": new_tree, "parents": [parent]})
+        _api("PATCH", f"/repos/{repo}/git/refs/heads/{urllib.parse.quote(branch, safe='')}", auth, {"sha": commit["sha"], "force": False})
+        return {"repo": repo, "changed": True, "commit": commit["sha"], "url": f"https://github.com/{repo}/commit/{commit['sha']}"}
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
+def backup_versions(limit=50):
+    """The latest backups (commits on the default branch), newest first."""
+    conf, info, tok = _backup_target()
+    repo, branch = info["full_name"], info.get("default_branch") or "main"
+    try:
+        try:
+            got = _api("GET", f"/repos/{repo}/commits?sha={urllib.parse.quote(branch, safe='')}&per_page={int(limit)}", f"token {tok}")
+        except GitHubError as e:
+            if _empty(e):
+                return {"repo": repo, "versions": []}
+            raise
+        return {"repo": repo, "versions": [{"commit": c["sha"], "time": (c.get("commit") or {}).get("committer", {}).get("date"),
+                 "message": ((c.get("commit") or {}).get("message") or "").split("\n")[0][:200]} for c in got]}
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
+def backup_fetch(sha):
+    """The backup files of one version (path -> bytes). Only known paths; size limits as for a backup."""
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise GitHubError("give the full 40-character commit SHA")
+    conf, info, tok = _backup_target()
+    repo, auth = info["full_name"], f"token {tok}"
+    try:
+        c = _api("GET", f"/repos/{repo}/git/commits/{sha}", auth)
+        tree = _api("GET", f"/repos/{repo}/git/trees/{c['tree']['sha']}?recursive=1", auth)
+        if tree.get("truncated"):
+            raise GitHubError("this backup has too many files to read")
+        blobs = [x for x in tree.get("tree", []) if x.get("type") == "blob" and BACKUP_PATH_RE.match(x.get("path", ""))]
+        if len(blobs) > BACKUP_MAX_FILES or sum(int(x.get("size") or 0) for x in blobs) > BACKUP_MAX_BYTES:
+            raise GitHubError("this backup is larger than 20 MB")
+        out = {}
+        for x in blobs:
+            b = _api("GET", f"/repos/{repo}/git/blobs/{x['sha']}", auth)
+            data = base64.b64decode(b.get("content") or "") if b.get("encoding") == "base64" else (b.get("content") or "").encode()
+            if _blob_sha(data) != x["sha"]:
+                raise GitHubError(f"{x['path']} in this backup doesn't match its checksum")
+            out[x["path"]] = data
+        return {"repo": repo, "commit": sha, "time": (c.get("committer") or {}).get("date"), "files": out}
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
+def backup_status():
+    """state: not_connected | not_installed | attention (error) | ready (repo checked: private, dedicated)."""
+    try:
+        st = _app_status("backup")
+    except GitHubError as e:
+        return {"configured": True, "state": "attention", "error": str(e)}
+    st = {k: v for k, v in st.items() if k != "repositories"}
+    st["new_repo_url"] = NEW_REPO_URL
+    if st["state"] != "connected":
+        return st
+    try:
+        conf, info, tok = _backup_target()
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+        return {**st, "state": "ready", "repo": info["full_name"], "repo_url": info.get("html_url")}
+    except GitHubError as e:
+        return {**st, "state": "attention", "error": str(e), "repo": backup_repo_name()}
 
 
 def main(argv):

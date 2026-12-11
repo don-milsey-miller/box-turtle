@@ -821,7 +821,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { id: w.id, name: w.name, description: w.description, steps: stepView(w) };
   }
 
-  return { WorkflowError, list, get, save, remove, removeRun, addExample, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  return { WorkflowError, check, list, get, save, remove, removeRun, addExample, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
     collectMessages, tick, cleanup, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS };
 };

@@ -37,9 +37,9 @@ function showPage(name, focus = false) {
   if (name === 'run') refreshRun();
   if (name === 'overview') refreshOverview();
   if (name === 'activity') loadActivity(true);
-  if (name === 'settings') loadSettings();
+  if (name === 'settings') { loadSettings(); refreshBackup(); }
   if (name === 'terminal') setTimeout(fitTerm, 0);
-  if (name === 'connections') refreshGithub();
+  if (name === 'connections') { refreshGithub(); refreshBackup(); }
 }
 window.addEventListener('hashchange', () => showPage(location.hash.slice(1), true));
 
@@ -969,7 +969,7 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   if (b.classList.contains('gh-connect')) {
     b.disabled = true;
-    const msg = $(b.dataset.app === 'merger' ? '#gh-merger-msg' : '#gh-msg');
+    const msg = $(b.dataset.app === 'merger' ? '#gh-merger-msg' : b.dataset.app === 'backup' ? '#bk-app-msg' : '#gh-msg');
     try {
       const r = await api('/api/github/manifest', { app: b.dataset.app });
       const f = document.createElement('form');   // a plain form POST to GitHub, as its manifest flow expects
@@ -979,17 +979,140 @@ document.addEventListener('click', async (e) => {
     } catch (er) { b.disabled = false; msg.className = 'msg bad'; msg.textContent = er.message; }
   }
   if (b.id === 'gh-recheck') refreshGithub();
+  if (b.id === 'bk-recheck') refreshBackup();
   if (b.classList.contains('gh-disconnect')) {
-    const merger = b.dataset.app === 'merger', msg = $(merger ? '#gh-merger-msg' : '#gh-msg');
+    const app = b.dataset.app, merger = app === 'merger', msg = $(merger ? '#gh-merger-msg' : app === 'backup' ? '#bk-app-msg' : '#gh-msg');
     if (!confirm(merger ? 'Disconnect the merging app? Box Turtle forgets its key on this computer, and you can\'t approve merges until you set it up again. Locked branches stay locked on GitHub.'
+      : app === 'backup' ? 'Disconnect the backup app? Box Turtle forgets its key on this computer and can\'t back up or restore until you set it up again. Your backup repository and its backups stay on GitHub.'
       : 'Disconnect GitHub? Box Turtle forgets the app\'s key on this computer. Running turtles keep their current pass (under an hour). The app stays on GitHub until you delete it there.')) return;
     try {
-      const r = await api('/api/github/disconnect', { app: merger ? 'merger' : 'turtle' });
-      refreshGithub();
+      const r = await api('/api/github/disconnect', { app: ['merger', 'backup'].includes(app) ? app : 'turtle' });
+      if (app === 'backup') refreshBackup(); else refreshGithub();
       if (r.delete_url && confirm('Disconnected. Open GitHub to delete the app as well?')) window.open(r.delete_url, '_blank', 'noopener');
     } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
   }
 });
+// ---------- backups (#14, ADR 0025) ----------
+let backup = null;
+function backupAppHtml(a) {
+  const msg = '<span id="bk-app-msg" class="msg"></span>';
+  if (!a || a.ok === false) return `<p class="note">Couldn't check the backup app: ${esc(a?.error || 'no answer')}</p>
+    <div class="card-actions"><button type="button" class="secondary" id="bk-recheck">Check again</button>${msg}</div>`;
+  if (a.state === 'not_connected') return `<ol>
+      <li><b>Make a private repository</b> on GitHub for backups only (the link fills in a name and <i>Private</i>).</li>
+      <li><b>Create the backup app:</b> GitHub opens with its settings filled in (access to code only). Click
+        <i>Create GitHub App</i>. Its key stays on this computer.</li>
+      <li><b>Install it</b> on <b>only</b> that repository.</li></ol>
+    <div class="card-actions"><a class="button secondary" href="${esc(a.new_repo_url)}" target="_blank" rel="noopener noreferrer">Make a private repository ↗</a>
+      <button type="button" class="gh-connect" data-app="backup">Set up the backup app</button>${msg}</div>`;
+  if (a.state === 'not_installed') return `<p>The backup app <b>${esc(a.app)}</b> exists. Install it on <b>only</b> your private backup repository
+      (choose <i>Only select repositories</i>).</p>
+    <div class="card-actions"><a class="button" href="${esc(a.install_url)}" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
+      <a class="button secondary" href="${esc(a.new_repo_url)}" target="_blank" rel="noopener noreferrer">Make a private repository ↗</a>
+      <button type="button" class="secondary" id="bk-recheck">I've installed it</button>
+      <button type="button" class="secondary gh-disconnect" data-app="backup">Start over</button>${msg}</div>`;
+  if (a.state === 'attention') return `<p class="note">Backups can't use this repository: ${esc(a.error || '')}</p>
+    <p class="hint">Nothing is uploaded until this is fixed.</p>
+    <div class="card-actions">${a.settings_url ? `<a class="button secondary" href="${esc(a.settings_url)}" target="_blank" rel="noopener noreferrer">Choose the repository on GitHub ↗</a>` : ''}
+      <button type="button" class="secondary" id="bk-recheck">Check again</button>
+      <button type="button" class="secondary gh-disconnect" data-app="backup">Disconnect</button>${msg}</div>`;
+  return `<dl class="facts"><dt>Repository</dt><dd><a href="${esc(a.repo_url)}" target="_blank" rel="noopener noreferrer">${esc(a.repo)} ↗</a> (private)</dd>
+      <dt>App</dt><dd>${esc(a.app)}, on this repository only</dd><dt>Checked</dt><dd>Private, turtles have no access</dd></dl>
+    <div class="card-actions"><a class="button secondary" href="#settings">Backup settings</a>
+      <button type="button" class="secondary gh-disconnect" data-app="backup">Disconnect</button>${msg}</div>`;
+}
+async function refreshBackup() {
+  try { backup = await api('/api/backup'); } catch (e) { backup = { app: { ok: false, error: e.message } }; }
+  const a = backup.app || {};
+  const ready = a.state === 'ready';
+  const bad = a.ok === false || a.state === 'attention';
+  setBadge($('#bk-state'), ready ? 'Ready' : bad ? 'Needs attention' : a.state === 'not_installed' ? 'Install the app' : 'Not set up', ready ? 'ok' : bad || a.state === 'not_installed' ? 'warn' : '');
+  $('#bk-detail').innerHTML = backupAppHtml(a);
+  // Settings card
+  const on = !!backup.enabled;
+  setBadge($('#bk-mode'), !on ? 'Off' : backup.error || !ready ? 'Needs attention' : 'On', !on ? '' : backup.error || !ready ? 'warn' : 'ok');
+  $('#bk-enabled').checked = on;
+  $('#bk-enabled').disabled = !on && !ready;
+  $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, Backup repository'}</dd>
+    <dt>Last backup</dt><dd>${backup.last_ok ? esc(when(backup.last_ok)) : 'none yet'}</dd>`;
+  $('#bk-note').innerHTML = backup.error ? `<p class="note">The last backup failed: ${esc(backup.error)}</p>` : '';
+  $('#bk-now').hidden = $('#bk-restore').hidden = !ready;   // nothing to do until the repository is set up
+  $('#bk-now').disabled = !on || backup.busy;
+  $('#bk-undo').hidden = !backup.undo;
+  if (backup.undo) $('#bk-undo').title = `Puts back what the restore of ${when(backup.undo)} replaced`;
+}
+$('#bk-enabled').addEventListener('change', async (e) => {
+  const msg = $('#bk-msg'); msg.className = 'msg';
+  try { await api('/api/backup/enable', { enabled: e.target.checked }); msg.textContent = e.target.checked ? 'Backups are on. The first one runs within the hour, or press Back up now.' : 'Backups are off. Nothing more is uploaded.'; }
+  catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  refreshBackup();
+});
+$('#bk-now').addEventListener('click', async () => {
+  const msg = $('#bk-msg'), b = $('#bk-now'); msg.className = 'msg'; msg.textContent = 'Backing up…'; b.disabled = true;
+  try {
+    const r = await api('/api/backup/now', {});
+    msg.textContent = r.changed ? 'Backed up.' : 'Nothing changed since the last backup.';
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  refreshBackup();
+});
+$('#bk-undo').addEventListener('click', async () => {
+  if (!confirm('Undo the last restore? Profiles, workflows and settings go back to how they were just before it. Turtles it added stay.')) return;
+  const msg = $('#bk-msg'); msg.className = 'msg';
+  try { await api('/api/backup/undo', {}); msg.textContent = 'Undone.'; refreshProfiles(); refreshTurtles(); }
+  catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  refreshBackup();
+});
+const CHANGE = { added: 'Added', replaced: 'Replaced', unchanged: 'Unchanged' };
+function planHtml(p) {
+  const rows = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li><span class="badge ${x.change === 'unchanged' ? '' : 'warn'}">${CHANGE[x.change]}</span> ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
+  const gh = (x) => x.github.repos.length ? `<br><span class="hint">GitHub: ${esc(x.github.access)} access to ${esc(x.github.repos.join(', '))}</span>` : '';
+  const changed = [...p.profiles, ...p.turtles, ...p.workflows].filter((x) => x.change !== 'unchanged').length + p.settings.length + p.removed.length;
+  return `<h3>Profiles</h3>${rows(p.profiles, gh)}<h3>Turtles</h3>${rows(p.turtles)}<h3>Workflows</h3>${rows(p.workflows)}
+    <h3>Settings</h3>${p.settings.length ? `<ul>${p.settings.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="hint">No change.</p>'}
+    ${p.removed.length ? `<h3>Removed</h3><ul>${p.removed.map((x) => `<li>${esc(x.type)} ${esc(x.name)}</li>`).join('')}</ul>` : ''}
+    ${p.kept.length ? `<p class="hint">Kept (not in this backup): ${p.kept.map((x) => `${esc(x.type)} ${esc(x.name)}${x.why ? ` (${esc(x.why)})` : ''}`).join(', ')}</p>` : ''}
+    ${p.profiles.some((x) => x.github.repos.length && x.change !== 'unchanged') ? '<p class="note">Restoring approves the GitHub access listed above for those profiles.</p>' : ''}
+    <p><b>${changed ? `${changed} change${changed === 1 ? '' : 's'}.` : 'Nothing would change.'}</b></p>`;
+}
+let restorePreviewed = null;
+function restoreReset() { restorePreviewed = null; $('#restore-plan').innerHTML = ''; $('#restore-go').disabled = true; }
+$('#bk-restore').addEventListener('click', async () => {
+  const d = $('#restore-dialog'), sel = $('#restore-version'), msg = $('#restore-msg');
+  restoreReset(); sel.innerHTML = ''; msg.className = 'msg'; msg.textContent = 'Reading your backups…';
+  d.showModal();
+  try {
+    const r = await api('/api/backup/versions');
+    sel.innerHTML = r.versions.map((v, i) => `<option value="${esc(v.commit)}">${esc(new Date(v.time).toLocaleString())}${i === 0 ? ' (latest)' : ''} · ${esc(v.commit.slice(0, 7))}</option>`).join('');
+    msg.textContent = r.versions.length ? '' : 'There are no backups in this repository yet.';
+    $('#restore-preview').disabled = !r.versions.length;
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  sel.focus();
+});
+$('#restore-version').addEventListener('change', restoreReset);
+$('#restore-remove').addEventListener('change', restoreReset);
+$('#restore-preview').addEventListener('click', async () => {
+  const msg = $('#restore-msg'); msg.className = 'msg'; msg.textContent = 'Checking this backup…'; restoreReset();
+  const commit = $('#restore-version').value, remove = $('#restore-remove').checked;
+  try {
+    const r = await api('/api/backup/preview', { commit, remove_missing: remove });
+    $('#restore-plan').innerHTML = planHtml(r.plan);
+    msg.textContent = 'The backup is complete and valid.';
+    restorePreviewed = { commit, remove };
+    $('#restore-go').disabled = false;
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+});
+$('#restore-go').addEventListener('click', async () => {
+  if (!restorePreviewed) return;
+  const msg = $('#restore-msg'); msg.className = 'msg'; msg.textContent = 'Restoring…'; $('#restore-go').disabled = true;
+  try {
+    await api('/api/backup/restore', { commit: restorePreviewed.commit, remove_missing: restorePreviewed.remove, confirm: true });
+    $('#restore-dialog').close();
+    $('#bk-msg').className = 'msg'; $('#bk-msg').textContent = 'Restored. Nothing was started. Undo last restore puts back what was replaced.';
+    refreshProfiles(); refreshTurtles(); refreshBackup();
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; $('#restore-go').disabled = false; }
+});
+$('#restore-cancel').addEventListener('click', () => $('#restore-dialog').close());
+
 // ---------- workflows (#10, #11) ----------
 const RUN_LABEL = { waiting: 'Waiting in line', running: 'Running', paused: 'Paused for you', approval: 'Waiting for your approval',
   done: 'Done', cancelled: 'Cancelled' };

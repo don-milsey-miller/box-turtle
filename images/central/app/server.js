@@ -99,6 +99,13 @@ function insertProfile(p, kind = 'custom', exampleId = null) {
   return id;
 }
 function insertFiles(id, files) { for (const f of files) q.fileUpsert.run(id, f.name, f.data, f.data.length); }
+// The backup repository is never given to a turtle (ADR 0025; bt-github refuses its tokens too)
+function refuseBackupRepo(p) {
+  const b = (q.metaGet.get('backup_repo') || {}).value;
+  if (b && p.github_repos.some((r) => r.toLowerCase() === b.toLowerCase())) {
+    throw new P.InputError(`${b} is your Box Turtle backup repository; turtles can't be given access to it.`);
+  }
+}
 function approvalNeeded(oldRow, p, approved) {
   const e = P.expansion(oldRow, p);
   if (!e.any || approved === true) return null;
@@ -128,7 +135,7 @@ function sup(req, timeoutMs = 120000) {
     s.on('connect', () => s.write(JSON.stringify(req) + '\n'));
     s.on('data', (d) => {
       buf += d.toString('utf8');
-      const i = buf.indexOf('\n');
+      const i = buf.indexOf('\n', buf.length - d.length);   // replies can be large (backups): search only the new part
       if (i >= 0) {
         try { done(resolve, JSON.parse(buf.slice(0, i))); } catch (e) { done(reject, e); }
       }
@@ -229,6 +236,10 @@ T.setWorkflows(W);
 setInterval(() => W.collectMessages().catch((e) => console.log(`BT-MGMT: messages: ${e.message}`)), 3000);
 setInterval(() => W.tick().catch((e) => console.log(`BT-MGMT: workflow runs: ${e.message}`)), 5000);
 setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
+// ---------- opt-in backups (#14, ADR 0025) ----------
+const B = require('./backup.js')({ db, sup, P, q, T, W, ev: E.ev, setting, dataDir: DATA });
+setInterval(() => B.tick().catch((e) => console.log(`BT-MGMT: backup: ${e.message}`)), 3600 * 1000);
+setTimeout(() => B.tick().catch(() => {}), 5 * 60 * 1000);
 setTimeout(() => W.cleanup().catch(() => {}), 60000);
 
 // ---------- http helpers ----------
@@ -292,11 +303,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/connections/github/callback') {
       const r = await sup({ op: 'github_convert', code: url.searchParams.get('code') || '', state: url.searchParams.get('state') || '' }, 60000)
         .catch((e) => ({ ok: false, error: String(e.message || e) }));
-      const merger = r.ok && r.kind === 'merger';
-      if (r.ok) E.ev('connection', `GitHub ${merger ? 'merging app' : 'App'} ${r.app} created; its key is stored on this computer`);
+      const merger = r.ok && r.kind === 'merger', bk = r.ok && r.kind === 'backup';
+      if (r.ok) E.ev('connection', `GitHub ${merger ? 'merging app' : bk ? 'backup app' : 'App'} ${r.app} created; its key is stored on this computer`);
       return send(res, r.ok ? 200 : 400, githubPage(r.ok
-        ? `<h1>${merger ? 'Merging app created' : 'GitHub App created'}</h1><p>The app <b>${escHtml(r.app)}</b> exists and its key is stored on this computer only.</p>
+        ? `<h1>${merger ? 'Merging app created' : bk ? 'Backup app created' : 'GitHub App created'}</h1><p>The app <b>${escHtml(r.app)}</b> exists and its key is stored on this computer only.</p>
            <p><b>Next:</b> ${merger ? 'install it on the repositories whose pull requests you approve in Box Turtle (the same ones turtles use).'
+             : bk ? 'install it on <b>only</b> your private backup repository: choose <i>Only select repositories</i> and select just that one.'
              : 'install it on the repositories turtles may use. Choose <i>Only select repositories</i> to set a hard limit.'}</p>
            <p><a class="btn" href="${escHtml(r.install_url)}">Install the app on GitHub</a></p>
            <p><a href="/#connections">Back to Box Turtle</a></p>`
@@ -355,7 +367,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/github') return send(res, 200, await sup({ op: 'github_status' }));
     if (req.method === 'POST' && url.pathname === '/api/github/manifest') {
       const b = await readJson(req);
-      return send(res, 200, await sup({ op: 'github_manifest', app: b.app === 'merger' ? 'merger' : 'turtle' }));
+      return send(res, 200, await sup({ op: 'github_manifest', app: ['merger', 'backup'].includes(b.app) ? b.app : 'turtle' }));
     }
     if (req.method === 'POST' && url.pathname === '/api/github/lock') {   // Lock main (ADR 0024): the owner pressed it
       const b = await readJson(req);
@@ -366,9 +378,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/github/disconnect') {
       const b = await readJson(req);
-      const app = b.app === 'merger' ? 'merger' : 'turtle';
+      const app = ['merger', 'backup'].includes(b.app) ? b.app : 'turtle';
       const r = await sup({ op: 'github_disconnect', app });
-      if (r.ok) E.ev('connection', app === 'merger' ? 'Disconnected the GitHub merging app on this computer' : 'Disconnected GitHub on this computer');
+      if (r.ok && app === 'backup') B.forgetChoice();
+      if (r.ok) E.ev('connection', app === 'merger' ? 'Disconnected the GitHub merging app on this computer' : app === 'backup' ? 'Disconnected the backup app on this computer' : 'Disconnected GitHub on this computer');
       return send(res, 200, r);
     }
     if (req.method === 'POST' && url.pathname === '/api/cred/disconnect') {
@@ -446,11 +459,32 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/cred') return send(res, 200, await sup({ op: 'cred_status' }));
     let m;
+    // ----- backups (#14, ADR 0025) -----
+    if (req.method === 'GET' && url.pathname === '/api/backup') return send(res, 200, { ok: true, ...(await B.status()) });
+    if (req.method === 'POST' && url.pathname === '/api/backup/enable') {
+      const b = await readJson(req);
+      if (typeof b.enabled !== 'boolean') return send(res, 400, { ok: false, error: 'enabled must be true or false' });
+      B.setEnabled(b.enabled);
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/backup/now') return send(res, 200, await B.backupNow('manual'));
+    if (req.method === 'GET' && url.pathname === '/api/backup/versions') return send(res, 200, { ok: true, ...(await B.versions()) });
+    if (req.method === 'POST' && url.pathname === '/api/backup/preview') {
+      const b = await readJson(req);
+      return send(res, 200, { ok: true, ...(await B.preview(b.commit, b.remove_missing === true)) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/backup/restore') {
+      const b = await readJson(req);
+      if (b.confirm !== true) return send(res, 400, { ok: false, error: 'Review the changes and confirm the restore.' });
+      return send(res, 200, await B.restore(b.commit, b.remove_missing === true));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/backup/undo') return send(res, 200, await B.undo());
     // ----- profiles -----
     if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all() });
     if (req.method === 'POST' && url.pathname === '/api/profiles') {
       const b = await readJson(req);
       const p = P.check(b);
+      refuseBackupRepo(p);
       const now = Date.now();
       if (b.id) {
         const old = q.profGet.get(b.id);
@@ -480,6 +514,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/profiles/import') {
       const b = await readJson(req);
       const { fields, files } = P.parseExport(b.data);
+      refuseBackupRepo(fields);
       fields.name = uniqueName(fields.name);
       const need = approvalNeeded(null, fields, b.approve_access);
       if (need) return send(res, 409, need);
@@ -614,7 +649,7 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
-    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError ? e.status : 502;
+    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError || e instanceof B.BackupError ? e.status : 502;
     return send(res, status, { ok: false, error: String(e.message || e) });
   }
 });

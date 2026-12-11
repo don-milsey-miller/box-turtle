@@ -121,6 +121,59 @@ def desktop_notify(title, body, sound):
                 continue
 
 
+APP_LABEL = {"turtle": "App", "merger": "merging app", "backup": "backup app"}
+# Secret scan before a backup leaves the host (ADR 0025): kinds of secret by pattern, plus this host's own secrets
+SECRET_PATTERNS = [
+    ("private key", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("GitHub token", re.compile(rb"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("OpenAI key", re.compile(rb"\bsk-(proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}")),
+    ("JSON web token", re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    ("AWS access key", re.compile(rb"\b(AKIA|ASIA)[A-Z0-9]{16}\b")),
+    ("Slack token", re.compile(rb"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
+]
+
+
+def host_secrets():
+    """The secrets this host holds, as byte strings to look for (model tokens, GitHub App keys). Never logged."""
+    out = []
+    cred_dir = os.path.dirname(btcred.STORE)
+    try:
+        with open(btcred.STORE) as f:
+            for c in json.load(f).values():
+                if isinstance(c, dict):
+                    out += [str(c[k]).encode() for k in ("access", "refresh", "key") if isinstance(c.get(k), str) and len(c[k]) >= 16]
+    except (OSError, ValueError):
+        pass
+    for name in ("github-app.pem", "github-merger.pem", "github-backup.pem"):
+        try:
+            with open(os.path.join(cred_dir, name), "rb") as f:
+                body = b"".join(l.strip() for l in f if not l.startswith(b"-----"))
+            out += [body[i:i + 64] for i in range(0, len(body) - 63, 64)]   # any line of the key
+        except OSError:
+            pass
+    return out
+
+
+def secret_scan(files):
+    """[(file, kind)] for every file that looks like it contains a secret. Base64 profile files are decoded first."""
+    mine = host_secrets()
+    found = []
+    for path, data in sorted(files.items()):
+        views = [data]
+        if path.startswith("profiles/"):
+            try:
+                for f in (json.loads(data).get("profile") or {}).get("files") or []:
+                    views.append(base64.b64decode(f.get("b64") or ""))
+            except (ValueError, AttributeError):
+                pass
+        for v in views:
+            kind = next((k for k, rx in SECRET_PATTERNS if rx.search(v)), None) or ("a secret from this computer" if any(m in v for m in mine) else None)
+            if kind:
+                found.append((path, kind))
+                break
+    return found
+
+
 def load_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec)
@@ -1523,8 +1576,8 @@ class Supervisor:
     def github_manifest(self, app="turtle"):
         """A manifest for creating one of Box Turtle's GitHub Apps from the dashboard (the turtle app, or the merger app
         that alone may update a locked main: ADR 0024), with a single-use state (1 hour) that remembers which."""
-        if app not in ("turtle", "merger"):
-            return {"ok": False, "error": "app must be turtle or merger"}
+        if app not in ("turtle", "merger", "backup"):
+            return {"ok": False, "error": "app must be turtle, merger or backup"}
         now = time.time()
         self.gh_states = {k: v for k, v in self.gh_states.items() if v[0] > now}
         if len(self.gh_states) >= 10:
@@ -1545,8 +1598,40 @@ class Supervisor:
             r = await asyncio.to_thread(btgithub.convert, code, app)
         except btgithub.GitHubError as e:
             return {"ok": False, "error": f"GitHub: {e}"}
-        log(f"GitHub {'merging app' if app == 'merger' else 'App'} {r['app']} created and its key stored on this host")
+        log(f"GitHub {APP_LABEL[app]} {r['app']} created and its key stored on this host")
         return {"ok": True, "kind": app, **r}
+
+    async def backup(self, op, req):
+        """Opt-in backups to the owner's private repository (ADR 0025). The destination is checked by bt-github before
+        every use; a push is scanned for secrets here first and refused whole on a match."""
+        try:
+            if op == "backup_versions":
+                return {"ok": True, **(await asyncio.to_thread(btgithub.backup_versions))}
+            if op == "backup_fetch":
+                r = await asyncio.to_thread(btgithub.backup_fetch, req.get("commit"))
+                return {"ok": True, **r, "files": {k: base64.b64encode(v).decode() for k, v in r["files"].items()}}
+            now = time.time()
+            if now - getattr(self, "backup_last", 0) < 30:
+                return {"ok": False, "error": "a backup was just made; try again in half a minute"}
+            files, message = req.get("files"), req.get("message")
+            if not isinstance(files, dict) or not isinstance(message, str) or not all(isinstance(v, str) for v in files.values()):
+                return {"ok": False, "error": "malformed backup"}
+            try:
+                files = {k: base64.b64decode(v, validate=True) for k, v in files.items()}
+            except ValueError:
+                return {"ok": False, "error": "malformed backup"}
+            found = secret_scan(files)
+            if found:
+                log(f"backup refused: {len(found)} possible secret(s), first in {found[0][0]}")
+                return {"ok": False, "secrets": [{"file": f, "kind": k} for f, k in found[:20]],
+                        "error": f"possible secret in the backup ({found[0][1]} in {found[0][0]}); nothing was uploaded"}
+            self.backup_last = now
+            r = await asyncio.to_thread(btgithub.backup_push, files, CONTROL_CHARS.sub(" ", message))
+            log(f"backup to {r['repo']}: " + (f"commit {r['commit'][:12]}" if r["changed"] else "no changes"))
+            return {"ok": True, **r}
+        except btgithub.GitHubError as e:
+            log(f"{op} refused: {e}")
+            return {"ok": False, "error": str(e)}
 
     async def github_lock(self, req):
         """Lock a repository's main branch so that only the merger app (your approvals) and repository admins can
@@ -1685,11 +1770,15 @@ class Supervisor:
                 resp = await self.github_convert(req)
             elif op == "github_disconnect":
                 app = req.get("app", "turtle")
-                if app not in ("turtle", "merger"):
-                    resp = {"ok": False, "error": "app must be turtle or merger"}
+                if app not in APP_LABEL:
+                    resp = {"ok": False, "error": "app must be turtle, merger or backup"}
                 else:
                     resp = {"ok": True, **btgithub.disconnect(app)}
-                    log(f"GitHub {'merging ' if app == 'merger' else ''}app forgotten on this host")
+                    log(f"GitHub {APP_LABEL[app]} forgotten on this host")
+            elif op == "backup_status":
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.backup_status))}
+            elif op in ("backup_push", "backup_versions", "backup_fetch"):   # only the owner's backups (ADR 0025)
+                resp = await self.backup(op, req)
             elif op == "github_lock":   # only when the owner pressed Lock main in the dashboard (ADR 0024)
                 resp = await self.github_lock(req)
             elif op == "cred_disconnect":

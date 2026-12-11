@@ -150,6 +150,11 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   merging app and repository admins (you). On a locked main, turtles can't push, merge or approve their way in, even
   through GitHub's API. GitHub Free can't lock private repositories; there the guard inside each turtle is the only
   protection. Current.
+- **Backup app** (optional, [backup.md](backup.md)): a third GitHub App with access to code only, installed on one
+  private repository you made for backups. Its key stays on the host and its tokens never leave it. Before every
+  backup or restore the host checks that it is installed on exactly one repository, that the repository is private,
+  belongs to your account and that the turtle app is not installed on it; turtles are never given a token for it.
+  Current.
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation
@@ -177,6 +182,11 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   one; only the owner copies between groups. Current.
 - The host never mounts or reads a disk a turtle wrote; jobs hand back their results as a shared file.
 - Git work stays in each turtle's own clone; turtles exchange it through branches and pull requests.
+- **Backups** (optional; on once you set up a backup repository, and you can turn them off): profiles with their files, turtles (names only), workflows and settings, as readable
+  JSON in your private backup repository, one commit per backup, daily if something changed or when you ask. Central
+  command builds it; the host scans it for secrets and refuses the whole backup on a match, then commits it with the
+  backup app. Restore shows what would change, is one all-or-nothing change, starts nothing, and can be undone once.
+  Not in a backup: credentials, history, workspaces, shared files. See [backup.md](backup.md). Current.
 - Planned: a read-only library of reference files the owner curates.
 
 ## Resources

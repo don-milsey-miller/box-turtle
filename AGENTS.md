@@ -26,7 +26,8 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
 - Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent` (not the deprecated
   `@mariozechner/pi-coding-agent`), Node.js 22.19 or later. Pin versions with a committed `package-lock.json`.
 - Avoid packages that need native build tools to install.
-- Never put secrets in a profile, input file, image or repository.
+- Never put secrets in a profile, input file, image or repository. Backups ([docs/backup.md](docs/backup.md)) copy
+  profiles and their files to a private repository; a secret found there stops the backup.
 - Don't describe turtles as secure or isolated: the microVM design hasn't had an independent security review.
 - Don't describe planned features as available. Check the status table in [README.md](README.md).
 - Linux only (Rocky Linux 10 reference). Don't add Windows or macOS instructions.
