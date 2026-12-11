@@ -60,6 +60,8 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | "hand-off not accepted: …" (in a turtle's terminal) | The turtle gave a commit that isn't on GitHub or not on that branch, a short SHA, a repository it can't use, or a shared file it hasn't published. It reads the reason and tries again |
 | A message shows **Not delivered** | The run ended first, the recipient couldn't start, or it stopped three times before taking it. The sender is told in its conversation |
 | "… is a step in the workflow …" when deleting a turtle | Remove it from the workflow (or delete the workflow) first |
+| **Approve and merge** is greyed out | The pull request changed after it was tested, or there is no open pull request from the branch. **Send back** with a note (for example "open a pull request" or "test the new commit") |
+| "GitHub didn't merge it: …" | GitHub refused: usually a branch rule (a required review or check), a conflict with main, or the app lacking access. Fix it on GitHub, then Approve again, or Send back |
 | Disk use after many runs | Each turtle in a run gets its own workspace (10 GB reserved, little actually used); they're deleted 7 days after the run ends |
 
 ## Notifications and diagnostics

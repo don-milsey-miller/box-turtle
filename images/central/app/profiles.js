@@ -130,7 +130,10 @@ Steps: ${wf.steps.map((x) => `${x.n}. ${x.title} (${x.turtle})`).join(' → ')}.
 - When your step is done, hand off with your report, so the next turtle gets exactly what you made:
   \`bt-task done "<summary>" --repo OWNER/NAME --branch BRANCH --commit <full SHA>\` for code you pushed
   (git rev-parse HEAD), and \`--file NAME\` for each shared file the next turtle needs. Box Turtle checks them.
-- When you receive code, check out exactly the commit you were given before you look at it.${wf.rework ? `
+- When you receive code, check out exactly the commit you were given before you look at it.
+- Code reaches main only through a pull request the person approves: push your branch, open a pull request into
+  main, and hand off its exact commit. At the end of the run the person approves and Box Turtle merges exactly the
+  commit that was tested; any later push means it has to be tested again.${wf.rework ? `
 - ${wf.rework}` : ''}
 `;
 }

@@ -569,13 +569,18 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/run') return send(res, 200, await W.startRun(id, b.goal));
       return send(res, 404, { ok: false, error: 'not found' });
     }
-    if ((m = url.pathname.match(/^\/api\/wf-runs\/(r-[0-9a-f]{8})(\/[a-z]+)?$/))) {
+    if ((m = url.pathname.match(/^\/api\/wf-runs\/(r-[0-9a-f]{8})(\/[a-z-]+)?$/))) {
       const id = m[1], sub = m[2] || '';
       if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, run: await W.runView(id, E.redact) });
       if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
       const b = await readJson(req);
       if (sub === '/cancel') return send(res, 200, await W.cancel(id));
+      if (sub === '/delete') return send(res, 200, await W.removeRun(id));
       if (sub === '/resume') { const r = await W.resume(id, b.note); return send(res, 200, { ok: true, ...r }); }
+      if (sub === '/pause') return send(res, 200, await W.pauseByOwner(id));
+      if (sub === '/approve') return send(res, 200, await W.approve(id, b.note));
+      if (sub === '/send-back') return send(res, 200, await W.sendBack(id, b.note));
+      if (sub === '/reject') return send(res, 200, await W.reject(id, b.note));
       return send(res, 404, { ok: false, error: 'not found' });
     }
     if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/runs\/([\w-]{1,64})$/))) {

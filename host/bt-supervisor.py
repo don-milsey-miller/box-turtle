@@ -1134,7 +1134,7 @@ class Supervisor:
                     log(f"{t.id}: message to {str(to)[:60]!r} refused (not in this workflow run)")
                     self.msg_events = self.msg_events[-499:] + [{"type": "refused", "vm": t.id, "instance": t.instance,
                         "session": t.task, "to": str(to)[:60], "time": int(now * 1000)}]
-                    resp = {"ok": False, "error": f"{str(to)[:60]!r} is not in your workflow run. You can message: {', '.join(t.peers) or 'nobody'}"}
+                    resp = {"ok": False, "error": f"You can't message {str(to)[:60]!r} in this workflow run. You can message: {', '.join(t.peers) or 'nobody'}"}
                 elif not isinstance(text, str) or not text.strip() or len(text) > MSG["text_max"]:
                     resp = {"ok": False, "error": f"message: 1 to {MSG['text_max']} characters"}
                 else:
@@ -1539,6 +1539,26 @@ class Supervisor:
         log(f"GitHub App {r['app']} created and its key stored on this host")
         return {"ok": True, **r}
 
+    async def github_merge(self, req):
+        """Merge the pull request the owner approved. Exact tested commit only (GitHub checks it at merge time), only
+        an open PR into the default branch, at most one merge per 10 seconds; every merge is logged."""
+        repo, number, sha = req.get("repo"), req.get("number"), req.get("commit")
+        if not isinstance(number, int) or isinstance(number, bool) or not 0 < number < 10**9:
+            return {"ok": False, "error": "bad pull request number"}
+        if not isinstance(sha, str) or not SHA_RE.match(sha):
+            return {"ok": False, "error": "give the full 40-character commit SHA"}
+        now = time.time()
+        if now - getattr(self, "merge_last", 0) < 10:
+            return {"ok": False, "error": "one merge at a time; try again in a few seconds"}
+        self.merge_last = now
+        try:
+            r = await asyncio.to_thread(btgithub.merge, repo, number, sha)
+        except btgithub.GitHubError as e:
+            log(f"merge of {repo}#{number} refused: {e}")
+            return {"ok": False, "error": str(e)}
+        log(f"merged {repo}#{number} at {sha[:12]} ({r['method']}) after the owner's approval")
+        return {"ok": True, **r}
+
     async def notify(self, req):
         """A desktop notification for the owner (central command asks when no dashboard tab is open).
         Plain text only, bounded, at most one every 5 seconds and 30 an hour."""
@@ -1623,6 +1643,17 @@ class Supervisor:
                     resp = {"ok": True, "repos": await asyncio.to_thread(btgithub.protection, req.get("repos"))}
                 except btgithub.GitHubError as e:
                     resp = {"ok": False, "error": str(e)}
+            elif op == "github_pr":   # the approval gate: the pull request for a handed-off branch (read only)
+                repo, branch = req.get("repo"), req.get("branch")
+                if not isinstance(branch, str) or not BRANCH_RE.match(branch):
+                    resp = {"ok": False, "error": "bad branch"}
+                else:
+                    try:
+                        resp = {"ok": True, "pr": await asyncio.to_thread(btgithub.pull_request, repo, branch)}
+                    except btgithub.GitHubError as e:
+                        resp = {"ok": False, "error": str(e)}
+            elif op == "github_merge":   # only after the owner pressed Approve in the dashboard (ADR 0023)
+                resp = await self.github_merge(req)
             elif op == "github_manifest":
                 resp = self.github_manifest()
             elif op == "github_convert":
