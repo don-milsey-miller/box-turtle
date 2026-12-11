@@ -61,7 +61,7 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - **Terminal** opens in the page, with Full window; closing it leaves the turtle running; `/quit` stops it.
 - Current task with steps so far; this turtle's activity.
 - Side: role (links to profile), turtle (running time, when it will stop, workspace use), shared files of its
-  workflow, access (and that it can't merge to main), **Advanced** (VM id, memory, CPUs, slot, image, console log).
+  workflow, access (and that the main-branch rule is a guard), **Advanced** (VM id, memory, CPUs, slot, image, console log).
 
 ### Profile editor
 - **Basic:** name, role in one line, responsibilities, instructions (added to Pi's own), connections (ChatGPT always;

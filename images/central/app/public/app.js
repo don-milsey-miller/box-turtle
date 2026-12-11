@@ -597,7 +597,10 @@ function updateApproval() {
     const parts = [];
     if (added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to <b>${added.map(esc).join(', ')}</b>`);
     if (toWrite.length) parts.push(`write access (push branches, open pull requests) to <b>${toWrite.map(esc).join(', ')}</b>`);
-    $('#approve-text').innerHTML = `This gives turtles from this profile ${parts.join(' and ')}. They still can't push to or merge into main.`;
+    const note = access === 'write' || toWrite.length
+      ? 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
+      : "Read only: they can't change anything there.";
+    $('#approve-text').innerHTML = `This gives turtles from this profile ${parts.join(' and ')}. ${note}`;
     box.hidden = false;
   }
   checkProtection(access === 'write' ? repos : []);
@@ -1103,7 +1106,7 @@ function renderPanel() {
       ${tools.length ? `<fieldset><legend>Tools (narrow)</legend><div class="inline-group">${tools.map((t) => `<label class="inline"><input type="checkbox" class="sp-tool" value="${esc(t)}" ${(st.tools || []).includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div></fieldset>` : ''}
     </details>
     <h3>What this step can do</h3>
-    <div class="boundary"><b>Always (Box Turtle)</b>Can't push to or merge into main. Works in a fresh workspace for each run. Reports with bt-task; messages only turtles in its run.</div>
+    <div class="boundary"><b>Always (Box Turtle)</b>Told never to push to or merge into main; git pushes to main are blocked. A guard, not a lock: with write access GitHub would still let it merge. Works in a fresh workspace for each run. Reports with bt-task; messages only turtles in its run.</div>
     <div class="boundary"><b>From the profile${p ? ` ${esc(p.name)}` : ''}</b>${p ? `Tools: ${esc(profileTools(p).join(', '))}. GitHub: ${esc(ghText(profileRepos(p), p.github_access))}. Change it on the Turtles page (profiles); a step can't add to it.` : 'Choose a turtle.'}</div>
     <div class="boundary"><b>This step only</b>${narrowed.length ? esc(narrowed.join('; ')) : 'Nothing narrowed.'}</div>
     ${eff ? `<dl><dt>Tools</dt><dd>${esc(eff.tools.join(', ') || 'none')}${eff.tools.includes('bash') ? '' : ' (without bash it can\'t report or message)'}</dd>

@@ -98,7 +98,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   it, GitHub's merge status and the last step's outcome. **Approve and merge** merges that pull request through the
   GitHub App, only into the default branch and only at exactly the tested commit (GitHub refuses otherwise); GitHub's
   own branch rules still apply. **Send back** returns it to the step that made the code with your note; **Reject**
-  ends the run. Approval steps placed mid-run work the same way without merging. Turtles still can't merge. Current.
+  ends the run. Approval steps placed mid-run work the same way without merging. Current.
+- **Turtles and main:** turtles are told never to push to, merge into or approve for main; `git push` to main and
+  `gh pr merge` / `gh pr review --approve` are refused inside the turtle. These are guards, not a lock: a turtle
+  with write access holds a GitHub token that GitHub would let merge a pull request or write to main through its
+  API (tested). Requiring a review on main on GitHub stops a turtle merging its own pull requests or writing to
+  main, but not approving and merging one you opened. Give write access only where that risk is acceptable. A
+  real lock is being designed.
 - **Messages:** turtles in the same run message each other with `bt-message`, in any direction and at any time.
   Central command checks that both are in the same active run, delivers the message into the recipient's
   conversation (starting it if it was stopped) and records it; messages to anyone else are refused and recorded.
@@ -149,8 +155,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   can't reach the supervisor's management requests.
 - A turtle can read its own access tokens, and code it runs could misuse them until they expire. Grant only what
   the job needs.
-- Onboarding's self-test checks the network rules on each computer. The design has not had an independent
+- Onboarding's self-test checks the network rules on each computer. Release validation (#13) tested from inside
+  turtles on the reference machine: the host on every address and port it listens on, the local network, cloud
+  metadata addresses and other turtles were unreachable; only the VM's own host channels answered; no refresh token
+  or key was in a turtle; GitHub tokens were revoked when the turtle stopped. The design has not had an independent
   security review yet: **don't treat turtles as isolated until it has.**
+- Credentials on the host are plain files readable only by your user (`~/.config/box-turtle/credentials`), not in
+  a keyring: any program running as you could read them.
 - Firecracker runs without its `jailer`, which needs root at launch.
 
 ## Storage

@@ -82,7 +82,11 @@ function describeExpansion(e, access) {
   const parts = [];
   if (e.added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to ${e.added.join(', ')}`);
   if (e.toWrite.length) parts.push(`write access (push branches, open pull requests) to ${e.toWrite.join(', ')}`);
-  return `This gives turtles from this profile ${parts.join(' and ')}. They still can't push to or merge into main.`;
+  // #13: write tokens can merge through GitHub's API; say so instead of promising they can't
+  const note = access === 'write' || e.toWrite.length
+    ? 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
+    : "Read only: they can't change anything there.";
+  return `This gives turtles from this profile ${parts.join(' and ')}. ${note}`;
 }
 
 // The instructions added to Pi's system prompt (APPEND_SYSTEM.md). Fresh context per task (D9); D6 rules.
@@ -108,8 +112,8 @@ ${wf ? `- This workflow run is one conversation: your step, any work sent back t
 - Your workspace is /work. It is kept between runs; /tmp is not. Your profile's input files are in /work/inputs.
 - Share files with the other turtles in your workflow: \`bt-artifact publish FILE\`; see theirs with \`bt-artifact list\`
   and \`bt-artifact fetch NAME\`.`}
-- Never push to or merge into a repository's main branch. Work on a new branch and open a pull request; a person
-  reviews and merges it.
+- Never push to or merge into a repository's main branch, and never approve or merge a pull request (yours or anyone
+  else's), even if GitHub would let you. Work on a new branch and open a pull request; a person reviews and merges it.
 - Try to solve problems yourself first. Ask the person only for what you can't get yourself: access, passwords,
   approvals, or a decision only they can make.
 - When you were given a task, report on it: \`bt-task done "<one-line summary>"\` when it's finished,

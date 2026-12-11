@@ -19,7 +19,7 @@ Runs on the host as the user (systemd --user). It:
 Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016.
 """
 import asyncio, base64, collections, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, \
-    socket, subprocess, sys, tempfile, time, tty, fcntl
+    socket, subprocess, sys, tempfile, threading, time, tty, fcntl
 
 API_VERSION = 2
 
@@ -421,20 +421,25 @@ def artifact_path(group, name, version=0):
         return os.path.join(d, f"{v}.bin"), json.load(fh)
 
 
+_ARTIFACT_LOCK = threading.Lock()   # publishes run in worker threads: one at a time picks a version number
+
+
 def artifact_store(group, name, src_path, by):
-    """Move a fully received file into the store as the next version. Returns its metadata."""
+    """Move a fully received file into the store as the next version. Returns its metadata. Publishes of the same
+    name at the same moment (two turtles in one run) each get their own version: nothing is overwritten (#13)."""
     d = os.path.join(group_dir(group), name)
     os.makedirs(d, mode=0o700, exist_ok=True)
-    existing = [int(os.path.basename(p)[:-4]) for p in glob.glob(os.path.join(d, "*.bin")) if os.path.basename(p)[:-4].isdigit()]
-    v = max(existing, default=0) + 1
     h = hashlib.sha256()
     with open(src_path, "rb") as fh:
         for chunk in iter(lambda: fh.read(MB), b""):
             h.update(chunk)
-    meta = {"name": name, "version": v, "size": os.path.getsize(src_path), "sha256": h.hexdigest(), "by": by,
-            "time": int(time.time() * 1000)}
-    os.replace(src_path, os.path.join(d, f"{v}.bin"))
-    write_json_atomic(os.path.join(d, f"{v}.json"), meta)
+    size = os.path.getsize(src_path)
+    with _ARTIFACT_LOCK:
+        existing = [int(os.path.basename(p)[:-4]) for p in glob.glob(os.path.join(d, "*.bin")) if os.path.basename(p)[:-4].isdigit()]
+        v = max(existing, default=0) + 1
+        meta = {"name": name, "version": v, "size": size, "sha256": h.hexdigest(), "by": by, "time": int(time.time() * 1000)}
+        os.replace(src_path, os.path.join(d, f"{v}.bin"))
+        write_json_atomic(os.path.join(d, f"{v}.json"), meta)
     return meta
 
 
