@@ -395,8 +395,11 @@
       </article>
 
       <article class="card" aria-labelledby="bk-h">
-        <div class="card-head"><h2 id="bk-h">Backup repository</h2><span class="badge">Not set up</span></div>
-        <p class="hint">Optional private copy of profiles, workflows and history in a repository you own. Coming with #14.</p>
+        <div class="card-head"><h2 id="bk-h">Backup repository</h2><span id="bk-state" class="badge">Checking…</span></div>
+        <p class="hint">Optional. A private GitHub repository you own, for backups of your profiles, turtles, workflows and
+          settings. Turtles can never reach it. Once it is set up, backups run automatically (you can turn them off in
+          <a href="#settings">Settings</a>); nothing is uploaded before.</p>
+        <div id="bk-detail" aria-live="polite"><p class="hint">Checking…</p></div>
       </article>
     </div>
   </section>
@@ -434,6 +437,22 @@
   </section>
 
   <!-- ================= Settings ================= -->
+  <dialog id="restore-dialog" aria-labelledby="restore-dialog-title">
+    <h2 id="restore-dialog-title">Restore from a backup</h2>
+    <p class="hint">Choose a version and review what would change. Nothing changes until you press Restore. Nothing restored
+      starts by itself, and sign-ins are never restored. Turtles and workspaces are never deleted.</p>
+    <label for="restore-version">Version</label>
+    <select id="restore-version"></select>
+    <label class="inline"><input type="checkbox" id="restore-remove"> Also remove profiles and workflows that aren't in this backup</label>
+    <div class="card-actions"><button type="button" class="secondary" id="restore-preview">Show what would change</button>
+      <span id="restore-msg" class="msg" role="status"></span></div>
+    <div id="restore-plan" aria-live="polite"></div>
+    <div class="card-actions">
+      <button type="button" id="restore-go" disabled>Restore this version</button>
+      <button type="button" class="secondary" id="restore-cancel">Cancel</button>
+    </div>
+  </dialog>
+
   <section id="page-settings" class="page" aria-labelledby="h-settings">
     <h1 id="h-settings" tabindex="-1">Settings</h1>
     <p class="hint lead">Box Turtle manages resources by itself. You don't need to change anything here for everyday use.</p>
@@ -469,8 +488,19 @@
       </div>
     </section>
     <section class="card" aria-labelledby="set-backup-h">
-      <div class="card-head"><h2 id="set-backup-h">Backup</h2><span class="badge">Off</span></div>
-      <p class="hint">A private copy of profiles, turtles and history in a repository you own, off until you turn it on. Coming with #14.</p>
+      <div class="card-head"><h2 id="set-backup-h">Backups</h2><span id="bk-mode" class="badge">Off</span></div>
+      <p class="hint">Saves your profiles (with their files), turtles, workflows and settings to your private backup repository:
+        once a day when something changed, and when you press Back up now. On by default once the repository is set up. Every backup is kept as a version. Never included:
+        sign-ins, tokens or keys, task history, workspaces, shared files. <a href="#connections">Backup repository</a></p>
+      <label class="inline"><input type="checkbox" id="bk-enabled"> Back up automatically</label>
+      <dl class="facts" id="bk-facts"></dl>
+      <div id="bk-note"></div>
+      <div class="card-actions">
+        <button type="button" id="bk-now">Back up now</button>
+        <button type="button" class="secondary" id="bk-restore">Restore…</button>
+        <button type="button" class="secondary" id="bk-undo" hidden>Undo last restore</button>
+        <span id="bk-msg" class="msg" role="status"></span>
+      </div>
     </section>
     <section class="card">
       <h2>Dashboard access</h2>

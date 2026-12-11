@@ -83,7 +83,7 @@ Windows and macOS are not supported.
 | Visual workflow editor and run view; approval before merging to main (Approve and merge the tested commit, Send back, Reject); pause a run | Works |
 | AI-assisted profile and workflow creation | Planned |
 | Overview, Activity (30-day plain-language history, diagnostics export), Settings (manual limits, notifications, self-test), "needs you" notifications with sound | Works |
-| Optional backup to your own private repository | Planned |
+| Optional backup to your own private repository (automatic once you set it up: daily if changed; restore with preview and undo; [docs/backup.md](docs/backup.md)) | Works |
 
 The roadmap and its decisions are tracked in GitHub issues.
 

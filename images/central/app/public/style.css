@@ -236,3 +236,13 @@ button.fnode { cursor: pointer; }
 #setup-dialog h2 { margin: 0 0 6px; font-size: 1.35rem; }
 #setup-dialog .lead { margin: 0 0 14px; }
 #setup-dialog .dialog-actions { position: static; padding: 12px 0 14px; }
+/* Disabled buttons look disabled (#14) */
+button:disabled { opacity: .5; cursor: not-allowed; }
+/* Restore from a backup (#14) */
+#restore-dialog { width: min(720px, 94vw); max-height: 90vh; padding: 20px 24px 8px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card, var(--bg)); color: var(--fg); }
+#restore-dialog::backdrop { background: rgba(0,0,0,.45); }
+#restore-dialog h2 { margin: 0 0 6px; }
+#restore-dialog h3 { margin: 14px 0 4px; font-size: 1rem; }
+#restore-dialog ul { margin: 4px 0; padding-left: 20px; }
+#restore-plan { max-height: 45vh; overflow: auto; }

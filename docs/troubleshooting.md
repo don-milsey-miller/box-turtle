@@ -75,10 +75,24 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | No sound from the browser | Browsers play sounds only after you have clicked somewhere on the page; the desktop notification always can |
 | I need to report a problem | Activity → **Export diagnostics** saves one file with passwords and tokens removed. Tick "Include turtle terminal output" only if needed: it may contain what you typed |
 
+## Backups
+| Problem | Fix |
+|---|---|
+| "The backup app isn't set up" | Connections → Backup repository: make a private repository, set up the backup app, install it on that repository only ([backup.md](backup.md)) |
+| "…installed on all your repositories" / "…must be installed on exactly one repository" | On GitHub, the backup app's installation settings: *Only select repositories*, just your backup repository |
+| "… is not private" | Backups stop until the repository is private again. Make it private on GitHub; if it was public, see [backup.md](backup.md) |
+| "the turtle app is installed on …" | Your backup repository is in the turtle app's repositories. Remove it there (Connections → GitHub → Choose repositories on GitHub) |
+| "possible secret in the backup (… in profiles/x.json)" | Nothing was uploaded. Remove the key or token from that profile (its files or instructions), then **Back up now** |
+| "the backup is larger than 20 MB" | Profile files make up most of a backup: remove large input files from profiles |
+| Restore says "Stop all turtles…" | Stop running turtles and finish or cancel workflow runs, then restore |
+| Restore says a file "doesn't match the backup's manifest" | That version was changed or damaged in the repository. Choose another version |
+| A profile can't list a repository: "… is your Box Turtle backup repository" | By design: turtles never get access to your backups |
+
 ## Starting over
 ```bash
 ./onboard.sh --remove           # keeps profiles, history and sign-ins
 ./onboard.sh                    # set up again
 ```
 `./onboard.sh --remove --purge` also deletes all data, sign-ins and Box Turtle's Podman images. The GitHub Apps stay on
-GitHub until you delete them there (Settings → Developer settings → GitHub Apps).
+GitHub until you delete them there (Settings → Developer settings → GitHub Apps). If backups were on, you can restore
+your profiles, turtles and workflows after setting up again ([backup.md](backup.md)).

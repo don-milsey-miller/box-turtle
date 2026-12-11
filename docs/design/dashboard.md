@@ -96,7 +96,9 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Turtles in one run share files and can message each other; nothing crosses between runs.
 
 ### Connections
-- One card per service: **ChatGPT subscription**, **GitHub**, **Backup repository** (planned, #14).
+- One card per service: **ChatGPT subscription**, **GitHub**, **Backup repository** (#14, ADR 0025: optional; setup
+  steps to make a private repository and create and install the backup app; Ready with the checked repository;
+  needs attention says which check failed).
 - Each card: state, what it's used for and by which profiles, actions (Sign in again / Disconnect; choose
   repositories on GitHub), and a folded "How it works".
 - Not connected: numbered setup steps. Needs attention: what broke and the one action that fixes it.
@@ -120,7 +122,11 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   room, say how many more would fit and the command to allow them.
 - **Manual limits (advanced):** memory kept for the desktop, largest turtle, shared file limits; out-of-range values
   are corrected with an explanation; "Back to automatic".
-- **Backup** (planned, #14), **Dashboard access**, **About this installation** (versions, self-test, diagnostics).
+- **Backups** (#14): Off/On/Needs attention; **Back up automatically** (daily if changed; disabled until the
+  repository is ready, then on by default; turning it off is remembered until the backup app is disconnected); repository and last backup; the last failure and why; **Back up now**, **Restore…** (choose a
+  version, Show what would change, then Restore this version: the button stays off until the shown preview matches
+  the choices), **Undo last restore**.
+- **Dashboard access**, **About this installation** (versions, self-test, diagnostics).
 
 ## Tasks and hand-offs
 - Work reaches a turtle as a **task**: from you (**Assign a task** on a turtle) or from another turtle in the same

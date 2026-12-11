@@ -50,6 +50,7 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
    then install it on the same repositories. Then, for each repository a profile can write to, choose **Lock main**
    in the profile editor. (Command line: `bt-github.py setup-merger --app-id <ID> --key <file>.pem`.)
 6. Run `./onboard.sh` again to run the self-test.
+7. **Backups** (optional): Connections → **Backup repository**, then Settings → Backups. See [backup.md](backup.md).
 
 ## Options
 | Option | Use |
