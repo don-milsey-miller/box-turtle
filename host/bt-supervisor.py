@@ -66,7 +66,11 @@ MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 PI_TOOLS = ("read", "bash", "edit", "write", "grep", "find", "ls")   # Pi's built-in tools a profile may choose
 TASK_RE = re.compile(r"^t-[0-9a-f]{12}$")
-TASK_STATES = ("done", "blocked", "failed")   # what a turtle may report about its task (bt-task)
+TASK_STATES = ("done", "blocked", "failed", "rework")   # what a turtle may report about its task (bt-task); rework: runs only
+MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_max=200, peers_max=12)   # ADR 0022
+BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+MSG_ID_RE = re.compile(r"^m-[0-9a-f]{12}$")
 
 
 LOG_RING = collections.deque(maxlen=3000)   # recent log lines for the dashboard's diagnostics export
@@ -447,7 +451,10 @@ class Turtle:
         self.instance, self.group, self.mem, self.vcpus = None, None, 0, 2
         self.state, self.booted, self.last_activity = "starting", False, time.time()
         self.api, self.cgroup, self.art_last = None, None, 0.0
-        self.task, self.task_last = None, 0.0
+        self.task, self.task_last = None, 0.0      # task: the Pi session (assignment id); task_id: the task it reports on
+        self.task_id, self.peers, self.run = None, [], False
+        self.inbox, self.handed, self.msg_times = [], set(), []   # messages for this turtle (workflow runs)
+        self.gh_token, self.gh_tokens = None, []   # this VM's own GitHub tokens, revoked when it stops
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -485,6 +492,7 @@ class Supervisor:
         self.inst_lock = asyncio.Lock()
         self.gh_states = {}         # single-use GitHub manifest states -> expiry (time.time())
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
+        self.msg_events = []        # messages sent and acknowledged by turtles (bt-message), drained by central command
         self.notify_times = []      # recent desktop notifications (rate limit)
         self.cred_problem = None    # last rejected renewal: the sign-in needs the owner's attention
 
@@ -731,12 +739,27 @@ class Supervisor:
         if assignment is not None:
             if inst is None or not isinstance(assignment, dict):
                 return {"ok": False, "error": "an assignment needs a turtle instance"}
+            # id: the Pi session (one per task, or one per turtle per workflow run); task: what bt-task reports on
             aid, title, message = assignment.get("id"), assignment.get("title"), assignment.get("message")
+            task_id = assignment.get("task", aid)
             if not isinstance(aid, str) or not TASK_RE.match(aid):
                 return {"ok": False, "error": "bad assignment id"}
+            if task_id is not None and (not isinstance(task_id, str) or not TASK_RE.match(task_id)):
+                return {"ok": False, "error": "bad assignment task"}
             if not isinstance(title, str) or not 0 < len(title) <= 200 or not isinstance(message, str) or len(message) > LIMITS["task_max"]:
                 return {"ok": False, "error": f"assignment: title 1..200 and message up to {LIMITS['task_max']} characters"}
-            assignment = {"id": aid, "title": title, "message": message, "resume": assignment.get("resume") is True}
+            peers = assignment.get("peers")
+            if peers is not None and (not isinstance(peers, list) or len(peers) > MSG["peers_max"] or any(
+                    not isinstance(x, str) or not 0 < len(x) <= 60 or CONTROL_CHARS.search(x) for x in peers)):
+                return {"ok": False, "error": "assignment: bad peers"}
+            clean = {"id": aid, "task": task_id, "title": title, "message": message, "resume": assignment.get("resume") is True,
+                     "run": peers is not None, "peers": peers or []}
+            if "first" in assignment:   # central command composed the first message (or null: start idle in the session)
+                first = assignment["first"]
+                if first is not None and (not isinstance(first, str) or len(first) > LIMITS["task_max"] + 8000):
+                    return {"ok": False, "error": "assignment: first message too long"}
+                clean["first"] = first
+            assignment = clean
         if mode == "job" and (not isinstance(task, str) or not task.strip() or len(task) > LIMITS["task_max"]):
             return {"ok": False, "error": f"a job needs a task of 1..{LIMITS['task_max']} characters"}
         if mode == "job" or profile is not None:
@@ -797,18 +820,15 @@ class Supervisor:
                 if profile.get("pi_settings"):
                     with open(os.path.join(sdir, "settings.json"), "w") as fh:
                         json.dump(profile["pi_settings"], fh)
-            if assignment:   # the guest starts Pi in this task's own session, with the task as its first message
-                t.task = assignment["id"]
-                with open(os.path.join(sdir, "task.json"), "w") as fh:
-                    json.dump(assignment, fh)
-                if profile.get("github"):
+                if profile.get("github"):   # a token of this VM's own, for exactly these repositories (revoked at stop)
                     gh = profile["github"]
                     try:
-                        tok = await asyncio.to_thread(btgithub.mint, gh["repos"], gh["access"])
+                        tok = await asyncio.to_thread(btgithub.mint_fresh, gh["repos"], gh["access"])
                         ident = btgithub.identity()
                     except btgithub.GitHubError as e:
                         raise RuntimeError(f"GitHub: {e}")
-                    t.github = gh
+                    t.github, t.gh_token = gh, tok
+                    t.gh_tokens.append(tok["token"])
                     with open(os.path.join(sdir, "github-token"), "w") as fh:
                         fh.write(tok["token"])
                     with open(os.path.join(sdir, "github-repos"), "w") as fh:
@@ -817,11 +837,16 @@ class Supervisor:
                         fh.write(f"[user]\n\tname = {ident['name']}\n\temail = {ident['email']}\n"
                                  "[credential \"https://github.com\"]\n\thelper = bt\n"
                                  "[init]\n\tdefaultBranch = main\n[push]\n\tautoSetupRemote = true\n")
+            if assignment:   # the guest starts Pi in this assignment's own session
+                t.task, t.task_id = assignment["id"], assignment["task"]
+                t.peers, t.run = assignment["peers"], assignment["run"]
+                with open(os.path.join(sdir, "task.json"), "w") as fh:
+                    json.dump(assignment, fh)
             t.secrets = os.path.join(RT, f"secrets-{tid}.ext4")
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030)]
             seed_mb = 8 + 2 * sum(len(d) for _, d in decoded) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -871,6 +896,8 @@ class Supervisor:
                 handlers.append((1027, self.handle_artifact))     # shared files of this turtle's group
             if t.task:
                 handlers.append((1028, self.handle_task))         # the turtle reports on its task (bt-task)
+            if t.run:
+                handlers.append((1030, self.handle_message))      # messages within its workflow run (bt-message)
         try:
             for port, h in handlers:
                 srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
@@ -946,7 +973,14 @@ class Supervisor:
                 return
             t.gh_last = now
             try:
-                tok = await asyncio.to_thread(btgithub.mint, t.github["repos"], t.github["access"])
+                tok = t.gh_token
+                if not tok or tok["expires"] - now < 15 * 60:
+                    tok = await asyncio.to_thread(btgithub.mint_fresh, t.github["repos"], t.github["access"])
+                    if t.ended is not None:   # stopped meanwhile: don't leave a live token behind
+                        await asyncio.to_thread(btgithub.revoke, tok["token"])
+                        return
+                    t.gh_token = tok
+                    t.gh_tokens.append(tok["token"])
                 writer.write(tok["token"].encode())
                 await writer.drain()
             except btgithub.GitHubError as e:
@@ -1006,17 +1040,28 @@ class Supervisor:
                 writer.write(b'{"ok": false, "error": "malformed report"}\n')
                 return
             if state not in TASK_STATES or not isinstance(message, str) or len(message) > 4000:
-                writer.write(b'{"ok": false, "error": "state must be done, blocked or failed; message up to 4000 characters"}\n')
+                writer.write(b'{"ok": false, "error": "state must be done, blocked, failed or rework; message up to 4000 characters"}\n')
+                return
+            if state == "rework" and not t.run:
+                writer.write(b'{"ok": false, "error": "rework is only for workflow steps"}\n')
                 return
             now = time.time()
             if now - t.task_last < 2:
                 writer.write(b'{"ok": false, "error": "too many reports; wait a moment"}\n')
                 return
             t.task_last = now
-            self.task_events = self.task_events[-499:] + [{"task": t.task, "vm": t.id, "instance": t.instance,
-                                                          "state": state, "message": message, "time": int(now * 1000)}]
-            log(f"{t.id}: task {t.task} reported {state}")
-            writer.write(b'{"ok": true}\n')
+            handoff = None
+            if req.get("handoff") is not None:
+                try:
+                    handoff = await self.check_handoff(t, req["handoff"], state)
+                except ValueError as e:
+                    writer.write(json.dumps({"ok": False, "error": f"hand-off not accepted: {e}"}).encode() + b"\n")
+                    return
+            self.task_events = self.task_events[-499:] + [{"task": t.task_id, "session": t.task, "vm": t.id, "instance": t.instance,
+                                                          "state": state, "message": message, "handoff": handoff,
+                                                          "time": int(now * 1000)}]
+            log(f"{t.id}: task {t.task_id or t.task} reported {state}{' with a hand-off' if handoff else ''}")
+            writer.write(json.dumps({"ok": True, **({"handoff": handoff} if handoff else {})}).encode() + b"\n")
         except Exception as e:
             log(f"task channel error ({t.id}): {e!r}")
         finally:
@@ -1025,6 +1070,124 @@ class Supervisor:
             except Exception:
                 pass
             writer.close()
+
+    async def check_handoff(self, t, h, state):
+        """A typed hand-off (ADR 0022): code as repository + branch + exact commit (checked on GitHub), shared files
+        pinned to a version (versions never change). Only the turtle's own repositories and its own run's files."""
+        if state not in ("done", "rework") or not t.run:
+            raise ValueError("a hand-off goes with done or rework, in a workflow step")
+        if not isinstance(h, dict) or set(h) - {"repo", "branch", "commit", "files"}:
+            raise ValueError("fields: repo, branch, commit, files")
+        out = {}
+        if any(h.get(k) for k in ("repo", "branch", "commit")):
+            repo, branch, commit = h.get("repo"), h.get("branch"), h.get("commit")
+            if not t.github:
+                raise ValueError("this turtle has no GitHub repositories")
+            if repo not in t.github["repos"]:
+                raise ValueError(f"{repo!r} is not one of this turtle's repositories ({', '.join(t.github['repos'])})")
+            if not isinstance(branch, str) or not BRANCH_RE.match(branch):
+                raise ValueError("give the branch the work is on (--branch NAME)")
+            if not isinstance(commit, str) or not SHA_RE.match(commit):
+                raise ValueError("give the full 40-character commit SHA (git rev-parse HEAD)")
+            try:
+                ok, why = await asyncio.wait_for(asyncio.to_thread(btgithub.commit_exists, repo, commit, branch), 40)
+            except (btgithub.GitHubError, asyncio.TimeoutError) as e:
+                raise ValueError(f"couldn't check the commit with GitHub ({e or 'timeout'}); try again")
+            if not ok:
+                raise ValueError(why)
+            out.update(repo=repo, branch=branch, commit=commit)
+        files = h.get("files") or []
+        if not isinstance(files, list) or len(files) > 20:
+            raise ValueError("at most 20 files")
+        pinned = []
+        for f in files:
+            name, version = (f.get("name"), f.get("version") or 0) if isinstance(f, dict) else (None, None)
+            if not isinstance(name, str) or not FILE_RE.match(name) or not isinstance(version, int) or version < 0:
+                raise ValueError(f"bad file {f!r}")
+            path, meta = artifact_path(t.group, name, version)
+            if not path:
+                raise ValueError(f"{name}{' version ' + str(version) if version else ''} is not in this workflow's shared files (bt-artifact publish it first)")
+            pinned.append({"name": name, "version": meta["version"], "sha256": meta["sha256"], "size": meta["size"]})
+        if pinned:
+            out["files"] = pinned
+        return out or None
+
+    async def handle_message(self, t, reader, writer):
+        """Messages between the turtles of one workflow run (ADR 0022). One JSON line per connection:
+        {"op": "send", "to": NAME, "text": ...}   queued for central command, which checks membership and delivers it
+        {"op": "inbox"}                            messages waiting for this turtle (each handed out once per VM)
+        {"op": "ack", "ids": [...]}                these reached the conversation"""
+        try:
+            if t.ended is not None:
+                return
+            try:
+                req = json.loads(await asyncio.wait_for(reader.readline(), 30))
+                op = req.get("op")
+            except Exception:
+                writer.write(b'{"ok": false, "error": "malformed request"}\n')
+                return
+            now = time.time()
+            if op == "send":
+                to, text = req.get("to"), req.get("text")
+                peer = next((p for p in t.peers if isinstance(to, str) and p.casefold() == to.strip().casefold()), None)
+                if peer is None:
+                    log(f"{t.id}: message to {str(to)[:60]!r} refused (not in this workflow run)")
+                    self.msg_events = self.msg_events[-499:] + [{"type": "refused", "vm": t.id, "instance": t.instance,
+                        "session": t.task, "to": str(to)[:60], "time": int(now * 1000)}]
+                    resp = {"ok": False, "error": f"{str(to)[:60]!r} is not in your workflow run. You can message: {', '.join(t.peers) or 'nobody'}"}
+                elif not isinstance(text, str) or not text.strip() or len(text) > MSG["text_max"]:
+                    resp = {"ok": False, "error": f"message: 1 to {MSG['text_max']} characters"}
+                else:
+                    t.msg_times = [x for x in t.msg_times if now - x < MSG["window_s"]]
+                    if t.msg_times and now - t.msg_times[-1] < MSG["min_interval_s"] or len(t.msg_times) >= MSG["window_max"]:
+                        resp = {"ok": False, "error": "too many messages; wait a little, or finish the work and hand it off"}
+                    else:
+                        t.msg_times.append(now)
+                        mid = "m-" + secrets.token_hex(6)
+                        self.msg_events = self.msg_events[-499:] + [{"type": "send", "id": mid, "vm": t.id, "instance": t.instance,
+                            "session": t.task, "to": peer, "text": text, "time": int(now * 1000)}]
+                        log(f"{t.id}: message {mid} to {peer}")
+                        resp = {"ok": True, "id": mid, "note": f"Box Turtle delivers it into {peer}'s conversation (starting {peer} if needed). Replies arrive in your conversation."}
+            elif op == "inbox":
+                items = [x for x in t.inbox if x["id"] not in t.handed][:20]
+                t.handed.update(x["id"] for x in items)
+                resp = {"ok": True, "messages": items}
+            elif op == "ack":
+                ids = [i for i in (req.get("ids") or [])[:50] if isinstance(i, str) and MSG_ID_RE.match(i)]
+                t.inbox = [x for x in t.inbox if x["id"] not in ids]
+                for i in ids:
+                    self.msg_events = self.msg_events[-499:] + [{"type": "ack", "id": i, "vm": t.id, "time": int(now * 1000)}]
+                resp = {"ok": True}
+            else:
+                resp = {"ok": False, "error": "op must be send, inbox or ack"}
+            writer.write(json.dumps(resp).encode() + b"\n")
+        except Exception as e:
+            log(f"message channel error ({t.id}): {e!r}")
+        finally:
+            try:
+                await writer.drain()
+            except Exception:
+                pass
+            writer.close()
+
+    def inbox_put(self, req):
+        """Central command hands a running workflow turtle messages (from other turtles, or its next step)."""
+        t = self.turtles.get(req.get("vm") if isinstance(req.get("vm"), str) else "")
+        if not t or t.ended is not None or not t.run:
+            return {"ok": False, "error": "not a running workflow turtle"}
+        items = req.get("items")
+        if not isinstance(items, list) or not items or len(items) > 50:
+            return {"ok": False, "error": "items: 1 to 50"}
+        have = {x["id"] for x in t.inbox} | t.handed
+        for it in items:
+            if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not MSG_ID_RE.match(it["id"]) or \
+                    not isinstance(it.get("text"), str) or not 0 < len(it["text"]) <= LIMITS["task_max"] + MSG["text_max"]:
+                return {"ok": False, "error": "bad item"}
+        added = [{"id": it["id"], "text": it["text"]} for it in items if it["id"] not in have]
+        if len(t.inbox) + len(added) > MSG["inbox_max"]:
+            return {"ok": False, "error": "inbox full"}
+        t.inbox += added
+        return {"ok": True, "added": len(added)}
 
     async def handle_artifact(self, t, reader, writer):
         """Shared files for the turtle's own group: publish | list | fetch. Header: one JSON line; publish then
@@ -1169,6 +1332,9 @@ class Supervisor:
         shutil.rmtree(group_dir(t.group), ignore_errors=True)
 
     def cleanup(self, t):
+        if t.gh_tokens:   # this VM's GitHub tokens stop working now, not when they expire (ADR 0022)
+            toks, t.gh_tokens = t.gh_tokens, []
+            asyncio.get_running_loop().create_task(self.revoke_tokens(t.id, toks))
         for srv in t.servers:
             srv.close()
         t.servers = []
@@ -1182,6 +1348,17 @@ class Supervisor:
             t.lockfd = None
         Cgroups.remove(t.cgroup)
         t.cgroup = None
+
+    async def revoke_tokens(self, tid, toks):
+        n = 0
+        for tok in toks:
+            try:
+                await asyncio.to_thread(btgithub.revoke, tok)
+                n += 1
+            except Exception as e:
+                log(f"{tid}: could not revoke a GitHub token: {e}")
+        if n:
+            log(f"{tid}: revoked {n} GitHub token{'s' if n > 1 else ''}")
 
     def result(self, tid):
         t = self.turtles.get(tid)
@@ -1405,6 +1582,10 @@ class Supervisor:
                 resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance", "assignment")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
             elif op == "task_events":
                 resp, self.task_events = {"ok": True, "events": self.task_events}, []
+            elif op == "message_events":
+                resp, self.msg_events = {"ok": True, "events": self.msg_events}, []
+            elif op == "inbox_put":
+                resp = self.inbox_put(req)
             elif op == "login_start":
                 resp = await self.launch({"turtle": "pi-base", "mode": "login", "mem_mb": 512, "rows": req.get("rows"), "cols": req.get("cols")})
             elif op == "stop" and isinstance(req.get("id"), str):

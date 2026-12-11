@@ -3,7 +3,7 @@
 'use strict';
 
 const KEEP_MS = 30 * 24 * 3600 * 1000;
-const KINDS = ['turtle', 'task', 'connection', 'profile', 'system'];
+const KINDS = ['turtle', 'task', 'workflow', 'connection', 'profile', 'system'];
 const LEVELS = ['info', 'attention', 'problem'];
 
 // Anything shaped like a credential is replaced before storing or exporting

@@ -55,7 +55,7 @@ const q = {
                     substr(answer, 1, 300) AS answer FROM runs ORDER BY created DESC LIMIT 200`),
   get: db.prepare('SELECT id, turtle, mode, task, status, created, finished, exit_code, answer, console, files_list, note FROM runs WHERE id = ?'),
   tar: db.prepare('SELECT files_tar FROM runs WHERE id = ?'),
-  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated,
+  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools,
       (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
@@ -218,6 +218,13 @@ async function notifyOwner(row, force = false) {
 E.onEvent((row) => { if (row.level === 'attention') notifyOwner(row).catch(() => {}); });
 setInterval(() => T.collectReports().catch(() => {}), 3000);
 setInterval(() => T.drain().catch(() => {}), 10000);
+// Workflows (#10, ADR 0022): runs reserve turtles, carry hand-offs, and deliver messages between their turtles
+const W = require('./workflows.js')({ db, sup, P, q, T, ev: E.ev });
+T.setWorkflows(W);
+setInterval(() => W.collectMessages().catch((e) => console.log(`BT-MGMT: messages: ${e.message}`)), 3000);
+setInterval(() => W.tick().catch((e) => console.log(`BT-MGMT: workflow runs: ${e.message}`)), 5000);
+setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
+setTimeout(() => W.cleanup().catch(() => {}), 60000);
 
 // ---------- http helpers ----------
 const sameToken = (t) => typeof t === 'string' && t.length === TOKEN.length &&
@@ -548,6 +555,29 @@ const server = http.createServer(async (req, res) => {
       return send(res, 404, { ok: false, error: 'not found' });
     }
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/cancel$/))) return send(res, 200, await T.cancel(m[1]));
+    // ----- workflows and their runs -----
+    if (req.method === 'GET' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, ...W.list() });
+    if (req.method === 'POST' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, id: W.save(await readJson(req)) });
+    if (req.method === 'POST' && url.pathname === '/api/workflows/example') return send(res, 200, { ok: true, id: W.addExample() });
+    if ((m = url.pathname.match(/^\/api\/workflows\/(w-[0-9a-f]{8})(\/[a-z]+)?$/))) {
+      const id = m[1], sub = m[2] || '';
+      if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, workflow: W.get(id) });
+      if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
+      const b = await readJson(req);
+      if (sub === '') return send(res, 200, { ok: true, id: W.save(b, id) });
+      if (sub === '/delete') return send(res, 200, W.remove(id));
+      if (sub === '/run') return send(res, 200, await W.startRun(id, b.goal));
+      return send(res, 404, { ok: false, error: 'not found' });
+    }
+    if ((m = url.pathname.match(/^\/api\/wf-runs\/(r-[0-9a-f]{8})(\/[a-z]+)?$/))) {
+      const id = m[1], sub = m[2] || '';
+      if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, run: await W.runView(id, E.redact) });
+      if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
+      const b = await readJson(req);
+      if (sub === '/cancel') return send(res, 200, await W.cancel(id));
+      if (sub === '/resume') { const r = await W.resume(id, b.note); return send(res, 200, { ok: true, ...r }); }
+      return send(res, 404, { ok: false, error: 'not found' });
+    }
     if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/runs\/([\w-]{1,64})$/))) {
       const row = q.get.get(m[1]);
       return row ? send(res, 200, { ok: true, run: row }) : send(res, 404, { ok: false, error: 'not found' });

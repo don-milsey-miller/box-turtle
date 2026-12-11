@@ -69,8 +69,34 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   is stopped to make room, unless its terminal is open in a browser. Otherwise it keeps running until the 30-minute
   idle rule stops it. Current.
 - **Job:** a task and input files go in; files the turtle writes to `/work` come back as results. Current.
-- Planned: workflows, where turtles in the same workflow hand work to each other through central command, with
-  their activity recorded. There is no chat interface in central command; you talk to a turtle in its terminal.
+- There is no chat interface in central command; you talk to a turtle in its terminal.
+
+## Workflows
+- **A workflow** is an ordered list of steps; each step is done by one turtle (one turtle per step) with optional
+  instructions. A step may **narrow** what its turtle's profile allows (fewer repositories, read only, fewer tools),
+  never widen it. A later step can **send work back** to an earlier one, at most N rounds (1–5, default 3); then the
+  run pauses for you. The editor is a form for now; a visual editor is planned (#11). Current.
+- **A run** starts a workflow with a goal. It **reserves all its turtles at once**, or waits in line until they are
+  all free (a turtle with a task, in another run, or running a session of its own is busy); nothing running is
+  interrupted. Reserved turtles stay reserved while stopped, until the run is done or cancelled. Current.
+- **Each turtle in a run** gets a fresh workspace for that run (its own workspace and earlier work are not there),
+  the run's own shared files, one Pi conversation for the whole run, and its own GitHub tokens, revoked when its VM
+  stops. Run workspaces and shared files are deleted 7 days after the run ends. Current.
+- **Steps and hand-offs:** a turtle ends its step with `bt-task`. **done** starts the next step with a typed
+  hand-off: code as repository + branch + exact commit (checked on GitHub; only the turtle's own repositories) and
+  shared files pinned to a version. **rework** sends the work back. **failed**, or a turtle that stops before
+  reporting, pauses the run for you; **Continue** retries (or allows one more round), **Cancel run** stops it. A step
+  for a turtle that is already running arrives in its conversation; otherwise the turtle is started (or queued).
+  Current.
+- **Messages:** turtles in the same run message each other with `bt-message`, in any direction and at any time.
+  Central command checks that both are in the same active run, delivers the message into the recipient's
+  conversation (starting it if it was stopped) and records it; messages to anyone else are refused and recorded.
+  A message is acknowledged only once it is in the conversation, and retried a few times if a turtle stops first.
+  A run's turtles can send 100 messages before the run pauses for you (so they can't go round in circles
+  unnoticed). Current.
+- **Idle rule:** workflow turtles stop after 30 minutes without activity like any other; their reservation and
+  conversation survive, and the next step or message starts them again. When the run ends, its turtles stop (unless
+  you have a terminal open). Current.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist
@@ -117,12 +143,12 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 
 ## Storage
 - Central command keeps profiles, history and the launch queue on its data disk.
-- **Workspace:** each profile's turtle has a durable disk at `/work` (10 GB reserved), kept across stops until the
-  profile is deleted. Home folder and Pi's sessions live there; profile input files are refreshed in `/work/inputs`.
-  Current.
+- **Workspace:** each turtle has a durable disk at `/work` (10 GB reserved), kept across stops until the turtle is
+  deleted. Home folder and Pi's sessions live there; profile input files are refreshed in `/work/inputs`. In a
+  workflow run a turtle works in a fresh workspace for that run instead, deleted 7 days after the run ends. Current.
 - **Shared files:** turtles publish and fetch files through the host (`bt-artifact`). Each publish is a new version;
-  nothing is overwritten. Turtles in the same workflow share a group; a turtle on its own has a private one; only
-  the owner copies between groups. Current (workflows themselves are planned).
+  nothing is overwritten. Turtles in the same workflow run share that run's group; a turtle on its own has a private
+  one; only the owner copies between groups. Current.
 - The host never mounts or reads a disk a turtle wrote; jobs hand back their results as a shared file.
 - Git work stays in each turtle's own clone; turtles exchange it through branches and pull requests.
 - Planned: a read-only library of reference files the owner curates.

@@ -216,6 +216,59 @@ def mint(repos, access):
     return tok
 
 
+def mint_fresh(repos, access):
+    """A new installation token for one VM (never shared with another VM or assignment), so it can be revoked when
+    that VM stops without affecting anything else (ADR 0022)."""
+    if access not in PERMISSIONS:
+        raise GitHubError("access must be read or write")
+    conf = load_conf()
+    return mint_raw(conf, check_repos(repos, conf), access)
+
+
+def revoke(token):
+    """Revoke an installation token at once (GitHub: DELETE /installation/token, authenticated with the token itself).
+    A token that already expired or was revoked counts as done."""
+    try:
+        _api("DELETE", "/installation/token", f"token {token}")
+    except GitHubError as e:
+        if getattr(e, "http", None) != 401:
+            raise
+    except json.JSONDecodeError:
+        pass   # 204 No Content
+
+
+def commit_exists(repo, sha, branch=None):
+    """Whether this exact commit exists in the repository (and, with branch, whether the branch contains it).
+    Returns (ok, reason)."""
+    conf = load_conf()
+    repos = check_repos([repo], conf)
+    tok = mint_raw(conf, repos, "read")["token"]
+    try:
+        try:
+            c = _api("GET", f"/repos/{repo}/commits/{sha}", f"token {tok}")
+        except GitHubError as e:
+            if getattr(e, "http", None) in (404, 422):
+                return False, f"commit {sha[:12]} is not in {repo} (was it pushed?)"
+            raise
+        if c.get("sha") != sha:
+            return False, "give the full 40-character commit SHA"
+        if branch:
+            try:
+                cmp = _api("GET", f"/repos/{repo}/compare/{urllib.parse.quote(sha, safe='')}...{urllib.parse.quote(branch, safe='')}", f"token {tok}")
+            except GitHubError as e:
+                if getattr(e, "http", None) == 404:
+                    return False, f"branch {branch} is not in {repo} (was it pushed?)"
+                raise
+            if cmp.get("status") not in ("identical", "ahead"):
+                return False, f"branch {branch} does not contain commit {sha[:12]}"
+        return True, ""
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
 def protection(repos):
     """For each repository: its default branch and whether GitHub protects it (classic branch protection or a ruleset
     that requires pull requests or restricts updates). Box Turtle's own push guard is only a guard (ADR 0019)."""

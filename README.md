@@ -75,10 +75,11 @@ Windows and macOS are not supported.
 | Connections page: ChatGPT and GitHub connect, reconnect, disconnect, needs-attention states | Works |
 | Documentation, standards, profile format | Drafts |
 | Independent security review | Planned |
-| Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works; Workflows comes with #10 and #11 |
+| Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works |
 | Durable workspace per turtle, shared files within a group, launch queue, automatic memory/CPU/disk limits, idle stop after 30 minutes | Works |
 | Turtles: several per profile, turtle page, Assign a task (reserves the turtle, starts or queues it), task reports and states, resume after interruption | Works |
-| Workflows: turtles handing work to each other | Planned |
+| Workflows: steps run by turtles, runs that reserve them (or wait in line), a fresh workspace per run, typed hand-offs (exact commit, pinned files), send-back with a round limit, messages between a run's turtles, form editor, run view | Works |
+| Visual workflow editor; AI-assisted profile and workflow creation | Planned |
 | Overview, Activity (30-day plain-language history, diagnostics export), Settings (manual limits, notifications, self-test), "needs you" notifications with sound | Works |
 | Optional backup to your own private repository | Planned |
 

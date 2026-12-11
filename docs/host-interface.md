@@ -21,7 +21,8 @@ can start virtual machines or read credentials, so this interface is deliberatel
 | Central command | Supervisor | vsock CID 2, port 1024 (host socket `mgmt.vsock_1024`, mode 600) | Control API below |
 | Turtle | Supervisor | Its own vsock socket, port 1025 | Fresh model access token (refresh token blanked), at most once per 30 s |
 | Turtle with GitHub access | Supervisor | Its own vsock socket, port 1026 | Fresh GitHub token for its own repositories, at most once per 30 s |
-| Turtle with an assigned task | Supervisor | Its own vsock socket, port 1028 | Reports on its task (`bt-task done/blocked/failed "message"`), up to 4,000 characters, at most one report per 2 seconds |
+| Turtle with an assigned task | Supervisor | Its own vsock socket, port 1028 | Reports on its task (`bt-task done/blocked/failed "message"`; in a workflow run also `rework` and a typed hand-off), up to 4,000 characters, at most one report per 2 seconds |
+| Turtle in a workflow run | Supervisor | Its own vsock socket, port 1030 | `send` a message to another turtle of its run (by name; anyone else is refused at once), up to 8,000 characters, at most one per 3 s and 30 per 10 minutes; `inbox` (messages for it, each handed out once per VM); `ack` (they reached the conversation) |
 | Turtle | Supervisor | Its own vsock socket, port 1027 | Shared files of its own group only: publish, list, fetch (`bt-artifact`), at most one request per second |
 | Sign-in turtle | Supervisor | Its own vsock socket, port 1029 | Hands back the new sign-in once, when Pi exits. Sign-in turtles get no other port |
 | Host user | Supervisor | Same control socket: `bt-supervisor.py call '<json>'` | Control API below, for testing and onboarding |
@@ -41,7 +42,7 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 | Request | Parameters and limits | Reply |
 |---|---|---|
 | `list` | none | Registered turtle images, running VMs (with state, idle time, task and how many terminals are attached), slots (total, free), `api` version, host memory, capacity (memory budget, committed, disk free, why the next launch would be refused, how many turtles memory allows, today's peaks and refusals), effective limits and their safe bounds, Pi's OpenAI model ids in the turtle image and the tools a profile may choose |
-| `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `instance`: an instance id (interactive only); `mem_mb`: 128 up to the memory limit (default 2048); `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`), and `settings`: `model` (`[A-Za-z0-9._-]{1,80}`), `thinking` (off…max), `tools` (any of read, bash, edit, write, grep, find, ls), written as Pi's `settings.json` with provider `openai`. `assignment` (with an instance): `id` (`t-` + 12 hex), `title` (≤ 200), `message` (≤ 20,000), `resume`; the guest starts Pi with `--session-id <id>` and the task (or a resume note) as its first message. One running VM per instance or profile. Refusals carry a `reason`: `no_slot`, `memory`, `disk` (central command queues the first two) or `instance_busy` (with `running_id`) | `id`, `slot` |
+| `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `instance`: an instance id (interactive only); `mem_mb`: 128 up to the memory limit (default 2048); `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`), and `settings`: `model` (`[A-Za-z0-9._-]{1,80}`), `thinking` (off…max), `tools` (any of read, bash, edit, write, grep, find, ls), written as Pi's `settings.json` with provider `openai`. `assignment` (with an instance): `id` (`t-` + 12 hex: the Pi session), `task` (the task it reports on; default `id`; may be null), `title` (≤ 200), `message` (≤ 20,000), `resume`; for workflow runs also `peers` (names it may message, ≤ 12) and `first` (the first message central command composed, or null to start idle in the session). The guest starts Pi with `--session-id <id>` and the first message. Each VM with GitHub access gets its own token, revoked when the VM stops. One running VM per instance or profile. Refusals carry a `reason`: `no_slot`, `memory`, `disk` (central command queues the first two) or `instance_busy` (with `running_id`) | `id`, `slot` |
 | `stop` | `id` | Clean stop (see lifecycle) |
 | `attach` | `id` of a running interactive turtle | Switches the connection to the turtle's terminal (raw bytes both ways) |
 | `result` | `id` | When finished: exit code, answer (jobs), console (last 200,000 characters), output files as a tar (≤ 20 MB). Results not fetched within 24 hours are dropped |
@@ -53,7 +54,9 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 | `github_protection` | `repos` (as for profiles) | For each: default branch, `protected` (classic protection or a ruleset requiring pull requests or restricting updates), `private`, `protectable` (false when GitHub's plan can't protect it) |
 | `github_disconnect` | none | Forgets the app's key and settings on the host. The app stays on GitHub |
 | `login_start` | `rows`, `cols` | Starts a sign-in turtle; its new sign-in is imported into the host store when it stops |
-| `task_events` | none | Task reports received since the last call (task, VM, instance, state, message, time); central command polls it |
+| `task_events` | none | Task reports received since the last call (task, session, VM, instance, state, message, hand-off, time); central command polls it. A hand-off is checked before it is accepted: code only in the turtle's own repositories, a branch that contains the full 40-character commit (asked of GitHub); shared files only from the turtle's own group, pinned to a version |
+| `message_events` | none | Messages sent, refused and acknowledged by workflow turtles since the last call; central command polls it, checks membership again and delivers |
+| `inbox_put` | `vm`, `items`: 1–50 of `{id: "m-" + 12 hex, text}` | Hands a running workflow turtle messages (from other turtles, or its next step); at most 200 waiting |
 | `notify` | `title` (≤ 80), `body` (≤ 300), `sound` | Shows a GNOME notification (and plays its sound) on the owner's desktop. Plain text; control characters removed; at most one per 5 s and 30 per hour |
 | `diagnostics` | none | The supervisor's recent log lines (it never logs secrets) and versions, for the diagnostics export |
 | `versions` | none | Firecracker, guest kernel, Pi and control API versions |
@@ -97,8 +100,9 @@ afterwards.
 ## Shared files
 - Stored by the supervisor in `~/.local/share/box-turtle/artifacts/<group>/`, outside every VM. Each publish is a
   new, numbered version; turtles can't overwrite or delete.
-- **A group is a workflow:** all turtles in the same workflow share one group and can read everything in it. A turtle
-  running on its own has a private group. Nothing crosses groups unless the owner copies it.
+- **A group is a workflow run:** all turtles in the same run share the run's group and can read everything in it. A
+  turtle running on its own has a private group. Nothing crosses groups unless the owner copies it. A run's group is
+  deleted 7 days after the run ends.
 - Limits: 100 MB per file, 1 GB per group, 5 GB in total (adjustable within bounds).
 - Inside a turtle: `bt-artifact publish FILE [NAME]`, `bt-artifact list`, `bt-artifact fetch NAME [VERSION] [OUT]`.
 
