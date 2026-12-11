@@ -1,0 +1,673 @@
+// Workflows and workflow runs (#10, dev ADR 0022).
+//
+// A workflow is an ordered list of steps, each done by one turtle. Starting it with a goal creates a run:
+// - The run reserves all its turtles at once, or waits in line until they are all free (all or nothing, so two runs
+//   can never hold each other's turtles). Nothing already running is interrupted.
+// - Each turtle in the run gets a fresh workspace of its own for this run (deleted 7 days after the run ends), the
+//   run's own shared files, one Pi conversation for the whole run, and only the access its profile allows, narrowed
+//   by the step. Its GitHub tokens are its own and are revoked when its VM stops.
+// - A step ends with the turtle's report (bt-task). "done" hands off to the next step with a typed hand-off (code as
+//   repository + branch + exact commit, checked on GitHub; shared files pinned to a version). "rework" sends the work
+//   back to the step the workflow names, at most N rounds; then the run pauses for the person. "failed" pauses too.
+// - Turtles in the run can message each other (bt-message), in any direction, at any time. Central command checks
+//   membership, delivers the message into the recipient's conversation (starting it if needed), and records it.
+//   A run's messages are capped; past the cap the run pauses, so turtles can't go round in circles unnoticed.
+'use strict';
+const crypto = require('node:crypto');
+
+const MAX_STEPS = 8;
+const MAX_ROUNDS = 5;
+const DEFAULT_ROUNDS = 3;
+const RUN_MESSAGES = 100;                        // messages per run before it pauses for the person
+const KEEP_WS_MS = 7 * 24 * 3600 * 1000;         // run workspaces and shared files are deleted this long after the run ends
+const KEEP_MSG_MS = 30 * 24 * 3600 * 1000;       // like Activity
+const MSG_ATTEMPTS = 3;                          // a message handed to this many VMs without reaching the conversation fails
+const LIVE = ['running', 'paused'];              // a run in these states reserves its turtles
+const KEY_RE = /^s[0-9]{1,3}$/;
+
+module.exports = function workflows({ db, sup, P, q, T, ev = () => {} }) {
+  const I = T.internals;
+  const tt = I.t;
+  const ACTIVE = T.ACTIVE;
+  db.exec(`
+CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, steps TEXT NOT NULL,
+  created INTEGER, updated INTEGER);
+CREATE TABLE IF NOT EXISTS wf_runs (id TEXT PRIMARY KEY, workflow_id TEXT, name TEXT NOT NULL, goal TEXT, steps TEXT NOT NULL,
+  state TEXT NOT NULL, current INTEGER DEFAULT 0, rounds TEXT DEFAULT '{}', messages_n INTEGER DEFAULT 0, msg_budget INTEGER,
+  pause_reason TEXT, note TEXT, created INTEGER, started INTEGER, finished INTEGER, ws_deleted INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS wf_members (run_id TEXT NOT NULL, turtle_id TEXT NOT NULL, step_key TEXT, session TEXT NOT NULL,
+  instance_id TEXT, PRIMARY KEY (run_id, turtle_id));
+CREATE TABLE IF NOT EXISTS wf_messages (id TEXT PRIMARY KEY, run_id TEXT NOT NULL, from_turtle TEXT, to_turtle TEXT NOT NULL,
+  kind TEXT NOT NULL, task_id TEXT, text TEXT NOT NULL, body TEXT, state TEXT NOT NULL, vm_id TEXT, attempts INTEGER DEFAULT 0,
+  created INTEGER, delivered INTEGER, note TEXT);
+CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
+
+  const s = {
+    wfAll: db.prepare('SELECT * FROM workflows ORDER BY name COLLATE NOCASE'),
+    wfGet: db.prepare('SELECT * FROM workflows WHERE id = ?'),
+    wfByName: db.prepare('SELECT id FROM workflows WHERE lower(name) = lower(?)'),
+    wfInsert: db.prepare('INSERT INTO workflows (id, name, description, steps, created, updated) VALUES (?, ?, ?, ?, ?, ?)'),
+    wfUpdate: db.prepare('UPDATE workflows SET name = ?, description = ?, steps = ?, updated = ? WHERE id = ?'),
+    wfDel: db.prepare('DELETE FROM workflows WHERE id = ?'),
+    runGet: db.prepare('SELECT * FROM wf_runs WHERE id = ?'),
+    runInsert: db.prepare(`INSERT INTO wf_runs (id, workflow_id, name, goal, steps, state, msg_budget, created)
+      VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?)`),
+    runsRecent: db.prepare('SELECT * FROM wf_runs ORDER BY created DESC LIMIT 30'),
+    runsOfWf: db.prepare("SELECT * FROM wf_runs WHERE workflow_id = ? AND state IN ('waiting', 'running', 'paused')"),
+    runsWaiting: db.prepare("SELECT * FROM wf_runs WHERE state = 'waiting' ORDER BY created"),
+    runsLive: db.prepare("SELECT * FROM wf_runs WHERE state IN ('running', 'paused') ORDER BY created"),
+    runState: db.prepare('UPDATE wf_runs SET state = ?, pause_reason = ?, note = ? WHERE id = ?'),
+    runStart: db.prepare("UPDATE wf_runs SET state = 'running', started = ?, note = NULL WHERE id = ?"),
+    runFinish: db.prepare('UPDATE wf_runs SET state = ?, finished = ?, note = ?, pause_reason = NULL WHERE id = ?'),
+    runCurrent: db.prepare('UPDATE wf_runs SET current = ? WHERE id = ?'),
+    runRounds: db.prepare('UPDATE wf_runs SET rounds = ? WHERE id = ?'),
+    runMsgN: db.prepare('UPDATE wf_runs SET messages_n = messages_n + 1 WHERE id = ?'),
+    runBudget: db.prepare('UPDATE wf_runs SET msg_budget = msg_budget + ? WHERE id = ?'),
+    runNote: db.prepare('UPDATE wf_runs SET note = ? WHERE id = ?'),
+    runsOld: db.prepare("SELECT * FROM wf_runs WHERE state IN ('done', 'cancelled') AND ws_deleted = 0 AND finished < ?"),
+    runWsDeleted: db.prepare('UPDATE wf_runs SET ws_deleted = 1 WHERE id = ?'),
+    memInsert: db.prepare('INSERT INTO wf_members (run_id, turtle_id, step_key, session) VALUES (?, ?, ?, ?)'),
+    memOfRun: db.prepare('SELECT * FROM wf_members WHERE run_id = ?'),
+    memGet: db.prepare('SELECT * FROM wf_members WHERE run_id = ? AND turtle_id = ?'),
+    memByInstance: db.prepare('SELECT * FROM wf_members WHERE instance_id = ?'),
+    memSetInstance: db.prepare('UPDATE wf_members SET instance_id = ? WHERE run_id = ? AND turtle_id = ?'),
+    memClearInstance: db.prepare('UPDATE wf_members SET instance_id = NULL WHERE run_id = ?'),
+    memLive: db.prepare(`SELECT m.*, r.name AS run_name, r.state AS run_state FROM wf_members m JOIN wf_runs r ON r.id = m.run_id
+      WHERE m.turtle_id = ? AND r.state IN ('running', 'paused') LIMIT 1`),
+    memInstances: db.prepare('SELECT instance_id FROM wf_members WHERE turtle_id = ? AND instance_id IS NOT NULL'),
+    msgInsert: db.prepare(`INSERT OR IGNORE INTO wf_messages (id, run_id, from_turtle, to_turtle, kind, task_id, text, body, state, created)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`),
+    msgGet: db.prepare('SELECT * FROM wf_messages WHERE id = ?'),
+    msgQueued: db.prepare(`SELECT m.* FROM wf_messages m JOIN wf_runs r ON r.id = m.run_id
+      WHERE m.state = 'queued' AND r.state = 'running' ORDER BY m.created`),
+    msgHanded: db.prepare("UPDATE wf_messages SET state = 'handed', vm_id = ?, attempts = attempts + 1 WHERE id = ?"),
+    msgSet: db.prepare('UPDATE wf_messages SET state = ?, delivered = ?, note = coalesce(?, note) WHERE id = ?'),
+    msgRequeue: db.prepare("UPDATE wf_messages SET state = 'queued', vm_id = NULL WHERE id = ?"),
+    msgOnVm: db.prepare("SELECT * FROM wf_messages WHERE state = 'handed' AND vm_id = ?"),
+    msgOfRun: db.prepare('SELECT * FROM wf_messages WHERE run_id = ? ORDER BY created'),
+    msgDropRun: db.prepare("UPDATE wf_messages SET state = 'failed', note = 'the run ended' WHERE run_id = ? AND state IN ('queued', 'handed')"),
+    msgPrune: db.prepare('DELETE FROM wf_messages WHERE run_id IN (SELECT id FROM wf_runs WHERE finished < ?)'),
+    tasksOfRun: db.prepare('SELECT * FROM tasks WHERE run_id = ? ORDER BY created'),
+    taskInsert: db.prepare(`INSERT INTO tasks (id, turtle_id, title, message, state, created, run_id, step_key, session)
+      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)`),
+    taskHandoff: db.prepare('UPDATE tasks SET handoff = ? WHERE id = ?'),
+    taskDelivered: db.prepare('UPDATE tasks SET delivered = 1 WHERE id = ?'),
+    taskInjected: db.prepare("UPDATE tasks SET state = 'working', started = coalesce(started, ?), vm_id = ? WHERE id = ?"),
+  };
+
+  class WorkflowError extends T.TurtleError {}
+  const rid = (p, n) => p + crypto.randomBytes(n).toString('hex');
+  const turtleName = (id) => (tt.get.get(id) || {}).name || 'a deleted turtle';
+  const stepsOf = (row) => JSON.parse(row.steps);
+
+  // ---------- definitions ----------
+  // A step can only narrow what its turtle's profile allows (repositories, write access, tools); never widen it.
+  function check(b, selfId = null) {
+    const name = String(b.name || '').trim();
+    if (!name || name.length > 60) throw new WorkflowError('Name: 1 to 60 characters.');
+    const other = s.wfByName.get(name);
+    if (other && other.id !== selfId) throw new WorkflowError(`Another workflow is already called "${name}".`);
+    const description = String(b.description || '').slice(0, 2000);
+    const raw = Array.isArray(b.steps) ? b.steps : [];
+    if (!raw.length || raw.length > MAX_STEPS) throw new WorkflowError(`A workflow has 1 to ${MAX_STEPS} steps.`);
+    const keys = new Set(), turtles = new Set();
+    const steps = raw.map((x, i) => {
+      const n = i + 1;
+      let key = String(x.key || '');
+      if (!KEY_RE.test(key) || keys.has(key)) { key = `s${n}`; for (let k = n; keys.has(key); k++) key = `s${k + 100}`; }
+      keys.add(key);
+      const tu = tt.get.get(String(x.turtle_id || ''));
+      if (!tu) throw new WorkflowError(`Step ${n}: choose a turtle.`);
+      if (turtles.has(tu.id)) throw new WorkflowError(`Step ${n}: ${tu.name} already has a step; use one turtle per step.`);
+      turtles.add(tu.id);
+      const prof = q.profGet.get(tu.profile_id);
+      if (!prof) throw new WorkflowError(`Step ${n}: ${tu.name}'s profile no longer exists.`);
+      const title = String(x.title || '').trim() || tu.name;
+      if (title.length > 80) throw new WorkflowError(`Step ${n}: the step name is up to 80 characters.`);
+      const instructions = String(x.instructions || '');
+      if (instructions.length > 20000) throw new WorkflowError(`Step ${n}: instructions up to 20,000 characters.`);
+      const allowedRepos = P.reposOf(prof), allowedTools = P.settingsOf(prof).tools;
+      const repos = [...new Set((Array.isArray(x.repos) ? x.repos : []).map(String).filter(Boolean))].sort();
+      for (const r of repos) if (!allowedRepos.includes(r)) throw new WorkflowError(`Step ${n}: ${tu.name}'s profile doesn't allow ${r}. A step can only narrow access, not add to it.`);
+      const tools = [...new Set((Array.isArray(x.tools) ? x.tools : []).map(String).filter(Boolean))];
+      for (const t of tools) if (!allowedTools.includes(t)) throw new WorkflowError(`Step ${n}: ${tu.name}'s profile doesn't allow the tool ${t}.`);
+      const maxRounds = x.max_rounds == null || x.max_rounds === '' ? DEFAULT_ROUNDS : Number(x.max_rounds);
+      if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new WorkflowError(`Step ${n}: rounds 1 to ${MAX_ROUNDS}.`);
+      return { key, turtle_id: tu.id, title, instructions, repos, read_only: x.read_only === true, tools,
+        rework_to: x.rework_to ? String(x.rework_to) : null, max_rounds: maxRounds };
+    });
+    // Work can only be sent back to an earlier step (keys are matched after all keys are known)
+    steps.forEach((st, i) => {
+      if (!st.rework_to) return;
+      const j = steps.findIndex((x) => x.key === st.rework_to || x.turtle_id === st.rework_to);
+      if (j < 0 || j >= i) throw new WorkflowError(`Step ${i + 1}: work can only be sent back to an earlier step.`);
+      st.rework_to = steps[j].key;
+    });
+    return { name, description, steps };
+  }
+
+  function save(b, id = null) {
+    const w = check(b, id);
+    const now = Date.now();
+    if (id) {
+      if (!s.wfGet.get(id)) throw new WorkflowError('No such workflow.', 404);
+      s.wfUpdate.run(w.name, w.description, JSON.stringify(w.steps), now, id);
+      ev('workflow', `Changed the workflow ${w.name}`);
+      return id;
+    }
+    const nid = rid('w-', 4);
+    s.wfInsert.run(nid, w.name, w.description, JSON.stringify(w.steps), now, now);
+    ev('workflow', `Created the workflow ${w.name} (${w.steps.map((x) => turtleName(x.turtle_id)).join(' → ')})`);
+    return nid;
+  }
+
+  function remove(id) {
+    const w = s.wfGet.get(id);
+    if (!w) throw new WorkflowError('No such workflow.', 404);
+    if (s.runsOfWf.all(id).length) throw new WorkflowError('This workflow has a run in progress: cancel it first.', 409);
+    s.wfDel.run(id);
+    ev('workflow', `Deleted the workflow ${w.name}`);
+    return { ok: true };
+  }
+
+  // The example "Plan, build, test" from the example profiles' turtles (creating turtles if needed)
+  function addExample() {
+    const pick = (exampleId) => {
+      // The example profile, or else your own profile with the same name (e.g. a Planner you made yourself)
+      const label = exampleId[0].toUpperCase() + exampleId.slice(1);
+      const prof = db.prepare('SELECT * FROM profiles WHERE example_id = ? ORDER BY name LIMIT 1').get(exampleId)
+        || db.prepare('SELECT * FROM profiles WHERE lower(name) = lower(?) ORDER BY name LIMIT 1').get(label);
+      if (!prof) throw new WorkflowError(`Add the example profiles first (Turtles → Profiles → Add examples): ${label} is missing.`);
+      const free = tt.ofProfile.all(prof.id).find((x) => !usedBy(x.id).length);
+      if (free) return free.id;
+      let n = prof.name;
+      for (let i = 2; tt.byName.get(n); i++) n = `${prof.name.slice(0, 54)} ${i}`;
+      return T.create(prof.id, n);
+    };
+    let name = 'Plan, build, test';
+    for (let i = 2; s.wfByName.get(name); i++) name = `Plan, build, test ${i}`;
+    return save({ name, description: 'The Planner writes a plan, the Developer builds it, the Tester checks it and can send it back.',
+      steps: [
+        { key: 's1', turtle_id: pick('planner'), title: 'Plan', instructions: 'Write a short, numbered plan for the goal as plan.md, publish it with bt-artifact publish plan.md, and hand it off with --file plan.md.' },
+        { key: 's2', turtle_id: pick('developer'), title: 'Build', instructions: 'Fetch the plan, carry it out, and hand off your work: --repo/--branch/--commit for code you pushed, or --file for files you published.' },
+        { key: 's3', turtle_id: pick('tester'), title: 'Test', instructions: 'Check the work against the plan. If it is right, bt-task done with what you checked. If not, bt-task rework with exactly what must change.',
+          rework_to: 's2', max_rounds: DEFAULT_ROUNDS },
+      ] });
+  }
+
+  // ---------- reservation (called by turtles.js) ----------
+  function reservedBy(turtleId) {
+    const m = s.memLive.get(turtleId);
+    return m ? { id: m.run_id, name: m.run_name, state: m.run_state } : null;
+  }
+  const instancesOf = (turtleId) => s.memInstances.all(turtleId).map((x) => x.instance_id);
+  const turtleByInstance = (iid) => { const m = iid && s.memByInstance.get(iid); return m ? tt.get.get(m.turtle_id) : null; };
+  const usedBy = (turtleId) => s.wfAll.all().filter((w) => stepsOf(w).some((x) => x.turtle_id === turtleId)).map((w) => w.name);
+  const peersOf = (runId, turtleId) => s.memOfRun.all(runId).filter((m) => m.turtle_id !== turtleId).map((m) => turtleName(m.turtle_id));
+
+  // ---------- runs ----------
+  async function startRun(workflowId, goal) {
+    const w = s.wfGet.get(workflowId);
+    if (!w) throw new WorkflowError('No such workflow.', 404);
+    const g = String(goal || '').trim();
+    if (!g || g.length > 20000) throw new WorkflowError('Give the run a goal (up to 20,000 characters).');
+    const steps = check({ name: w.name, description: w.description, steps: stepsOf(w) }, w.id).steps;   // turtles may have changed
+    const id = rid('r-', 4);
+    s.runInsert.run(id, w.id, w.name, g, JSON.stringify(steps), RUN_MESSAGES, Date.now());
+    ev('workflow', `Started the workflow ${w.name}: ${g.split('\n')[0].slice(0, 160)}`);
+    const r = await tryStart(s.runGet.get(id));
+    return { ok: true, run: id, ...r };
+  }
+
+  // All of a run's turtles at once, or none: free means no task, no other run, and not running a session of its own
+  async function tryStart(run) {
+    const steps = stepsOf(run);
+    const l = await sup({ op: 'list' });
+    const busy = [];
+    for (const st of steps) {
+      const tu = tt.get.get(st.turtle_id);
+      if (!tu) { await finish(run, 'cancelled', `${turtleName(st.turtle_id)} was deleted before the run could start`); return { waiting: [] }; }
+      const task = tt.active.get(tu.id, ...ACTIVE), other = reservedBy(tu.id);
+      const own = tu.instance_id && (l.vms || []).some((v) => v.instance === tu.instance_id);
+      if (task) busy.push(`${tu.name} (working on "${task.title}")`);
+      else if (other) busy.push(`${tu.name} (in the run "${other.name}")`);
+      else if (own) busy.push(`${tu.name} (its own session is open)`);
+    }
+    const fresh = s.runGet.get(run.id);
+    if (!fresh || fresh.state !== 'waiting') return { waiting: [] };
+    if (busy.length) {
+      const note = `Waiting for ${busy.join(', ')}`;
+      if (fresh.note !== note) { s.runNote.run(note, run.id); ev('workflow', `${run.name} is waiting in line: ${busy.join(', ')}`); }
+      return { waiting: busy };
+    }
+    s.runStart.run(Date.now(), run.id);
+    for (const st of steps) s.memInsert.run(run.id, st.turtle_id, st.key, I.newTaskId());
+    await startStep(s.runGet.get(run.id), 0, { kind: 'start' });
+    return { waiting: [] };
+  }
+
+  function handoffText(h) {
+    if (!h) return '';
+    const out = [];
+    if (h.repo) {
+      const dir = h.repo.split('/')[1];
+      out.push(`Code: ${h.repo}, branch ${h.branch}, commit ${h.commit} (checked by Box Turtle). Check out exactly this commit before you look at it:\n` +
+        `  git -C /work/${dir} fetch origin ${h.branch} && git -C /work/${dir} checkout ${h.commit}`);
+    }
+    if (h.files && h.files.length) {
+      out.push('Shared files: ' + h.files.map((f) => `${f.name} version ${f.version} (bt-artifact fetch ${f.name} ${f.version})`).join('; '));
+    }
+    return out.join('\n');
+  }
+
+  function stepMessage(run, idx, intro) {
+    const steps = stepsOf(run), st = steps[idx];
+    const lines = [`Workflow "${run.name}", step ${idx + 1} of ${steps.length}: ${st.title}`, '', `Goal of this run: ${run.goal}`];
+    if (st.instructions.trim()) lines.push('', 'What to do in this step:', st.instructions.trim());
+    if (intro.kind === 'handoff') lines.push('', `Hand-off from ${intro.from} (step ${intro.fromIdx + 1}: ${steps[intro.fromIdx].title}): ${intro.report}`);
+    if (intro.kind === 'rework') lines.push('', `${intro.from} sent the work back (round ${intro.round} of ${intro.max}): ${intro.report}`,
+      'Fix it, then hand off again with bt-task done (with the new commit, if it is code).');
+    if (intro.kind === 'retry') lines.push('', `The person asked you to do this step again.${intro.note ? ` Their note: ${intro.note}` : ''}`);
+    if (intro.kind === 'retry' && intro.previous) lines.push('', 'What you were given before:', intro.previous);
+    const ho = handoffText(intro.handoff);
+    if (ho) lines.push(ho);
+    lines.push('', idx + 1 < steps.length
+      ? `When this step is done: bt-task done "<summary>" with a hand-off for ${turtleName(steps[idx + 1].turtle_id)} (--repo/--branch/--commit for code you pushed, --file NAME for shared files).`
+      : 'When this step is done: bt-task done "<summary>". This is the last step.');
+    if (st.rework_to) {
+      const j = steps.findIndex((x) => x.key === st.rework_to);
+      lines.push(`If the work you received isn't right: bt-task rework "<exactly what must change>" sends it back to ${turtleName(steps[j].turtle_id)} (at most ${st.max_rounds} rounds; then the person decides).`);
+    }
+    lines.push('If you need the person: bt-task blocked "<what you need>". If it can\'t be done: bt-task failed "<why>".');
+    return lines.join('\n');
+  }
+
+  async function startStep(run, idx, intro) {
+    const st = stepsOf(run)[idx];
+    const mem = s.memGet.get(run.id, st.turtle_id);
+    const taskId = I.newTaskId();
+    const title = `${run.name}: ${st.title}`.slice(0, 120);
+    s.taskInsert.run(taskId, st.turtle_id, title, stepMessage(run, idx, intro), Date.now(), run.id, st.key, mem.session);
+    s.runCurrent.run(idx, run.id);
+    ev('workflow', `${run.name}: step ${idx + 1} "${st.title}" ${intro.kind === 'rework' ? 'goes back' : 'goes'} to ${turtleName(st.turtle_id)}`,
+      { turtle_id: st.turtle_id, task_id: taskId });
+    return deliverStep(tt.taskGet.get(taskId));
+  }
+
+  // Workspace and limits of a turtle in a run: a fresh workspace for this run, in the run's own shared-file group
+  async function launchCtx(run, tu, mem) {
+    const prof = q.profGet.get(tu.profile_id);
+    if (!prof) throw new WorkflowError(`${tu.name}'s profile no longer exists.`);
+    let iid = mem.instance_id;
+    if (iid) {
+      const l = await sup({ op: 'instance_list' });
+      if (!(l.instances || []).some((x) => x.id === iid)) iid = null;
+    }
+    if (!iid) {
+      const r = await sup({ op: 'instance_create', size_gb: prof.workspace_gb || P.DEFAULT_WORKSPACE_GB, group: run.id });
+      if (!r.ok) throw new WorkflowError(r.error || 'could not create the workspace', 502);
+      iid = r.instance.id;
+      s.memSetInstance.run(iid, run.id, tu.id);
+    }
+    const steps = stepsOf(run);
+    const me = steps.findIndex((x) => x.turtle_id === tu.id), st = steps[me];
+    const back = steps.filter((x) => x.rework_to === st.key).map((x) => turtleName(x.turtle_id));
+    const rework = [
+      st.rework_to ? `If the work you received isn't right, send it back: bt-task rework "<exactly what must change>" (to ${turtleName(steps.find((x) => x.key === st.rework_to).turtle_id)}).` : '',
+      back.length ? `${back.join(' and ')} may send your work back with what must change; it arrives here as your next task.` : '',
+    ].filter(Boolean).join(' ');
+    return { instance: iid, repos: st.repos, read_only: st.read_only, tools: st.tools,
+      workflow: { name: run.name, me: me + 1, peers: peersOf(run.id, tu.id), rework,
+        steps: steps.map((x, i) => ({ n: i + 1, title: x.title, turtle: turtleName(x.turtle_id) })) } };
+  }
+
+  const resumeNote = (run, task) => `Box Turtle: your turtle was restarted while you were working on "${task.title}" in the workflow "${run.name}". ` +
+    'Look at your workspace and continue where you left off; hand off with bt-task done when the step is finished.';
+
+  // Deliver a step: into the turtle's running conversation for this run, or by starting it in the run's workspace
+  async function deliverStep(task, rows, cols) {
+    const run = s.runGet.get(task.run_id);
+    if (!run || !LIVE.includes(run.state)) return { ok: false, error: 'This workflow run is not active.' };
+    const tu = tt.get.get(task.turtle_id);
+    const mem = s.memGet.get(run.id, tu.id);
+    const vm = await I.runningVm(tu);
+    if (vm && vm.instance === mem.instance_id && vm.task === mem.session && vm.state !== 'stopping') {
+      const mid = rid('m-', 6), text = `[bt:${mid}] ${task.message}`;
+      s.msgInsert.run(mid, run.id, null, tu.id, 'step', task.id, text, null, Date.now());
+      const put = await sup({ op: 'inbox_put', vm: vm.id, items: [{ id: mid, text }] });
+      if (put.ok) {
+        s.msgHanded.run(vm.id, mid);
+        s.taskInjected.run(Date.now(), vm.id, task.id);
+        ev('task', `${tu.name} got "${task.title}" in its running conversation`, { turtle_id: tu.id, task_id: task.id });
+        return { ok: true, id: vm.id, already_running: true };
+      }
+      s.msgSet.run('failed', null, put.error || 'could not hand it over', mid);
+    }
+    if (vm) {
+      if (vm.state === 'stopping' || vm.instance !== mem.instance_id) {   // let it finish stopping; the queue retries
+        tt.taskState.run('queued', null, task.id);
+        tt.enqueue.run(tu.id, task.id, rows || 40, cols || 140, Date.now(), 'no_slot');
+        return { ok: true, queued: true, reason: 'no_slot', message: `${tu.name} is stopping; the step starts right after.` };
+      }
+      await sup({ op: 'stop', id: vm.id });
+    }
+    let ctx;
+    try { ctx = await launchCtx(run, tu, mem); } catch (e) {
+      await pause(run, 'failed', `${tu.name} couldn't start "${task.title}": ${e.message}`);
+      return { ok: false, error: e.message };
+    }
+    tt.taskState.run('starting', null, task.id);
+    const assignment = { id: mem.session, task: task.id, title: task.title, message: '', resume: task.delivered === 1,
+      first: task.delivered ? resumeNote(run, task) : task.message, peers: peersOf(run.id, tu.id) };
+    const r = await I.launch(tu, rows, cols, assignment, ctx);
+    if (r.ok) {
+      ev('task', task.delivered ? `${tu.name} resumed "${task.title}"` : `${tu.name} started "${task.title}"`, { turtle_id: tu.id, task_id: task.id });
+      tt.taskStarted.run('working', Date.now(), r.id, task.id);
+      tt.dequeue.run(tu.id);
+      tt.runInsert.run(r.id, tu.name, 'task', task.title, 'running', Date.now());
+      return r;
+    }
+    if (I.QUEUE_REASONS.has(r.reason)) {
+      if (!tt.queuedFor.get(tu.id)) ev('task', `"${task.title}" is waiting for ${r.reason === 'memory' ? 'memory' : 'a free slot'} to start on ${tu.name}`, { turtle_id: tu.id, task_id: task.id });
+      tt.taskState.run('queued', null, task.id);
+      tt.enqueue.run(tu.id, task.id, rows || 40, cols || 140, Date.now(), r.reason);
+      return { ok: true, queued: true, reason: r.reason, message: r.error };
+    }
+    tt.taskState.run(task.delivered ? 'interrupted' : 'queued', `Couldn't start: ${r.error}`, task.id);
+    await pause(run, 'failed', `${tu.name} couldn't start "${task.title}": ${r.error}`);
+    return r;
+  }
+
+  // Start a run's turtle without a step to deliver (opened by the person, or woken for a message): idle in its session
+  async function startMember(turtleId, rows, cols) {
+    const m = s.memLive.get(turtleId);
+    if (!m) throw new WorkflowError('This turtle is not in a workflow run.', 409);
+    const run = s.runGet.get(m.run_id), tu = tt.get.get(turtleId);
+    const task = tt.active.get(turtleId, ...ACTIVE);
+    if (task && task.run_id === run.id && task.state !== 'blocked') return deliverStep(task, rows, cols);
+    const vm = await I.runningVm(tu);
+    if (vm) return { ok: false, error: `${tu.name} is already running`, running_id: vm.id };
+    let ctx;
+    try { ctx = await launchCtx(run, tu, m); } catch (e) { return { ok: false, error: e.message }; }
+    const assignment = { id: m.session, task: task ? task.id : null, title: run.name, message: '', resume: false, first: null,
+      peers: peersOf(run.id, tu.id) };
+    const r = await I.launch(tu, rows, cols, assignment, ctx);
+    if (r.ok) {
+      tt.dequeue.run(tu.id);
+      tt.runInsert.run(r.id, tu.name, 'task', task ? task.title : run.name, 'running', Date.now());
+      ev('turtle', `${tu.name} started in the workflow run ${run.name}`, { turtle_id: tu.id, task_id: task && task.id });
+      return r;
+    }
+    if (I.QUEUE_REASONS.has(r.reason)) {
+      tt.enqueue.run(tu.id, null, rows || 40, cols || 140, Date.now(), r.reason);
+      return { ok: true, queued: true, reason: r.reason, message: r.error };
+    }
+    return r;
+  }
+
+  // A report from a step (bt-task), already matched to its task by turtles.js
+  async function onReport(task, e) {
+    const run = s.runGet.get(task.run_id);
+    if (!run || !LIVE.includes(run.state)) return;
+    const steps = stepsOf(run), idx = steps.findIndex((x) => x.key === task.step_key), st = steps[idx];
+    const name = turtleName(task.turtle_id);
+    if (e.handoff) s.taskHandoff.run(JSON.stringify(e.handoff), task.id);
+    if (e.state === 'blocked') {
+      tt.taskState.run('blocked', e.message, task.id);
+      ev('task', `${name} needs you on "${task.title}": ${e.message}`, { level: 'attention', turtle_id: task.turtle_id, task_id: task.id });
+      return;
+    }
+    const finished = e.state === 'rework' ? 'returned' : e.state;
+    tt.taskFinish.run(finished, e.message, e.time || Date.now(), task.id);
+    tt.setDone.run(Date.now(), task.turtle_id);
+    if (e.state === 'done') {
+      ev('task', `${name} finished step ${idx + 1} "${st.title}": ${e.message}`, { turtle_id: task.turtle_id, task_id: task.id });
+      if (idx + 1 < steps.length) await startStep(run, idx + 1, { kind: 'handoff', from: name, fromIdx: idx, report: e.message, handoff: e.handoff });
+      else await finish(run, 'done', `${name}: ${e.message}`);
+    } else if (e.state === 'rework') {
+      const target = st.rework_to ? steps.findIndex((x) => x.key === st.rework_to) : -1;
+      const rounds = JSON.parse(run.rounds || '{}');
+      const n = (rounds[st.key] || 0) + 1;
+      if (target < 0) return pause(run, 'failed', `${name} sent the work back, but step ${idx + 1} has no step to send it to: ${e.message}`);
+      if (n > st.max_rounds) return pause(run, 'rounds', `${name} sent the work back again after ${st.max_rounds} round${st.max_rounds === 1 ? '' : 's'}: ${e.message}`);
+      rounds[st.key] = n;
+      s.runRounds.run(JSON.stringify(rounds), run.id);
+      ev('workflow', `${name} sent the work back to ${turtleName(steps[target].turtle_id)} (round ${n} of ${st.max_rounds}): ${e.message}`,
+        { turtle_id: task.turtle_id, task_id: task.id });
+      await startStep(s.runGet.get(run.id), target, { kind: 'rework', from: name, report: e.message, handoff: e.handoff, round: n, max: st.max_rounds });
+    } else {
+      ev('task', `${name} couldn't do "${task.title}": ${e.message}`, { level: 'problem', turtle_id: task.turtle_id, task_id: task.id });
+      await pause(run, 'failed', `${name} couldn't do step ${idx + 1} "${st.title}": ${e.message}`);
+    }
+  }
+
+  // A step's turtle stopped before reporting (stopped by you, the idle rule, or a crash): the run waits for you rather
+  // than restarting it on its own. Continue resumes the step in the same conversation.
+  function onStepInterrupted(task, note) {
+    const run = s.runGet.get(task.run_id);
+    if (!run || run.state !== 'running') return;
+    pause(run, 'failed', `${turtleName(task.turtle_id)} stopped before finishing "${task.title}"${note ? ` (${note})` : ''}. Continue resumes it.`);
+  }
+
+  async function pause(run, reason, text) {
+    s.runState.run('paused', reason, text, run.id);
+    ev('workflow', `${run.name} is paused for you: ${text}`, { level: 'attention' });
+  }
+
+  // The person continues a paused run: retry the step, allow one more round, or allow more messages
+  async function resume(runId, note) {
+    const run = s.runGet.get(runId);
+    if (!run || run.state !== 'paused') throw new WorkflowError('This run is not paused.');
+    const steps = stepsOf(run), tasks = s.tasksOfRun.all(run.id), last = tasks[tasks.length - 1];
+    const n = String(note || '').trim().slice(0, 4000);
+    s.runState.run('running', null, null, run.id);
+    ev('workflow', `${run.name} continues${n ? `: ${n}` : ''}`);
+    const fresh = s.runGet.get(run.id);
+    if (run.pause_reason === 'messages') { s.runBudget.run(RUN_MESSAGES, run.id); return { ok: true }; }
+    const active = tasks.find((k) => ACTIVE.includes(k.state));
+    if (active) return deliverStep(active);
+    if (run.pause_reason === 'rounds' && last && last.state === 'returned') {
+      const st = steps.find((x) => x.key === last.step_key);
+      const target = steps.findIndex((x) => x.key === st.rework_to);
+      const rounds = JSON.parse(run.rounds || '{}');
+      return startStep(fresh, target, { kind: 'rework', from: turtleName(last.turtle_id), report: last.report + (n ? `\nThe person adds: ${n}` : ''),
+        handoff: last.handoff ? JSON.parse(last.handoff) : null, round: (rounds[st.key] || 0) + 1, max: (rounds[st.key] || 0) + 1 });
+    }
+    const idx = last ? steps.findIndex((x) => x.key === last.step_key) : 0;
+    return startStep(fresh, Math.max(idx, 0), { kind: 'retry', note: n, previous: last ? last.message : '' });
+  }
+
+  async function finish(run, state, note) {
+    s.runFinish.run(state, Date.now(), note || null, run.id);
+    s.msgDropRun.run(run.id);
+    const members = s.memOfRun.all(run.id);
+    for (const k of s.tasksOfRun.all(run.id)) {
+      if (ACTIVE.includes(k.state)) tt.taskFinish.run('cancelled', null, Date.now(), k.id);
+    }
+    for (const m of members) { const qd = tt.queuedFor.get(m.turtle_id); if (qd) tt.dequeue.run(m.turtle_id); }
+    // The run is over: its turtles stop (a turtle whose terminal you have open keeps running until you leave it)
+    const l = await sup({ op: 'list' });
+    for (const m of members) {
+      const vm = (l.vms || []).find((v) => m.instance_id && v.instance === m.instance_id);
+      if (vm && (state === 'cancelled' || !vm.attached)) await sup({ op: 'stop', id: vm.id });
+    }
+    ev('workflow', state === 'done' ? `${run.name} is done: ${note}` : `${run.name} was ${state}${note ? `: ${note}` : ''}`,
+      { level: 'info' });
+  }
+
+  async function cancel(runId) {
+    const run = s.runGet.get(runId);
+    if (!run || !['waiting', ...LIVE].includes(run.state)) throw new WorkflowError('This run is not active.');
+    await finish(run, 'cancelled', 'cancelled by you');
+    return { ok: true };
+  }
+
+  // ---------- messages ----------
+  function notice(run, toTurtle, text) {
+    const mid = rid('m-', 6);
+    s.msgInsert.run(mid, run.id, null, toTurtle, 'notice', null, `[bt:${mid}] Box Turtle: ${text}`, text, Date.now());
+  }
+
+  async function collectMessages() {
+    const r = await sup({ op: 'message_events' });
+    for (const e of r.events || []) {
+      if (e.type === 'ack') {
+        const m = s.msgGet.get(e.id);
+        if (m && m.state !== 'delivered') {
+          s.msgSet.run('delivered', e.time || Date.now(), null, m.id);
+          if (m.kind === 'step' && m.task_id) s.taskDelivered.run(m.task_id);
+        }
+        continue;
+      }
+      const mem = e.instance ? s.memByInstance.get(e.instance) : null;
+      const from = mem ? tt.get.get(mem.turtle_id) : null;
+      const run = mem ? s.runGet.get(mem.run_id) : null;
+      if (e.type === 'refused') {
+        ev('workflow', `${from ? from.name : 'A turtle'} tried to message "${e.to}", who isn't in its workflow run: refused`,
+          { level: 'problem', turtle_id: from && from.id });
+        continue;
+      }
+      if (e.type !== 'send' || !from) continue;
+      if (!run || !LIVE.includes(run.state)) {
+        ev('workflow', `${from.name} sent a message after its workflow run ended: not delivered`, { level: 'problem', turtle_id: from.id });
+        continue;
+      }
+      // Membership is checked again here, against the run as central command knows it
+      const to = s.memOfRun.all(run.id).map((m) => tt.get.get(m.turtle_id))
+        .find((x) => x && x.id !== from.id && x.name.toLowerCase() === String(e.to || '').trim().toLowerCase());
+      if (!to) {
+        ev('workflow', `${from.name} tried to message "${e.to}", who isn't in the run ${run.name}: refused`, { level: 'problem', turtle_id: from.id });
+        notice(run, from.id, `your message to "${e.to}" was not delivered: they are not in this workflow run.`);
+        continue;
+      }
+      const step = stepsOf(run).find((x) => x.turtle_id === from.id);
+      const text = `[bt:${e.id}] Message from ${from.name} (${step ? step.title : 'workflow'}) in the workflow "${run.name}":\n${e.text}\n\n` +
+        `Reply with: bt-message send ${from.name} "<your reply>"`;
+      s.msgInsert.run(e.id, run.id, from.id, to.id, 'message', null, text, e.text, e.time || Date.now());
+      s.runMsgN.run(run.id);
+      ev('workflow', `${from.name} → ${to.name}: ${e.text.replace(/\s+/g, ' ').slice(0, 200)}`, { turtle_id: to.id });
+      const fresh = s.runGet.get(run.id);
+      if (fresh.state === 'running' && fresh.messages_n >= fresh.msg_budget) {
+        await pause(fresh, 'messages', `the turtles in this run have sent ${fresh.messages_n} messages. Continue to allow ${RUN_MESSAGES} more.`);
+      }
+    }
+  }
+
+  const waking = new Set();
+  async function deliverMessages() {
+    const queued = s.msgQueued.all();
+    if (!queued.length) return;
+    const l = await sup({ op: 'list' });
+    for (const m of queued) {
+      const run = s.runGet.get(m.run_id), tu = tt.get.get(m.to_turtle);
+      const mem = tu && s.memGet.get(run.id, tu.id);
+      if (!mem) { s.msgSet.run('failed', null, 'recipient left the run', m.id); continue; }
+      const vm = (l.vms || []).find((v) => mem.instance_id && v.instance === mem.instance_id && v.state !== 'stopping');
+      if (vm && vm.task === mem.session) {
+        const put = await sup({ op: 'inbox_put', vm: vm.id, items: [{ id: m.id, text: m.text }] });
+        if (put.ok) s.msgHanded.run(vm.id, m.id);
+        continue;
+      }
+      if (vm || waking.has(tu.id) || tt.queuedFor.get(tu.id)) continue;
+      // The recipient is stopped: start it in its run conversation (its step resumes, if it has one in progress)
+      waking.add(tu.id);
+      try {
+        const r = await startMember(tu.id);
+        if (r.ok && !r.queued && m.kind === 'message') ev('workflow', `Started ${tu.name} to deliver a message from ${turtleName(m.from_turtle)}`, { turtle_id: tu.id });
+        if (!r.ok && !r.running_id) {
+          s.msgSet.run('failed', null, r.error, m.id);
+          if (m.from_turtle) notice(run, m.from_turtle, `your message to ${tu.name} was not delivered: ${r.error}`);
+        }
+      } catch (e) {
+        s.msgSet.run('failed', null, String(e.message || e), m.id);
+      } finally { waking.delete(tu.id); }
+    }
+  }
+
+  // A VM stopped: messages it took but never put into the conversation go back in the queue (a few times at most).
+  // An unacknowledged step is not repeated this way: its task is interrupted and resumes with the full step.
+  function onVmEnded(vmId) {
+    for (const m of s.msgOnVm.all(vmId)) {
+      if (m.kind === 'step') { s.msgSet.run('failed', null, 'the turtle stopped first; the step is delivered again when it resumes', m.id); continue; }
+      if (m.attempts >= MSG_ATTEMPTS) {
+        s.msgSet.run('failed', null, `not taken after ${m.attempts} tries`, m.id);
+        const run = s.runGet.get(m.run_id);
+        if (m.from_turtle && run && LIVE.includes(run.state)) notice(run, m.from_turtle, `your message to ${turtleName(m.to_turtle)} could not be delivered.`);
+        continue;
+      }
+      s.msgRequeue.run(m.id);
+    }
+  }
+
+  async function tick() {
+    for (const run of s.runsWaiting.all()) {
+      try { await tryStart(run); } catch (e) { console.log(`BT-MGMT: run ${run.id} could not start: ${e.message}`); }
+    }
+    await deliverMessages();
+  }
+
+  // Run workspaces and shared files: deleted 7 days after the run ends; messages after 30 days (like Activity)
+  async function cleanup() {
+    for (const run of s.runsOld.all(Date.now() - KEEP_WS_MS)) {
+      const l = await sup({ op: 'list' });
+      const members = s.memOfRun.all(run.id);
+      if (members.some((m) => m.instance_id && (l.vms || []).some((v) => v.instance === m.instance_id))) continue;
+      for (const m of members) if (m.instance_id) await sup({ op: 'instance_delete', id: m.instance_id });
+      await sup({ op: 'artifact_delete', group: run.id });
+      s.memClearInstance.run(run.id);
+      s.runWsDeleted.run(run.id);
+      ev('workflow', `Deleted the workspaces and shared files of the run ${run.name} (ended a week ago)`);
+    }
+    s.msgPrune.run(Date.now() - KEEP_MSG_MS);
+  }
+
+  // ---------- views ----------
+  function stepView(w) {
+    return stepsOf(w).map((x, i) => ({ ...x, n: i + 1, turtle_name: turtleName(x.turtle_id) }));
+  }
+  function list() {
+    const runs = s.runsRecent.all();
+    return {
+      workflows: s.wfAll.all().map((w) => ({ id: w.id, name: w.name, description: w.description, steps: stepView(w),
+        active_run: (runs.find((r) => r.workflow_id === w.id && ['waiting', ...LIVE].includes(r.state)) || {}).id || null })),
+      runs: runs.map(runSummary),
+    };
+  }
+  function runSummary(r) {
+    return { id: r.id, workflow_id: r.workflow_id, name: r.name, goal: r.goal, state: r.state, current: r.current,
+      pause_reason: r.pause_reason, note: r.note, created: r.created, started: r.started, finished: r.finished,
+      steps: stepsOf(r).length };
+  }
+  async function runView(id, redact) {
+    const r = s.runGet.get(id);
+    if (!r) throw new WorkflowError('No such run.', 404);
+    const tasks = s.tasksOfRun.all(id);
+    const l = await sup({ op: 'list' });
+    const members = s.memOfRun.all(id);
+    const rounds = JSON.parse(r.rounds || '{}');
+    return { ...runSummary(r), messages_n: r.messages_n, msg_budget: r.msg_budget, ws_deleted: !!r.ws_deleted,
+      steps: stepView(r).map((st) => {
+        const mine = tasks.filter((k) => k.step_key === st.key);
+        const last = mine[mine.length - 1];
+        const mem = members.find((m) => m.turtle_id === st.turtle_id);
+        const vm = mem && mem.instance_id ? (l.vms || []).find((v) => v.instance === mem.instance_id) : null;
+        return { ...st, rounds: rounds[st.key] || 0, vm: vm ? { id: vm.id, state: vm.state } : null,
+          task: last ? { id: last.id, state: last.state, report: redact(last.report || ''), started: last.started, finished: last.finished,
+            handoff: last.handoff ? JSON.parse(last.handoff) : null } : null, tasks_n: mine.length };
+      }),
+      history: tasks.map((k) => ({ id: k.id, step_key: k.step_key, turtle_name: turtleName(k.turtle_id), state: k.state,
+        report: redact(k.report || ''), handoff: k.handoff ? JSON.parse(k.handoff) : null, created: k.created, finished: k.finished })),
+      messages: s.msgOfRun.all(id).filter((m) => m.kind !== 'step').map((m) => ({ id: m.id, kind: m.kind, from: m.from_turtle ? turtleName(m.from_turtle) : 'Box Turtle',
+        to: turtleName(m.to_turtle), text: redact(m.body || m.text), state: m.state, created: m.created, delivered: m.delivered, note: m.note })) };
+  }
+
+  function get(id) {
+    const w = s.wfGet.get(id);
+    if (!w) throw new WorkflowError('No such workflow.', 404);
+    return { id: w.id, name: w.name, description: w.description, steps: stepView(w) };
+  }
+
+  return { WorkflowError, list, get, save, remove, addExample, startRun, cancel, resume, runView,
+    reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
+    collectMessages, tick, cleanup, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS };
+};

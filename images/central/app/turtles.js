@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     }
   }
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'queue'").get()) db.exec('DROP TABLE queue');
+  // Workflow runs (#10, ADR 0022): a run's tasks share one Pi session per turtle and carry the hand-off they reported
+  const taskCols = db.prepare('PRAGMA table_info(tasks)').all().map((c) => c.name);
+  for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT']) {
+    if (!taskCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`);
+  }
+  let W = null;   // workflows.js, set after both exist (runs reserve turtles, use their own workspaces and sessions)
 
   const t = {
     all: db.prepare(`SELECT tu.*, p.name AS profile_name, p.role AS role FROM turtles tu LEFT JOIN profiles p ON p.id = tu.profile_id
@@ -40,6 +46,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     setDone: db.prepare('UPDATE turtles SET last_done = ? WHERE id = ?'),
     del: db.prepare('DELETE FROM turtles WHERE id = ?'),
     taskGet: db.prepare('SELECT * FROM tasks WHERE id = ?'),
+    // The task a report is about: a workflow turtle's session can carry several tasks over time (steps, rework)
+    activeBySession: db.prepare(`SELECT * FROM tasks WHERE (session = ? OR id = ?) AND state IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`),
     active: db.prepare(`SELECT * FROM tasks WHERE turtle_id = ? AND state IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`),
     history: db.prepare('SELECT * FROM tasks WHERE turtle_id = ? ORDER BY created DESC LIMIT 25'),
     taskInsert: db.prepare('INSERT INTO tasks (id, turtle_id, title, message, state, created) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -103,28 +111,41 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     return r.instance.id;
   }
 
-  async function launch(tu, rows, cols, assignment = null) {
+  // ctx (workflow runs): { instance, workflow (prompt section), repos, read_only, tools } narrows what the profile allows;
+  // it never widens it (the profile is the ceiling the owner approved)
+  async function launch(tu, rows, cols, assignment = null, ctx = null) {
     const prof = q.profGet.get(tu.profile_id);
     if (!prof) return { ok: false, error: "This turtle's profile no longer exists." };
-    const instance = await ensureInstance(tu, prof);
+    const instance = ctx ? ctx.instance : await ensureInstance(tu, prof);
     const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
-    const repos = P.reposOf(prof);
+    let repos = P.reposOf(prof), access = prof.github_access || 'write';
+    const settings = P.settingsOf(prof);
+    if (ctx) {
+      if (ctx.repos && ctx.repos.length) repos = repos.filter((r) => ctx.repos.includes(r));
+      if (ctx.read_only) access = 'read';
+      if (ctx.tools && ctx.tools.length) settings.tools = settings.tools.filter((x) => ctx.tools.includes(x));
+    }
     return sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
       rows: rows || 40, cols: cols || 140, files, instance, assignment,
-      profile: { id: prof.id, name: tu.name, append_system: P.composeSystem({ ...prof, name: tu.name }), agents_md: prof.agents_md || '',
-        settings: P.settingsOf(prof), github: repos.length ? { repos, access: prof.github_access || 'write' } : null } });
+      profile: { id: prof.id, name: tu.name, append_system: P.composeSystem({ ...prof, name: tu.name }, ctx && ctx.workflow),
+        agents_md: prof.agents_md || '', settings, github: repos.length ? { repos, access } : null } });
   }
 
+  // All workspaces of a turtle: its own, and one per workflow run it took part in
+  const instancesOf = (tu) => [tu.instance_id, ...(W ? W.instancesOf(tu.id) : [])].filter(Boolean);
+  const turtleByInstance = (iid) => (iid && (t.byInstance.get(iid) || (W && W.turtleByInstance(iid)))) || null;
   async function runningVm(tu) {
-    if (!tu.instance_id) return null;
+    const mine = instancesOf(tu);
+    if (!mine.length) return null;
     const l = await sup({ op: 'list' });
-    return (l.vms || []).find((v) => v.instance === tu.instance_id) || null;
+    return (l.vms || []).find((v) => mine.includes(v.instance)) || null;
   }
 
   // Start a turtle by hand. A turtle whose task was interrupted resumes that task (same Pi session).
   async function start(id, rows, cols) {
     const tu = t.get.get(id);
     if (!tu) throw new TurtleError('No such turtle.', 404);
+    if (W && W.reservedBy(id)) return W.startMember(id, rows, cols);   // a workflow turtle starts in its run
     const task = t.active.get(id, ...ACTIVE);
     if (task && task.state !== 'blocked') return deliver(task, rows, cols);
     const r = await launch(tu, rows, cols, task ? assignmentOf(task, true) : null);
@@ -140,6 +161,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
 
   // Deliver a task: (re)start the turtle in the task's own session; queue it when there's no room
   async function deliver(task, rows, cols) {
+    if (task.run_id && W) return W.deliverStep(task, rows, cols);
     const tu = t.get.get(task.turtle_id);
     const vm = await runningVm(tu);
     if (vm && vm.task === task.id) return { ok: true, id: vm.id, already_running: true };
@@ -171,6 +193,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     if (!tu) throw new TurtleError('No such turtle.', 404);
     const busy = t.active.get(id, ...ACTIVE);
     if (busy) throw new TurtleError(`${tu.name} is reserved for "${busy.title}" until it is done or cancelled.`, 409);
+    const run = W && W.reservedBy(id);
+    if (run) throw new TurtleError(`${tu.name} is reserved by the workflow run "${run.name}" until it ends or is cancelled.`, 409);
     const msg = String(message || '').trim();
     if (!msg || msg.length > 20000) throw new TurtleError('Describe the task (up to 20,000 characters).');
     const ttl = (String(title || '').trim() || msg.split('\n')[0]).slice(0, 120);
@@ -184,6 +208,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   async function cancel(taskId) {
     const task = t.taskGet.get(taskId);
     if (!task || !ACTIVE.includes(task.state)) throw new TurtleError('That task is not active.');
+    if (task.run_id && W) return W.cancel(task.run_id);   // a step can't be cancelled on its own: the run is
     t.taskFinish.run('cancelled', null, Date.now(), taskId);
     ev('task', `Cancelled "${task.title}" (${(t.get.get(task.turtle_id) || {}).name || 'turtle'})`, { turtle_id: task.turtle_id, task_id: taskId });
     const q1 = t.queuedFor.get(task.turtle_id);
@@ -197,6 +222,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const tu = t.get.get(id);
     if (!tu) throw new TurtleError('No such turtle.', 404);
     if (t.active.get(id, ...ACTIVE)) throw new TurtleError(`${tu.name} has an active task: cancel it first.`, 409);
+    const run = W && W.reservedBy(id);
+    if (run) throw new TurtleError(`${tu.name} is in the workflow run "${run.name}": cancel the run first.`, 409);
+    if (W && W.usedBy(id).length) throw new TurtleError(`${tu.name} is a step in the workflow "${W.usedBy(id)[0]}": remove it from the workflow first.`, 409);
     if (await runningVm(tu)) throw new TurtleError(`Stop ${tu.name} first.`, 409);
     if (tu.instance_id) {
       const r = await sup({ op: 'instance_delete', id: tu.instance_id });
@@ -212,8 +240,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   async function collectReports() {
     const r = await sup({ op: 'task_events' });
     for (const e of r.events || []) {
-      const task = t.taskGet.get(e.task);
+      const task = t.activeBySession.get(e.session || e.task, e.task || e.session, ...ACTIVE) || t.taskGet.get(e.task || '');
       if (!task || !['working', 'blocked', 'starting'].includes(task.state)) continue;
+      if (task.run_id && W) { await W.onReport(task, e); continue; }
       const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
       if (e.state === 'blocked') {
         t.taskState.run('blocked', e.message, task.id);
@@ -228,11 +257,13 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   }
   // Called when a VM's run ends: a task it was running is interrupted (resumable), not lost
   function vmEnded(vmId, note, instance) {
+    if (W) W.onVmEnded(vmId);
     const task = t.taskByVm.get(vmId);
-    const tu = instance ? t.byInstance.get(instance) : task ? t.get.get(task.turtle_id) : null;
+    const tu = instance ? turtleByInstance(instance) : task ? t.get.get(task.turtle_id) : null;
     if (task) {
       t.taskState.run('interrupted', note || 'The turtle stopped before the task was reported done.', task.id);
       ev('task', `${tu ? tu.name : 'A turtle'} stopped before finishing "${task.title}"${note ? ` (${note})` : ''}; Resume continues it`, { turtle_id: task.turtle_id, task_id: task.id });
+      if (task.run_id && W) W.onStepInterrupted(task, note);
     } else if (tu) {
       ev('turtle', `${tu.name} stopped${note ? `: ${note}` : ''}`, { turtle_id: tu.id });
     }
@@ -263,9 +294,13 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const l = await sup({ op: 'list' });
     const now = Date.now();
     // Only VMs still running the task that finished: a session you started yourself is never stopped by this rule
-    const candidates = (l.vms || []).map((v) => ({ v, tu: v.instance ? t.byInstance.get(v.instance) : null, k: v.task ? t.taskGet.get(v.task) : null }))
-      .filter(({ v, tu, k }) => tu && k && !v.attached && ['done', 'failed', 'cancelled'].includes(k.state) && now - (k.finished || now) >= DONE_GRACE_MS)
-      .sort((a, b) => a.k.finished - b.k.finished);
+    // A workflow turtle counts once nothing is active in its session and it has been quiet for the same 2 minutes.
+    const candidates = (l.vms || []).map((v) => ({ v, tu: turtleByInstance(v.instance),
+      k: v.task ? (t.activeBySession.get(v.task, v.task, ...ACTIVE) || t.taskGet.get(v.task)) : null }))
+      .filter(({ v, tu, k }) => tu && !v.attached && (
+        (k && ['done', 'failed', 'cancelled'].includes(k.state) && now - (k.finished || now) >= DONE_GRACE_MS) ||
+        (W && W.turtleByInstance(v.instance) && !(k && ACTIVE.includes(k.state)) && v.idle_s * 1000 >= DONE_GRACE_MS)))
+      .sort((a, b) => ((a.k && a.k.finished) || 0) - ((b.k && b.k.finished) || 0));
     if (candidates.length) {
       const { v, tu } = candidates[0];
       console.log(`BT-MGMT: stopping ${tu.name} (finished its task) to make room for queued work`);
@@ -276,15 +311,17 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
 
   // ---------- views ----------
   function view(tu, vms, queue) {
-    const vm = tu.instance_id ? vms.find((v) => v.instance === tu.instance_id) : null;
+    const mine = instancesOf(tu);
+    const vm = mine.length ? vms.find((v) => mine.includes(v.instance)) : null;
+    const run = W ? W.reservedBy(tu.id) : null;
     const task = t.active.get(tu.id, ...ACTIVE) || t.history.all(tu.id)[0] || null;
     const qd = queue.find((x) => x.turtle_id === tu.id);
     const vmState = vm ? vm.state : qd ? 'queued' : 'stopped';
     return { id: tu.id, name: tu.name, profile_id: tu.profile_id, profile_name: tu.profile_name, role: tu.role,
       vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot } : null,
-      vm_state: vmState, queued: qd ? qd.reason : null,
+      vm_state: vmState, queued: qd ? qd.reason : null, run: run ? { id: run.id, name: run.name, state: run.state } : null,
       task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, created: task.created,
-        started: task.started, finished: task.finished, active: ACTIVE.includes(task.state) } : null };
+        started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null } : null };
   }
   async function list() {
     const l = await sup({ op: 'list' });
@@ -297,9 +334,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const l = await sup({ op: 'list' });
     return { ...view(tu, l.vms || [], t.queued.all()), workspace_gb: (q.profGet.get(tu.profile_id) || {}).workspace_gb,
       tasks: t.history.all(id).map((k) => ({ id: k.id, title: k.title, message: k.message, state: k.state, report: k.report,
-        created: k.created, started: k.started, finished: k.finished })) };
+        created: k.created, started: k.started, finished: k.finished, run_id: k.run_id || null })) };
   }
-  const nameForInstance = (instance) => { const tu = instance && t.byInstance.get(instance); return tu ? { id: tu.id, name: tu.name } : null; };
+  const nameForInstance = (instance) => { const tu = turtleByInstance(instance); return tu ? { id: tu.id, name: tu.name } : null; };
 
   const st2 = {
     doneSince: db.prepare("SELECT count(*) AS n FROM tasks WHERE state = 'done' AND finished >= ?"),
@@ -314,6 +351,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   }
 
   return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, drain,
+    setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
     rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); const n = checkName(name, id); t.rename.run(n, id); ev('turtle', `Renamed ${tu.name} to ${n}`, { turtle_id: id }); return { ok: true }; },
     ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),
     nameForInstance, ACTIVE };

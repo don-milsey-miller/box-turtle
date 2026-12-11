@@ -86,7 +86,8 @@ function describeExpansion(e, access) {
 }
 
 // The instructions added to Pi's system prompt (APPEND_SYSTEM.md). Fresh context per task (D9); D6 rules.
-function composeSystem(row) {
+// wf (workflow runs, ADR 0022): { name, steps: [{ n, title, turtle }], me: step number, peers: [names], rework: text }
+function composeSystem(row, wf = null) {
   const sec = (title, body) => (body && body.trim() ? `\n## ${title}\n${body.trim()}\n` : '');
   const repos = reposOf(row);
   const access = row.github_access === 'read' ? 'read only' : 'read and write (branches and pull requests)';
@@ -97,11 +98,16 @@ function composeSystem(row) {
     + `
 ## Box Turtle rules (always apply)
 - You are a Box Turtle turtle: an AI agent with one role, running in your own virtual machine.
-- Each task starts with a fresh conversation. Don't rely on memory of earlier work: look things up in your workspace,
+${wf ? `- This workflow run is one conversation: your step, any work sent back to you and messages from the other
+  turtles all arrive here.
+- Your workspace is /work. It belongs to this run only: it started empty and nothing from your other work is in it.
+  /tmp is not kept. Your profile's input files are in /work/inputs.
+- Share files with the other turtles in this run: \`bt-artifact publish FILE\`; see theirs with \`bt-artifact list\`
+  and \`bt-artifact fetch NAME [VERSION]\`. Only this run's turtles see them.` : `- Each task starts with a fresh conversation. Don't rely on memory of earlier work: look things up in your workspace,
   your shared files and your repositories.
 - Your workspace is /work. It is kept between runs; /tmp is not. Your profile's input files are in /work/inputs.
 - Share files with the other turtles in your workflow: \`bt-artifact publish FILE\`; see theirs with \`bt-artifact list\`
-  and \`bt-artifact fetch NAME\`.
+  and \`bt-artifact fetch NAME\`.`}
 - Never push to or merge into a repository's main branch. Work on a new branch and open a pull request; a person
   reviews and merges it.
 - Try to solve problems yourself first. Ask the person only for what you can't get yourself: access, passwords,
@@ -110,6 +116,22 @@ function composeSystem(row) {
   \`bt-task blocked "<exactly what you need>"\` when only the person can unblock you, or
   \`bt-task failed "<why>"\` when it can't be done. The person sees these reports.
 - GitHub repositories you may use: ${repos.length ? `${repos.join(', ')} (${access}; cloned into /work)` : 'none'}.
+${wf ? workflowSection(wf) : ''}`;
+}
+
+function workflowSection(wf) {
+  return `
+## Your workflow: ${wf.name}
+Steps: ${wf.steps.map((x) => `${x.n}. ${x.title} (${x.turtle})`).join(' → ')}. You are step ${wf.me}.
+- Message another turtle in this run directly, in any direction, at any time, when it can answer something faster
+  than guessing: \`bt-message send NAME "message"\`. Its reply arrives in this conversation; keep working meanwhile if
+  you can. You can message: ${wf.peers.length ? wf.peers.join(', ') : 'nobody'}. Messages from them arrive here,
+  marked "Message from …"; answer them with bt-message. Ask the person only for what no turtle can answer.
+- When your step is done, hand off with your report, so the next turtle gets exactly what you made:
+  \`bt-task done "<summary>" --repo OWNER/NAME --branch BRANCH --commit <full SHA>\` for code you pushed
+  (git rev-parse HEAD), and \`--file NAME\` for each shared file the next turtle needs. Box Turtle checks them.
+- When you receive code, check out exactly the commit you were given before you look at it.${wf.rework ? `
+- ${wf.rework}` : ''}
 `;
 }
 

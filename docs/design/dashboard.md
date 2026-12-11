@@ -73,12 +73,17 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Errors appear next to the field, in words that say how to fix them.
 - Save, **Save and start**, Cancel. Changes apply at the next start.
 
-### Workflows (planned: #10, #11)
-- List of workflows; the selected one as steps with arrows, each step showing its task and turtle state; the
-  conditional return drawn as its own labelled line.
-- Selecting a step shows: profile, who it hands to when done, what happens if it gets stuck.
-- Run controls: start with a goal, pause. Empty state offers the example "Plan, build, test".
-- Turtles in one workflow share files and can message each other; nothing crosses between workflows.
+### Workflows (#10 built; visual editor #11)
+- **List** (built): each workflow as steps left to right with arrows and the send-back line ("If not right: back to
+  Build, at most 3 rounds, then ask me"); **Run…** asks for a goal; **Edit**. Empty state offers the example
+  "Plan, build, test". Below: recent runs with their state.
+- **Editor** (built as a form; #11 makes it visual): name, description, steps (turtle, step name, what to do,
+  send back to an earlier step and how many rounds, optionally narrower repositories, read only, fewer tools).
+- **Run page** (built): goal, state (Waiting in line, Running, Paused for you, Done, Cancelled), steps left to right
+  with each step's task state, report, hand-off and Open terminal; what it is waiting for or why it paused, with
+  **Continue** and **Cancel run**; every message between its turtles with its delivery state; the steps so far.
+- Planned (#11): drawing the workflow, selecting a step to see its profile and what happens if it gets stuck.
+- Turtles in one run share files and can message each other; nothing crosses between runs.
 
 ### Connections
 - One card per service: **ChatGPT subscription**, **GitHub**, **Backup repository** (planned, #14).

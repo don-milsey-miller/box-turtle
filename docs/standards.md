@@ -35,6 +35,10 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
   access to.
 - A turtle with an assigned task reports with `bt-task done "summary"`, `bt-task blocked "what you need"` or
   `bt-task failed "why"`. Box Turtle adds this rule to every turtle's instructions.
+- In a workflow run a turtle hands off with its report: `bt-task done "summary" --repo OWNER/NAME --branch BRANCH
+  --commit SHA` for code it pushed and `--file NAME[@VERSION]` for shared files; `bt-task rework "what must change"`
+  sends work back. It messages the other turtles of its run with `bt-message send NAME "message"`. Profiles must
+  allow the `bash` tool for a turtle to report or message at all.
 - Merging into `main` needs the owner's approval.
 
 ## Secrets

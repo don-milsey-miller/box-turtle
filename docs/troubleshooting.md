@@ -51,6 +51,17 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Self-test: "cannot reach the local network" fails | The firewall policy is missing or changed. Run `./onboard.sh` again (it re-applies the system step if needed) |
 | Self-test: local network check skipped | Box Turtle found no open port on your router to test against. The rule is still in place; it just couldn't be verified |
 
+## Workflows
+| Problem | Fix |
+|---|---|
+| Run says **Waiting in line** | One of its turtles is busy (a task, another run, or a session you opened). It starts by itself when all are free; the run page says who it waits for |
+| Run says **Paused for you** | Read why on the run page: a step failed, a turtle stopped before reporting, work was sent back more often than allowed, or the turtles sent 100 messages. **Continue** retries the step (or allows one more round, or more messages); add a note if it helps. **Cancel run** stops it |
+| "… is reserved by the workflow run …" | A run keeps its turtles until it ends. Wait, cancel the run, or use another turtle from the same profile |
+| "hand-off not accepted: …" (in a turtle's terminal) | The turtle gave a commit that isn't on GitHub or not on that branch, a short SHA, a repository it can't use, or a shared file it hasn't published. It reads the reason and tries again |
+| A message shows **Not delivered** | The run ended first, the recipient couldn't start, or it stopped three times before taking it. The sender is told in its conversation |
+| "… is a step in the workflow …" when deleting a turtle | Remove it from the workflow (or delete the workflow) first |
+| Disk use after many runs | Each turtle in a run gets its own workspace (10 GB reserved, little actually used); they're deleted 7 days after the run ends |
+
 ## Notifications and diagnostics
 | Problem | Fix |
 |---|---|

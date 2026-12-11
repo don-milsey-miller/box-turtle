@@ -17,12 +17,14 @@ COPY gh-wrapper.sh /usr/local/bin/gh
 COPY git-credential-bt.sh /usr/local/bin/git-credential-bt
 COPY bt-artifact.sh /usr/local/bin/bt-artifact
 COPY bt-task.sh /usr/local/bin/bt-task
+COPY bt-message.sh /usr/local/bin/bt-message
+COPY extensions/ /opt/turtle/extensions/
 COPY pre-push.sh /opt/turtle/git-hooks/pre-push
 WORKDIR /opt/turtle
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-fund --no-audit
 COPY init-turtle.sh /init-turtle.sh
-RUN chmod 755 /init-turtle.sh /usr/local/bin/gh /usr/local/bin/git-credential-bt /usr/local/bin/bt-artifact /usr/local/bin/bt-task /opt/turtle/git-hooks/pre-push && mkdir -p /work /agent \
+RUN chmod 755 /init-turtle.sh /usr/local/bin/gh /usr/local/bin/git-credential-bt /usr/local/bin/bt-artifact /usr/local/bin/bt-task /usr/local/bin/bt-message /opt/turtle/git-hooks/pre-push && mkdir -p /work /agent \
  && git config --system core.hooksPath /opt/turtle/git-hooks
 ENV PATH=/opt/turtle/node_modules/.bin:$PATH
 WORKDIR /work

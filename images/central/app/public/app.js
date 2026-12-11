@@ -11,23 +11,30 @@ async function api(path, body) {
 }
 
 // ---------- pages (left navigation, #hash routing) ----------
-const PAGES = ['overview', 'turtles', 'workflows', 'connections', 'activity', 'settings', 'terminal', 'turtle'];
-let currentTurtle = null;
+const PAGES = ['overview', 'turtles', 'workflows', 'connections', 'activity', 'settings', 'terminal', 'turtle', 'workflow', 'run'];
+const PARAM_PAGES = ['turtle', 'workflow', 'run'];   // #turtle/<id>, #workflow/<id|new>, #run/<id>
+let currentTurtle = null, currentWorkflow = null, currentRun = null;
 function showPage(name, focus = false) {
   let param = null;
-  if (name.startsWith('turtle/')) { param = decodeURIComponent(name.slice(7)); name = 'turtle'; }
-  if (!PAGES.includes(name) || (name === 'turtle' && !param)) name = 'overview';
+  const slash = name.indexOf('/');
+  if (slash > 0 && PARAM_PAGES.includes(name.slice(0, slash))) { param = decodeURIComponent(name.slice(slash + 1)); name = name.slice(0, slash); }
+  if (!PAGES.includes(name) || (PARAM_PAGES.includes(name) && !param)) name = 'overview';
   currentTurtle = name === 'turtle' ? param : null;
+  currentWorkflow = name === 'workflow' ? param : null;
+  currentRun = name === 'run' ? param : null;
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
   // Moving between pages puts keyboard and screen-reader focus on the new page's heading (not on first load)
   if (focus) { const h = document.querySelector(`#h-${name}`); if (h) h.focus(); }
-  const navName = ['turtle', 'terminal'].includes(name) ? 'turtles' : name;
+  const navName = ['turtle', 'terminal'].includes(name) ? 'turtles' : ['workflow', 'run'].includes(name) ? 'workflows' : name;
   document.querySelectorAll('.sidenav a[data-page]').forEach((a) => {
     if (a.dataset.page === navName) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
-  const hash = name === 'turtle' ? `#turtle/${encodeURIComponent(param)}` : `#${name}`;
+  const hash = PARAM_PAGES.includes(name) ? `#${name}/${encodeURIComponent(param)}` : `#${name}`;
   if (location.hash !== hash) history.replaceState(null, '', hash);
   if (name === 'turtle') refreshTurtleDetail();
+  if (name === 'workflows') refreshWorkflows();
+  if (name === 'workflow') openWorkflowEditor(param);
+  if (name === 'run') refreshRun();
   if (name === 'overview') refreshOverview();
   if (name === 'activity') loadActivity(true);
   if (name === 'settings') loadSettings();
@@ -261,7 +268,7 @@ $('#qa-new-profile').addEventListener('click', () => setTimeout(() => openProfil
 setInterval(() => { if ($('#page-overview').classList.contains('active')) refreshOverview(); }, 5000);
 
 // ---------- activity (#9) ----------
-const FILTERS = [['', 'All'], ['attention', 'Needs you'], ['problem', 'Problems'], ['task', 'Tasks'], ['turtle', 'Turtles'],
+const FILTERS = [['', 'All'], ['attention', 'Needs you'], ['problem', 'Problems'], ['task', 'Tasks'], ['workflow', 'Workflows'], ['turtle', 'Turtles'],
   ['connection', 'Connections'], ['profile', 'Profiles'], ['system', 'System']];
 let actFilter = '', actOldest = 0;
 function renderFilters() {
@@ -390,8 +397,8 @@ function handleAttention(s) {
 
 // ---------- turtles (named instances of profiles) and their tasks ----------
 const TASK_LABEL = { queued: 'Queued', starting: 'Starting', working: 'Working', blocked: 'Waiting for you', done: 'Done',
-  failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' };
-const TASK_KIND = { working: 'ok', starting: 'ok', blocked: 'warn', done: 'ok', failed: 'bad', interrupted: 'warn', queued: '', cancelled: '' };
+  failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled', returned: 'Sent back' };
+const TASK_KIND = { working: 'ok', starting: 'ok', blocked: 'warn', done: 'ok', failed: 'bad', interrupted: 'warn', queued: '', cancelled: '', returned: 'warn' };
 const VM_LABEL = { running: 'Running', starting: 'Starting', stopping: 'Stopping', stopped: 'Stopped', queued: 'Queued', failed: 'Failed' };
 let turtles = [];
 const lastSize = { rows: 40, cols: 140 };   // terminal size for turtles started without opening the terminal
@@ -454,7 +461,8 @@ async function refreshTurtleDetail() {
   setBadge($('#td-vm'), vmText(d), d.vm ? 'ok' : '');
   setBadge($('#td-task-state'), k ? TASK_LABEL[k.state] || k.state : 'None', k ? TASK_KIND[k.state] || '' : '');
   $('#td-actions').innerHTML = turtleButtons(d).replace(/<a class="small-link"[^>]*>Details<\/a>/, '')
-    + (active ? '' : ` <button class="small secondary" id="td-assign">Assign a task</button>`);
+    + (active || d.run ? '' : ` <button class="small secondary" id="td-assign">Assign a task</button>`);
+  $('#td-sub').innerHTML += d.run ? `<br>Reserved by the workflow run <a href="#run/${encodeURIComponent(d.run.id)}">${esc(d.run.name)}</a> until it ends or is cancelled.` : '';
   $('#td-attention').innerHTML = k && k.state === 'blocked'
     ? `<section class="card attention"><h2>${esc(d.name)} needs you</h2><p>${esc(k.report || '')}</p>
        <p class="hint">Answer in the terminal${d.vm ? '' : ' (choose Resume to start it again)'}; the turtle reports again when it can carry on.</p></section>` : '';
@@ -877,6 +885,247 @@ document.addEventListener('click', async (e) => {
     } catch (er) { $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
   }
 });
+// ---------- workflows (#10) ----------
+const RUN_LABEL = { waiting: 'Waiting in line', running: 'Running', paused: 'Paused for you', done: 'Done', cancelled: 'Cancelled' };
+const RUN_KIND = { waiting: '', running: 'ok', paused: 'warn', done: 'ok', cancelled: '' };
+let workflows = { workflows: [], runs: [] };
+function flowHtml(steps, compact) {
+  return `<ol class="flow${compact ? ' compact' : ''}">${steps.map((st) => {
+    const back = st.rework_to ? steps.find((x) => x.key === st.rework_to) : null;
+    return `<li><span class="step-n">Step ${st.n}</span><br><b>${esc(st.title)}</b> · ${esc(st.turtle_name)}
+      ${back ? `<div class="step-back">↩ If not right: back to ${esc(back.title)}, at most ${esc(st.max_rounds)} rounds, then ask me</div>` : ''}</li>`;
+  }).join('')}</ol>`;
+}
+async function refreshWorkflows() {
+  try { workflows = await api('/api/workflows'); } catch (e) { $('#wf-msg').className = 'msg bad'; $('#wf-msg').textContent = e.message; return; }
+  const w = workflows.workflows;
+  $('#wf-list').innerHTML = w.length ? w.map((x) => `<section class="card wf-card" aria-label="${esc(x.name)}">
+      <div class="card-head"><h2>${esc(x.name)}</h2><span class="card-actions">
+        ${x.active_run ? `<a class="small-link" href="#run/${encodeURIComponent(x.active_run)}">Open the current run</a>` : `<button class="small go wf-run" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Run…</button>`}
+        <a class="small-link" href="#workflow/${encodeURIComponent(x.id)}">Edit</a></span></div>
+      ${x.description ? `<p class="hint">${esc(x.description)}</p>` : ''}${flowHtml(x.steps, true)}</section>`).join('')
+    : `<section class="card empty"><p>No workflows yet. Add the example <b>Plan, build, test</b> (Planner → Developer → Tester,
+       and the Tester can send work back), or build your own with New workflow.</p></section>`;
+  $('#wf-example').hidden = w.some((x) => x.name.startsWith('Plan, build, test'));
+  const r = workflows.runs;
+  $('#wf-run-rows').innerHTML = r.length ? r.map((x) => `<tr><td><a href="#run/${encodeURIComponent(x.id)}"><b>${esc(x.name)}</b></a></td>
+      <td>${esc(x.goal.split('\n')[0].slice(0, 120))}</td>
+      <td><span class="badge ${RUN_KIND[x.state] || ''}">${esc(RUN_LABEL[x.state] || x.state)}</span>${x.state === 'waiting' && x.note ? `<br><span class="hint">${esc(x.note)}</span>` : ''}</td>
+      <td>${esc(when(x.started || x.created))}</td><td><a class="small-link" href="#run/${encodeURIComponent(x.id)}">Open</a></td></tr>`).join('')
+    : '<tr><td colspan="5" class="hint">No runs yet.</td></tr>';
+}
+setInterval(() => { if ($('#page-workflows').classList.contains('active')) refreshWorkflows(); }, 5000);
+$('#wf-example').addEventListener('click', async () => {
+  const m = $('#wf-msg'); m.className = 'msg'; m.textContent = 'Adding…';
+  try { await api('/api/workflows/example', {}); m.textContent = 'Added. Turtles were created from the example profiles where needed.'; refreshTurtles(); }
+  catch (e) { m.className = 'msg bad'; m.textContent = e.message; }
+  refreshWorkflows();
+});
+// ----- run dialog -----
+const rdialog = $('#run-dialog');
+let runWorkflow = null;
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button.wf-run');
+  if (!b) return;
+  runWorkflow = b.dataset.id;
+  $('#run-dialog-title').textContent = `Run ${b.dataset.name}`;
+  $('#run-form').reset(); $('#run-form-msg').textContent = '';
+  rdialog.showModal(); $('#run-form').goal.focus();
+});
+$('#run-dialog-cancel').addEventListener('click', () => rdialog.close());
+$('#run-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target, m = $('#run-form-msg');
+  m.className = 'msg'; m.textContent = '';
+  if (!f.goal.value.trim()) { m.className = 'msg bad'; m.textContent = 'Give the run a goal first.'; f.goal.focus(); return; }
+  try {
+    m.textContent = 'Starting…';
+    const r = await api(`/api/workflows/${encodeURIComponent(runWorkflow)}/run`, { goal: f.goal.value });
+    rdialog.close();
+    location.hash = `#run/${encodeURIComponent(r.run)}`;
+  } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
+});
+// ----- editor -----
+let editing = null;   // { id, steps: [...] }
+const profileOf = (tid) => { const tu = turtles.find((x) => x.id === tid); return tu && profiles.find((p) => p.id === tu.profile_id); };
+const profileTools = (p) => { try { return (typeof p.tools === 'string' ? JSON.parse(p.tools) : p.tools) || ['read', 'bash', 'edit', 'write']; } catch { return ['read', 'bash', 'edit', 'write']; } };
+const profileRepos = (p) => (p && p.github_repos ? String(p.github_repos).split('\n').filter(Boolean) : []);
+function stepEditor(st, i) {
+  const p = profileOf(st.turtle_id), repos = profileRepos(p), tools = p ? profileTools(p) : [];
+  const earlier = editing.steps.slice(0, i);
+  return `<section class="card step-edit" data-i="${i}" aria-label="Step ${i + 1}">
+    <div class="card-head"><h2>Step ${i + 1}</h2><span class="card-actions">
+      <button type="button" class="small secondary step-up" ${i ? '' : 'disabled'} aria-label="Move step ${i + 1} up">↑</button>
+      <button type="button" class="small secondary step-down" ${i < editing.steps.length - 1 ? '' : 'disabled'} aria-label="Move step ${i + 1} down">↓</button>
+      <button type="button" class="small step-remove" aria-label="Remove step ${i + 1}">Remove</button></span></div>
+    <div class="row">
+      <label>Turtle <select class="st-turtle">${turtles.length ? '' : '<option value="">No turtles yet</option>'}<option value="">Choose a turtle</option>${turtles.map((tu) =>
+        `<option value="${esc(tu.id)}" ${tu.id === st.turtle_id ? 'selected' : ''}>${esc(tu.name)} (${esc(tu.profile_name || '')})</option>`).join('')}</select></label>
+      <label>Step name <input class="st-title" maxlength="80" value="${esc(st.title || '')}" placeholder="e.g. Build"></label>
+    </div>
+    <label>What to do in this step <textarea class="st-instr" rows="3" maxlength="20000" placeholder="Added to the goal when this step starts">${esc(st.instructions || '')}</textarea></label>
+    <div class="row">
+      <label>If the work it received isn't right, send it back to <select class="st-back"><option value="">Nowhere (no sending back)</option>${earlier.map((x, j) =>
+        `<option value="${esc(x.key)}" ${x.key === st.rework_to ? 'selected' : ''}>Step ${j + 1}: ${esc(x.title || 'untitled')}</option>`).join('')}</select></label>
+      <label>At most <input class="st-rounds rounds" type="number" min="1" max="5" value="${esc(st.max_rounds || 3)}"> rounds, then ask me</label>
+    </div>
+    <details><summary>Narrow access for this step (optional)</summary>
+      <p class="hint">Unticked means everything the turtle's profile allows. A step can't add access.</p>
+      ${repos.length ? `<fieldset><legend>GitHub repositories</legend><div class="inline-group">${repos.map((r) => `<label class="inline"><input type="checkbox" class="st-repo" value="${esc(r)}" ${(st.repos || []).includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('')}
+        </div><label class="inline"><input type="checkbox" class="st-ro" ${st.read_only ? 'checked' : ''}> Read only in this step</label></fieldset>` : '<p class="hint">This turtle\'s profile has no GitHub repositories.</p>'}
+      <fieldset><legend>Tools</legend><div class="inline-group">${tools.map((t) => `<label class="inline"><input type="checkbox" class="st-tool" value="${esc(t)}" ${(st.tools || []).includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div></fieldset>
+    </details></section>`;
+}
+function readSteps() {
+  document.querySelectorAll('#we-steps .step-edit').forEach((el) => {
+    const st = editing.steps[Number(el.dataset.i)];
+    st.turtle_id = el.querySelector('.st-turtle').value; st.title = el.querySelector('.st-title').value;
+    st.instructions = el.querySelector('.st-instr').value; st.rework_to = el.querySelector('.st-back').value || null;
+    st.max_rounds = Number(el.querySelector('.st-rounds').value) || 3;
+    st.repos = [...el.querySelectorAll('.st-repo:checked')].map((x) => x.value);
+    const ro = el.querySelector('.st-ro'); st.read_only = !!(ro && ro.checked);
+    st.tools = [...el.querySelectorAll('.st-tool:checked')].map((x) => x.value);
+  });
+}
+function renderSteps() {
+  $('#we-steps').innerHTML = editing.steps.map(stepEditor).join('');
+}
+async function openWorkflowEditor(id) {
+  $('#we-msg').textContent = '';
+  await Promise.all([refreshTurtles(), refreshProfiles()]);
+  const f = $('#we-form');
+  if (id === 'new') {
+    editing = { id: null, steps: [{ key: 's1', title: '', instructions: '', max_rounds: 3 }] };
+    f.name.value = ''; f.description.value = '';
+    $('#h-workflow').textContent = 'New workflow'; $('#we-crumb').textContent = 'New'; $('#we-delete').hidden = true;
+  } else {
+    try {
+      const w = (await api(`/api/workflows/${encodeURIComponent(id)}`)).workflow;
+      editing = { id: w.id, steps: w.steps };
+      f.name.value = w.name; f.description.value = w.description || '';
+      $('#h-workflow').textContent = w.name; $('#we-crumb').textContent = w.name; $('#we-delete').hidden = false;
+    } catch (e) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = e.message; return; }
+  }
+  renderSteps();
+}
+let stepSeq = 100;
+$('#we-add').addEventListener('click', () => {
+  readSteps();
+  if (editing.steps.length >= 8) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = 'A workflow has at most 8 steps.'; return; }
+  let key; do { key = `s${++stepSeq}`; } while (editing.steps.some((x) => x.key === key));
+  editing.steps.push({ key, title: '', instructions: '', max_rounds: 3 });
+  renderSteps();
+  document.querySelector(`#we-steps .step-edit[data-i="${editing.steps.length - 1}"] .st-turtle`).focus();
+});
+$('#we-steps').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = Number(b.closest('.step-edit').dataset.i);
+  readSteps();
+  if (b.classList.contains('step-remove')) editing.steps.splice(i, 1);
+  else if (b.classList.contains('step-up') && i > 0) editing.steps.splice(i - 1, 0, editing.steps.splice(i, 1)[0]);
+  else if (b.classList.contains('step-down') && i < editing.steps.length - 1) editing.steps.splice(i + 1, 0, editing.steps.splice(i, 1)[0]);
+  else return;
+  // Sending back only goes to an earlier step: drop targets that are no longer earlier
+  editing.steps.forEach((st, j) => { if (st.rework_to && !editing.steps.slice(0, j).some((x) => x.key === st.rework_to)) st.rework_to = null; });
+  renderSteps();
+});
+$('#we-steps').addEventListener('change', (e) => {
+  if (e.target.classList.contains('st-turtle')) {   // the new turtle's profile decides what can be narrowed: redraw
+    readSteps();
+    const st = editing.steps[Number(e.target.closest('.step-edit').dataset.i)];
+    st.repos = []; st.tools = []; st.read_only = false;
+    renderSteps();
+    document.querySelector(`#we-steps .step-edit[data-i="${st && editing.steps.indexOf(st)}"] .st-turtle`)?.focus();
+  }
+});
+// A step's new name shows in the "send back to" choices of later steps, without redrawing (keeps focus and typing)
+$('#we-steps').addEventListener('input', (e) => {
+  if (!e.target.classList.contains('st-title')) return;
+  const i = Number(e.target.closest('.step-edit').dataset.i), key = editing.steps[i].key;
+  document.querySelectorAll(`#we-steps .st-back option[value="${key}"]`).forEach((o) => { o.textContent = `Step ${i + 1}: ${e.target.value || 'untitled'}`; });
+});
+$('#we-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  readSteps();
+  const f = e.target, m = $('#we-msg');
+  m.className = 'msg'; m.textContent = '';
+  const body = { name: f.name.value, description: f.description.value, steps: editing.steps };
+  try {
+    const r = await api(editing.id ? `/api/workflows/${encodeURIComponent(editing.id)}` : '/api/workflows', body);
+    m.textContent = 'Saved.';
+    location.hash = '#workflows';
+    return r;
+  } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
+});
+$('#we-delete').addEventListener('click', async () => {
+  if (!editing || !editing.id || !confirm('Delete this workflow? Its past runs stay in the list.')) return;
+  try { await api(`/api/workflows/${encodeURIComponent(editing.id)}/delete`, {}); location.hash = '#workflows'; }
+  catch (er) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = er.message; }
+});
+// ----- run page -----
+let run = null;
+function handoffHtml(h) {
+  if (!h) return '';
+  const parts = [];
+  if (h.repo) parts.push(`<a href="https://github.com/${esc(h.repo)}/commit/${esc(h.commit)}" target="_blank" rel="noopener">${esc(h.repo)}@${esc(h.commit.slice(0, 10))}</a> on ${esc(h.branch)}`);
+  if (h.files) parts.push(h.files.map((f) => `${esc(f.name)} v${esc(f.version)}`).join(', '));
+  return `<div class="hint">Hand-off: ${parts.join('; ')}</div>`;
+}
+async function refreshRun() {
+  if (!currentRun) return;
+  try { run = (await api(`/api/wf-runs/${encodeURIComponent(currentRun)}`)).run; }
+  catch (e) { $('#run-goal').textContent = e.message; return; }
+  const r = run;
+  $('#h-run').textContent = r.name; $('#run-crumb').textContent = `${r.name} (${when(r.created)})`;
+  $('#run-goal').textContent = `Goal: ${r.goal}`;
+  setBadge($('#run-state'), RUN_LABEL[r.state] || r.state, RUN_KIND[r.state] || '');
+  $('#run-meta').textContent = [r.started ? `started ${when(r.started)}` : '', r.finished ? `ended ${when(r.finished)}` : '',
+    `${r.messages_n} of ${r.msg_budget} messages`, r.ws_deleted ? 'workspaces deleted' : (r.finished ? 'workspaces kept 7 days' : '')].filter(Boolean).join(' · ');
+  const live = ['waiting', 'running', 'paused'].includes(r.state);
+  $('#run-actions').innerHTML = (r.state === 'paused' ? '<button class="small go" id="run-resume">Continue</button> ' : '')
+    + (live ? '<button class="small" id="run-cancel">Cancel run</button>' : '');
+  const blocked = r.steps.filter((st) => st.task && st.task.state === 'blocked');
+  $('#run-attention').innerHTML = (r.state === 'paused' ? `<section class="card attention"><h2>This run is paused for you</h2><p>${esc(r.note || '')}</p>
+      <p class="hint">Continue ${r.pause_reason === 'messages' ? 'allows more messages' : r.pause_reason === 'rounds' ? 'allows one more round' : 'tries the step again'} (you can add a note), or cancel the run.</p></section>` : '')
+    + (r.state === 'waiting' && r.note ? `<section class="card"><p>${esc(r.note)}. The run starts by itself when all its turtles are free.</p></section>` : '')
+    + blocked.map((st) => `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
+      <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
+  $('#run-steps').innerHTML = r.steps.map((st) => {
+    const back = st.rework_to ? r.steps.find((x) => x.key === st.rework_to) : null;
+    const k = st.task;
+    return `<li${r.state !== 'done' && r.current === st.n - 1 && live ? ' aria-current="step"' : ''}><span class="step-n">Step ${st.n}</span>
+      <br><b>${esc(st.title)}</b> · <a href="#turtle/${encodeURIComponent(st.turtle_id)}">${esc(st.turtle_name)}</a>
+      <br>${k ? `<span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>` : '<span class="badge">Not started</span>'}
+      ${st.vm ? ` <button class="small go attach" data-id="${esc(st.vm.id)}" data-label="${esc(st.turtle_name)}" data-turtle="${esc(st.turtle_id)}">Open terminal</button>` : ''}
+      ${k && k.report && k.state !== 'blocked' ? `<div class="hint">${esc(k.report.slice(0, 300))}</div>` : ''}
+      ${k ? handoffHtml(k.handoff) : ''}
+      ${back ? `<div class="step-back">↩ If not right: back to ${esc(back.title)} (round ${st.rounds} of ${st.max_rounds} used)</div>` : ''}</li>`;
+  }).join('');
+  $('#run-messages').innerHTML = r.messages.length ? r.messages.map((m) => `<div class="msg-row"><span class="hint">${esc(when(m.created))}</span>
+      <b>${esc(m.from)} → ${esc(m.to)}</b> <span class="badge ${m.state === 'delivered' ? 'ok' : m.state === 'failed' ? 'bad' : ''}">${esc({ queued: 'Waiting', handed: 'On its way', delivered: 'Delivered', failed: 'Not delivered' }[m.state] || m.state)}</span>
+      <pre>${esc(m.text)}</pre>${m.note && m.state === 'failed' ? `<span class="hint">${esc(m.note)}</span>` : ''}</div>`).join('')
+    : '<p class="hint">No messages yet. Turtles in a run can message each other with bt-message; every message is shown here.</p>';
+  $('#run-history').innerHTML = r.history.length ? r.history.map((k) => `<div class="msg-row"><b>${esc(r.steps.find((x) => x.key === k.step_key)?.title || k.step_key)}</b> · ${esc(k.turtle_name)}
+      <span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>
+      ${k.report ? `<div class="hint">${esc(k.report.slice(0, 300))}</div>` : ''}${handoffHtml(k.handoff)}</div>`).join('')
+    : '<p class="hint">Nothing yet.</p>';
+}
+setInterval(() => { if (currentRun) refreshRun(); }, 4000);
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button'); if (!b || !currentRun) return;
+  if (b.id === 'run-cancel') {
+    if (!confirm('Cancel this run? Its turtles are stopped and released. Their run workspaces are kept for 7 days.')) return;
+    try { await api(`/api/wf-runs/${encodeURIComponent(currentRun)}/cancel`, {}); } catch (er) { alert(er.message); }
+    refreshRun();
+  }
+  if (b.id === 'run-resume') {
+    const note = prompt('Continue the run. Add a note for the turtle (optional):', '');
+    if (note === null) return;
+    try { await api(`/api/wf-runs/${encodeURIComponent(currentRun)}/resume`, { note }); } catch (er) { alert(er.message); }
+    refreshRun();
+  }
+});
+
 showPage(location.hash.slice(1) || 'overview');
 refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub(); refreshTurtles();
 setInterval(refreshTurtles, 4000);

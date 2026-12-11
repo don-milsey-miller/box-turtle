@@ -6,7 +6,7 @@
 # Disks (found by ext4 label): bt-work (/work: an instance's durable workspace, or a job's scratch disk),
 # bt-secrets (read-only seed: access token, prompts, GitHub token, inputs/). /agent and /tmp are RAM.
 # Host channels over vsock (CID 2): 1025 model token, 1026 GitHub token, 1027 shared files (bt-artifact),
-# 1029 sign-in hand-back (sign-in VMs only). The host answers only the ports it opened for this VM.
+# 1028 task reports (bt-task), 1029 sign-in hand-back (sign-in VMs only), 1030 workflow messages (bt-message). The host answers only the ports it opened for this VM.
 # Clean stop: the host sends Ctrl+Alt+Del; this script stops Pi, unmounts /work and powers off.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /tmp
@@ -122,13 +122,20 @@ case "$(arg bt_mode)" in
     # the shell, so the task text is never interpreted.
     : > /tmp/pi-args
     if [ -s /agent/task.json ]; then
+      # Workflow runs: central command composes the first message (null: start idle in the session; messages follow)
       node -e '
         const t = JSON.parse(require("fs").readFileSync("/agent/task.json", "utf8"));
-        const first = t.resume
+        const first = "first" in t ? t.first : t.resume
           ? "Box Turtle: your turtle was restarted while you were working on this task. Look at your workspace and continue where you left off. Report with bt-task when you are done."
           : `Your task: ${t.title}\n\n${t.message}\n\nWhen it is done, run: bt-task done "<one-line summary>". If you need the person, run: bt-task blocked "<exactly what you need>". If you cannot do it, run: bt-task failed "<why>".`;
-        process.stdout.write(["--session-id", t.id, "--name", t.title.slice(0, 80), "--", first].join("\0") + "\0");
+        const args = ["--session-id", t.id, "--name", t.title.slice(0, 80)];
+        if (first) args.push("--", first);
+        process.stdout.write(args.join("\0") + "\0");
       ' > /tmp/pi-args 2>/dev/null || : > /tmp/pi-args
+      # Messages within a workflow run arrive through the Box Turtle extension
+      if grep -Eq '"run": *true' /agent/task.json; then
+        mkdir -p /agent/extensions && cp /opt/turtle/extensions/box-turtle-messages.ts /agent/extensions/
+      fi
       echo "BT: task $(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/agent/task.json","utf8")).id)' 2>/dev/null)"
     fi
     echo "BT: starting pi (/quit stops the VM)"
