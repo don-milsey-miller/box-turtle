@@ -74,20 +74,31 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 ## Workflows
 - **A workflow** is an ordered list of steps; each step is done by one turtle (one turtle per step) with optional
   instructions. A step may **narrow** what its turtle's profile allows (fewer repositories, read only, fewer tools),
-  never widen it. A later step can **send work back** to an earlier one, at most N rounds (1–5, default 3); then the
-  run pauses for you. The editor is a form for now; a visual editor is planned (#11). Current.
+  never widen it, and may be limited to messaging only some of the other turtles. A later step can **send work
+  back** to an earlier one, at most N rounds (1–5, default 3); then the run pauses for you. An **approval step**
+  (no turtle) makes the run wait for you. Current.
+- **Editor:** the steps drawn left to right with arrows and the send-back paths; select a step to change it in a
+  side panel that shows what it can do in three layers (always, from its profile, this step only), the effective
+  tools and repositories, and whether its turtle is free. Problems are flagged as you edit and block saving. Current.
 - **A run** starts a workflow with a goal. It **reserves all its turtles at once**, or waits in line until they are
   all free (a turtle with a task, in another run, or running a session of its own is busy); nothing running is
   interrupted. Reserved turtles stay reserved while stopped, until the run is done or cancelled. Current.
 - **Each turtle in a run** gets a fresh workspace for that run (its own workspace and earlier work are not there),
   the run's own shared files, one Pi conversation for the whole run, and its own GitHub tokens, revoked when its VM
-  stops. Run workspaces and shared files are deleted 7 days after the run ends. Current.
+  stops. Run workspaces and shared files are deleted 7 days after the run ends; **Delete run** removes a finished run and
+  everything it left at once. Current.
 - **Steps and hand-offs:** a turtle ends its step with `bt-task`. **done** starts the next step with a typed
   hand-off: code as repository + branch + exact commit (checked on GitHub; only the turtle's own repositories) and
   shared files pinned to a version. **rework** sends the work back. **failed**, or a turtle that stops before
   reporting, pauses the run for you; **Continue** retries (or allows one more round), **Cancel run** stops it. A step
   for a turtle that is already running arrives in its conversation; otherwise the turtle is started (or queued).
-  Current.
+  You can **pause** a run (its turtles stop; Continue picks the work up). Current.
+- **Approval before main (D6):** a run that handed off code always ends waiting for your approval. The run page
+  shows the pull request from the handed-off branch, the commit the turtles tested and whether the PR is still at
+  it, GitHub's merge status and the last step's outcome. **Approve and merge** merges that pull request through the
+  GitHub App, only into the default branch and only at exactly the tested commit (GitHub refuses otherwise); GitHub's
+  own branch rules still apply. **Send back** returns it to the step that made the code with your note; **Reject**
+  ends the run. Approval steps placed mid-run work the same way without merging. Turtles still can't merge. Current.
 - **Messages:** turtles in the same run message each other with `bt-message`, in any direction and at any time.
   Central command checks that both are in the same active run, delivers the message into the recipient's
   conversation (starting it if it was stopped) and records it; messages to anyone else are refused and recorded.

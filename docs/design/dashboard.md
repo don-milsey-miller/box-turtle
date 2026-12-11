@@ -73,16 +73,23 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Errors appear next to the field, in words that say how to fix them.
 - Save, **Save and start**, Cancel. Changes apply at the next start.
 
-### Workflows (#10 built; visual editor #11)
+### Workflows (built: #10, #11)
 - **List** (built): each workflow as steps left to right with arrows and the send-back line ("If not right: back to
   Build, at most 3 rounds, then ask me"); **Run…** asks for a goal; **Edit**. Empty state offers the example
   "Plan, build, test". Below: recent runs with their state.
-- **Editor** (built as a form; #11 makes it visual): name, description, steps (turtle, step name, what to do,
-  send back to an earlier step and how many rounds, optionally narrower repositories, read only, fewer tools).
+- **Editor** (built): the steps drawn left to right (arrows; send-back paths as labelled dashed curves); **+ Turtle
+  step**, **+ Your approval**; drag a step to move it. Selecting a step opens a side panel: turtle (with whether it is
+  free), step name, what to do; **Advanced**: send back to and rounds, who it can message, narrower repositories /
+  read only / tools; then "What this step can do" in three layers (Always, From the profile, This step only) and the
+  effective tools and GitHub access. Problems are listed under the flow and block saving. A flow wider than the
+  page scrolls sideways: the hidden edge fades, a line says "Scroll sideways to see every step", and the selected
+  (or, in a run, current) step is kept in view.
 - **Run page** (built): goal, state (Waiting in line, Running, Paused for you, Done, Cancelled), steps left to right
-  with each step's task state, report, hand-off and Open terminal; what it is waiting for or why it paused, with
-  **Continue** and **Cancel run**; every message between its turtles with its delivery state; the steps so far.
-- Planned (#11): drawing the workflow, selecting a step to see its profile and what happens if it gets stuck.
+  with each step's task state, report, hand-off, messages sent and received and Open terminal; what it is waiting for
+  or why it paused, with **Pause**, **Continue** and **Cancel run** (a finished run has **Delete run**: its workspaces,
+  shared files, messages and step history go at once); the approval panel (pull request, tested commit,
+  same commit?, GitHub's merge state, outcome; **Approve and merge**, **Send back** with a note, **Reject**); every
+  message between its turtles with its delivery state; the steps so far.
 - Turtles in one run share files and can message each other; nothing crosses between runs.
 
 ### Connections

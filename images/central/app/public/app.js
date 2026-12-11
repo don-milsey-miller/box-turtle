@@ -885,17 +885,68 @@ document.addEventListener('click', async (e) => {
     } catch (er) { $('#gh-msg').className = 'msg bad'; $('#gh-msg').textContent = er.message; }
   }
 });
-// ---------- workflows (#10) ----------
-const RUN_LABEL = { waiting: 'Waiting in line', running: 'Running', paused: 'Paused for you', done: 'Done', cancelled: 'Cancelled' };
-const RUN_KIND = { waiting: '', running: 'ok', paused: 'warn', done: 'ok', cancelled: '' };
+// ---------- workflows (#10, #11) ----------
+const RUN_LABEL = { waiting: 'Waiting in line', running: 'Running', paused: 'Paused for you', approval: 'Waiting for your approval',
+  done: 'Done', cancelled: 'Cancelled' };
+const RUN_KIND = { waiting: '', running: 'ok', paused: 'warn', approval: 'warn', done: 'ok', cancelled: '' };
 let workflows = { workflows: [], runs: [] };
-function flowHtml(steps, compact) {
-  return `<ol class="flow${compact ? ' compact' : ''}">${steps.map((st) => {
-    const back = st.rework_to ? steps.find((x) => x.key === st.rework_to) : null;
-    return `<li><span class="step-n">Step ${st.n}</span><br><b>${esc(st.title)}</b> · ${esc(st.turtle_name)}
-      ${back ? `<div class="step-back">↩ If not right: back to ${esc(back.title)}, at most ${esc(st.max_rounds)} rounds, then ask me</div>` : ''}</li>`;
-  }).join('')}</ol>`;
+
+// ----- the flow: steps left to right, arrows between them, send-back paths as dashed curves underneath -----
+let flowSeq = 0;
+function renderFlow(el, steps, { nodeHtml, tag = 'div', selected = null, current = -1, compact = false, draggable = false, label = 'Steps' } = {}) {
+  el.classList.toggle('compact', compact);
+  el._steps = steps;
+  el.innerHTML = `<ol class="flow-row" aria-label="${esc(label)}">${steps.map((st, i) => `<li><${tag} class="fnode${st.kind === 'approval' ? ' approval' : ''}${st.key === selected ? ' selected' : ''}${i === current ? ' current' : ''}${st._problem ? ' invalid' : ''}" data-key="${esc(st.key)}" data-i="${i}"${tag === 'button' ? ` type="button" aria-pressed="${st.key === selected}"` : ''}${draggable ? ' draggable="true"' : ''}>${nodeHtml(st, i)}</${tag}></li>`).join('')}</ol><svg class="flow-svg" aria-hidden="true"></svg>`;
+  const keep = el.scrollLeft;   // a redraw keeps the sideways scroll, then brings the selected or current step into view
+  drawEdges(el);
+  el.scrollLeft = keep;
+  const focus = el.querySelector('.fnode.selected') || el.querySelector('.fnode.current');
+  if (focus) {
+    const b = el.getBoundingClientRect(), n = focus.getBoundingClientRect();
+    if (n.right > b.right - 8) el.scrollLeft += n.right - b.right + 24;
+    else if (n.left < b.left + 8) el.scrollLeft -= b.left - n.left + 24;
+  }
+  flowEdgeHints(el);
 }
+function drawEdges(el) {
+  const steps = el._steps, svg = el.querySelector('svg.flow-svg'), nodes = [...el.querySelectorAll('.fnode')];
+  if (!svg || !nodes.length || !el.offsetParent) return;
+  const base = el.getBoundingClientRect(), sx = el.scrollLeft;
+  const r = nodes.map((n) => { const b = n.getBoundingClientRect(); return { l: b.left - base.left + sx, r: b.right - base.left + sx, t: b.top - base.top, b: b.bottom - base.top }; });
+  const bottom = Math.max(...r.map((x) => x.b)), mid = (r[0].t + bottom) / 2, id = `ah${++flowSeq}`;
+  const marker = (mid2, color) => `<marker id="${mid2}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(${color}); stroke: none"/></marker>`;
+  let d = `<defs>${marker(id, '--muted')}${marker(`${id}b`, '--warn')}</defs>`;
+  for (let i = 0; i + 1 < r.length; i++) d += `<path d="M${r[i].r + 3} ${mid} L${r[i + 1].l - 4} ${mid}" marker-end="url(#${id})"/>`;
+  let level = 0;
+  steps.forEach((st, i) => {
+    const j = st.rework_to ? steps.findIndex((x) => x.key === st.rework_to) : -1;
+    if (j < 0 || j >= i) return;
+    const x1 = (r[i].l + r[i].r) / 2, x2 = (r[j].l + r[j].r) / 2, depth = 24 + 22 * level++;
+    d += `<path class="back" d="M${x1} ${r[i].b + 2} C${x1} ${bottom + depth} ${x2} ${bottom + depth} ${x2} ${r[j].b + 4}" marker-end="url(#${id}b)"/>`
+      + `<text x="${(x1 + x2) / 2}" y="${bottom + depth * 0.75 + 14}" text-anchor="middle">↩ back to ${esc(steps[j].title || `step ${j + 1}`)}, at most ${esc(st.max_rounds)} rounds, then ask me</text>`;
+  });
+  el.style.paddingBottom = level ? `${30 + 22 * level}px` : '4px';
+  svg.setAttribute('width', 0);   // measure without the overlay, or it never lets the flow get narrower
+  svg.setAttribute('width', el.scrollWidth); svg.setAttribute('height', bottom + 48 + 22 * level);
+  svg.innerHTML = d;
+  flowEdgeHints(el);
+  if (!el._scrollHint) { el._scrollHint = true; el.addEventListener('scroll', () => flowEdgeHints(el), { passive: true }); }
+}
+// Steps hidden off either side: fade that edge and say so (overlay scrollbars are easy to miss)
+function flowEdgeHints(el) {
+  const more = el.scrollWidth - el.clientWidth > 2;
+  el.classList.toggle('more-left', more && el.scrollLeft > 2);
+  el.classList.toggle('more-right', more && el.scrollLeft + el.clientWidth < el.scrollWidth - 2);
+  let note = el.nextElementSibling;
+  if (!note || !note.classList.contains('flow-more')) {
+    if (!more) return;
+    note = document.createElement('p'); note.className = 'flow-more'; el.after(note);
+  }
+  note.hidden = !more;
+  note.textContent = 'Scroll sideways to see every step.';
+}
+window.addEventListener('resize', () => document.querySelectorAll('.flowview').forEach((el) => el._steps && drawEdges(el)));
+
 async function refreshWorkflows() {
   try { workflows = await api('/api/workflows'); } catch (e) { $('#wf-msg').className = 'msg bad'; $('#wf-msg').textContent = e.message; return; }
   const w = workflows.workflows;
@@ -903,9 +954,13 @@ async function refreshWorkflows() {
       <div class="card-head"><h2>${esc(x.name)}</h2><span class="card-actions">
         ${x.active_run ? `<a class="small-link" href="#run/${encodeURIComponent(x.active_run)}">Open the current run</a>` : `<button class="small go wf-run" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Run…</button>`}
         <a class="small-link" href="#workflow/${encodeURIComponent(x.id)}">Edit</a></span></div>
-      ${x.description ? `<p class="hint">${esc(x.description)}</p>` : ''}${flowHtml(x.steps, true)}</section>`).join('')
+      ${x.description ? `<p class="hint">${esc(x.description)}</p>` : ''}<div class="flowview" data-wf="${esc(x.id)}"></div></section>`).join('')
     : `<section class="card empty"><p>No workflows yet. Add the example <b>Plan, build, test</b> (Planner → Developer → Tester,
        and the Tester can send work back), or build your own with New workflow.</p></section>`;
+  for (const x of w) {
+    renderFlow(document.querySelector(`#wf-list .flowview[data-wf="${x.id}"]`), x.steps, { compact: true, label: `Steps of ${x.name}`,
+      nodeHtml: (st) => `<span class="step-n">Step ${st.n}</span><span class="t">${esc(st.title)}</span><span class="sub">${st.kind === 'approval' ? 'You approve' : esc(st.turtle_name)}</span>` });
+  }
   $('#wf-example').hidden = w.some((x) => x.name.startsWith('Plan, build, test'));
   const r = workflows.runs;
   $('#wf-run-rows').innerHTML = r.length ? r.map((x) => `<tr><td><a href="#run/${encodeURIComponent(x.id)}"><b>${esc(x.name)}</b></a></td>
@@ -921,16 +976,44 @@ $('#wf-example').addEventListener('click', async () => {
   catch (e) { m.className = 'msg bad'; m.textContent = e.message; }
   refreshWorkflows();
 });
-// ----- run dialog -----
+
+// ----- availability and effective access (shown in the editor and before a run) -----
+const profileOf = (tid) => { const tu = turtles.find((x) => x.id === tid); return tu && profiles.find((p) => p.id === tu.profile_id); };
+const profileTools = (p) => { try { return (typeof p.tools === 'string' ? JSON.parse(p.tools) : p.tools) || ['read', 'bash', 'edit', 'write']; } catch { return ['read', 'bash', 'edit', 'write']; } };
+const profileRepos = (p) => (p && p.github_repos ? String(p.github_repos).split('\n').filter(Boolean) : []);
+function availability(tid, ownWorkflow = null) {
+  const tu = turtles.find((x) => x.id === tid);
+  if (!tu) return { free: false, text: 'deleted' };
+  if (tu.run) return { free: false, text: `in the run "${tu.run.name}"`, run: tu.run, own: ownWorkflow && tu.run.name === ownWorkflow };
+  if (tu.task && tu.task.active) return { free: false, text: `working on "${tu.task.title}"` };
+  if (tu.vm) return { free: false, text: 'running a session of its own' };
+  return { free: true, text: 'free' };
+}
+function effective(st) {
+  const p = profileOf(st.turtle_id);
+  if (!p) return null;
+  let repos = profileRepos(p), access = p.github_access === 'read' ? 'read' : 'write', tools = profileTools(p);
+  if (st.repos && st.repos.length) repos = repos.filter((x) => st.repos.includes(x));
+  if (st.read_only) access = 'read';
+  if (st.tools && st.tools.length) tools = tools.filter((x) => st.tools.includes(x));
+  return { profile: p, repos, access, tools };
+}
+const ghText = (repos, access) => (repos.length ? `${repos.join(', ')} (${access === 'read' ? 'read only' : 'read and write'})` : 'no repositories');
+
+// ----- run dialog: checks before a run starts -----
 const rdialog = $('#run-dialog');
 let runWorkflow = null;
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   const b = e.target.closest('button.wf-run');
   if (!b) return;
   runWorkflow = b.dataset.id;
   $('#run-dialog-title').textContent = `Run ${b.dataset.name}`;
-  $('#run-form').reset(); $('#run-form-msg').textContent = '';
+  $('#run-form').reset(); $('#run-form-msg').textContent = ''; $('#run-dialog-check').innerHTML = '';
   rdialog.showModal(); $('#run-form').goal.focus();
+  await refreshTurtles();
+  const w = workflows.workflows.find((x) => x.id === runWorkflow);
+  const notes = w ? w.steps.filter((st) => st.kind !== 'approval').map((st) => ({ st, a: availability(st.turtle_id) })).filter((x) => !x.a.free) : [];
+  $('#run-dialog-check').innerHTML = notes.map(({ st, a }) => `<li>${esc(st.turtle_name)} is ${esc(a.text)}${a.text === 'deleted' ? ': edit the workflow first' : ': the run will wait in line for it'}</li>`).join('');
 });
 $('#run-dialog-cancel').addEventListener('click', () => rdialog.close());
 $('#run-form').addEventListener('submit', async (e) => {
@@ -945,116 +1028,201 @@ $('#run-form').addEventListener('submit', async (e) => {
     location.hash = `#run/${encodeURIComponent(r.run)}`;
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
 });
-// ----- editor -----
-let editing = null;   // { id, steps: [...] }
-const profileOf = (tid) => { const tu = turtles.find((x) => x.id === tid); return tu && profiles.find((p) => p.id === tu.profile_id); };
-const profileTools = (p) => { try { return (typeof p.tools === 'string' ? JSON.parse(p.tools) : p.tools) || ['read', 'bash', 'edit', 'write']; } catch { return ['read', 'bash', 'edit', 'write']; } };
-const profileRepos = (p) => (p && p.github_repos ? String(p.github_repos).split('\n').filter(Boolean) : []);
-function stepEditor(st, i) {
-  const p = profileOf(st.turtle_id), repos = profileRepos(p), tools = p ? profileTools(p) : [];
-  const earlier = editing.steps.slice(0, i);
-  return `<section class="card step-edit" data-i="${i}" aria-label="Step ${i + 1}">
-    <div class="card-head"><h2>Step ${i + 1}</h2><span class="card-actions">
-      <button type="button" class="small secondary step-up" ${i ? '' : 'disabled'} aria-label="Move step ${i + 1} up">↑</button>
-      <button type="button" class="small secondary step-down" ${i < editing.steps.length - 1 ? '' : 'disabled'} aria-label="Move step ${i + 1} down">↓</button>
-      <button type="button" class="small step-remove" aria-label="Remove step ${i + 1}">Remove</button></span></div>
-    <div class="row">
-      <label>Turtle <select class="st-turtle">${turtles.length ? '' : '<option value="">No turtles yet</option>'}<option value="">Choose a turtle</option>${turtles.map((tu) =>
-        `<option value="${esc(tu.id)}" ${tu.id === st.turtle_id ? 'selected' : ''}>${esc(tu.name)} (${esc(tu.profile_name || '')})</option>`).join('')}</select></label>
-      <label>Step name <input class="st-title" maxlength="80" value="${esc(st.title || '')}" placeholder="e.g. Build"></label>
-    </div>
-    <label>What to do in this step <textarea class="st-instr" rows="3" maxlength="20000" placeholder="Added to the goal when this step starts">${esc(st.instructions || '')}</textarea></label>
-    <div class="row">
-      <label>If the work it received isn't right, send it back to <select class="st-back"><option value="">Nowhere (no sending back)</option>${earlier.map((x, j) =>
-        `<option value="${esc(x.key)}" ${x.key === st.rework_to ? 'selected' : ''}>Step ${j + 1}: ${esc(x.title || 'untitled')}</option>`).join('')}</select></label>
-      <label>At most <input class="st-rounds rounds" type="number" min="1" max="5" value="${esc(st.max_rounds || 3)}"> rounds, then ask me</label>
-    </div>
-    <details><summary>Narrow access for this step (optional)</summary>
-      <p class="hint">Unticked means everything the turtle's profile allows. A step can't add access.</p>
-      ${repos.length ? `<fieldset><legend>GitHub repositories</legend><div class="inline-group">${repos.map((r) => `<label class="inline"><input type="checkbox" class="st-repo" value="${esc(r)}" ${(st.repos || []).includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('')}
-        </div><label class="inline"><input type="checkbox" class="st-ro" ${st.read_only ? 'checked' : ''}> Read only in this step</label></fieldset>` : '<p class="hint">This turtle\'s profile has no GitHub repositories.</p>'}
-      <fieldset><legend>Tools</legend><div class="inline-group">${tools.map((t) => `<label class="inline"><input type="checkbox" class="st-tool" value="${esc(t)}" ${(st.tools || []).includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div></fieldset>
-    </details></section>`;
-}
-function readSteps() {
-  document.querySelectorAll('#we-steps .step-edit').forEach((el) => {
-    const st = editing.steps[Number(el.dataset.i)];
-    st.turtle_id = el.querySelector('.st-turtle').value; st.title = el.querySelector('.st-title').value;
-    st.instructions = el.querySelector('.st-instr').value; st.rework_to = el.querySelector('.st-back').value || null;
-    st.max_rounds = Number(el.querySelector('.st-rounds').value) || 3;
-    st.repos = [...el.querySelectorAll('.st-repo:checked')].map((x) => x.value);
-    const ro = el.querySelector('.st-ro'); st.read_only = !!(ro && ro.checked);
-    st.tools = [...el.querySelectorAll('.st-tool:checked')].map((x) => x.value);
+
+// ----- editor: the flow on the left, the selected step on the right -----
+let editing = null, selectedKey = null, advOpen = false, stepSeq = 100, dragKey = null;
+function newKey() { let k; do { k = `s${++stepSeq}`; } while (editing.steps.some((x) => x.key === k)); return k; }
+function editProblems() {
+  const out = [], seen = new Set(), steps = editing.steps;
+  steps.forEach((st, i) => {
+    st._problem = null;
+    if (st.kind === 'approval') { if (i === 0) st._problem = 'an approval needs a turtle step before it'; }
+    else if (!st.turtle_id) st._problem = 'choose a turtle';
+    else if (!turtles.some((x) => x.id === st.turtle_id)) st._problem = 'its turtle was deleted';
+    else if (seen.has(st.turtle_id)) st._problem = 'this turtle already has a step';
+    if (st.turtle_id) seen.add(st.turtle_id);
+    if (st.rework_to && !steps.slice(0, i).some((x) => x.key === st.rework_to && x.kind !== 'approval')) st.rework_to = null;
+    if (st._problem) out.push(`Step ${i + 1}: ${st._problem}.`);
   });
+  if (!steps.some((x) => x.kind !== 'approval')) out.push('Add at least one turtle step.');
+  return out;
 }
-function renderSteps() {
-  $('#we-steps').innerHTML = editing.steps.map(stepEditor).join('');
+function editNode(st, i) {
+  if (st.kind === 'approval') return `<span class="step-n">Step ${i + 1}</span><span class="t">${esc(st.title || 'Your approval')}</span>
+    <span class="sub">You approve before the run goes on${i === editing.steps.length - 1 ? '; with code: approve and merge' : ''}</span>`;
+  const tu = turtles.find((x) => x.id === st.turtle_id), a = st.turtle_id ? availability(st.turtle_id) : null, eff = effective(st);
+  return `<span class="step-n">Step ${i + 1}</span><span class="t">${esc(st.title || (tu ? tu.name : 'New step'))}</span>
+    <span class="sub">${tu ? esc(tu.name) : 'No turtle chosen'}${a ? ` · <span class="${a.free ? '' : 'warn-text'}">${esc(a.free ? 'free' : 'busy')}</span>` : ''}</span>
+    ${eff ? `<span class="sub">Tools: ${esc(eff.tools.join(', ') || 'none')}<br>GitHub: ${esc(eff.repos.length ? `${eff.repos.length} (${eff.access === 'read' ? 'read only' : 'read and write'})` : 'none')}</span>` : ''}
+    ${st._problem ? `<span class="sub msg bad">${esc(st._problem)}</span>` : ''}`;
+}
+function renderEditor(focusKey = null) {
+  const problems = editProblems();
+  $('#we-problems').innerHTML = problems.map((p) => `<li>${esc(p)}</li>`).join('');
+  renderFlow($('#we-flow'), editing.steps, { tag: 'button', selected: selectedKey, draggable: true, nodeHtml: editNode, label: 'Steps (select one to change it)' });
+  renderPanel();
+  if (focusKey) document.querySelector(`#we-flow .fnode[data-key="${focusKey}"]`)?.focus();
+}
+function renderPanel() {
+  const steps = editing.steps, i = steps.findIndex((x) => x.key === selectedKey), st = steps[i];
+  const panel = $('#we-panel');
+  if (!st) { panel.innerHTML = '<p class="hint">Select a step to change it.</p>'; return; }
+  const moves = `<div class="dialog-actions" style="position: static"><button type="button" class="small secondary" id="sp-left" ${i ? '' : 'disabled'}>← Earlier</button>
+    <button type="button" class="small secondary" id="sp-right" ${i < steps.length - 1 ? '' : 'disabled'}>Later →</button>
+    <button type="button" class="small" id="sp-remove">Remove step</button></div>`;
+  if (st.kind === 'approval') {
+    panel.innerHTML = `<h2>Step ${i + 1}: your approval</h2>
+      <p class="hint">The run waits here for you. You see what the step before handed off (and the pull request, if it is code) and
+        choose Approve, Send back or Reject. At the end of a run, Approve merges the tested pull request into main.</p>
+      <label>Step name <input id="sp-title" maxlength="80" value="${esc(st.title || 'Your approval')}"></label>
+      <label>Note for yourself <textarea id="sp-instr" rows="3" maxlength="2000" placeholder="What to look at before approving">${esc(st.instructions || '')}</textarea></label>${moves}`;
+    return;
+  }
+  const others = steps.filter((x, j) => j !== i && x.kind !== 'approval');
+  const earlier = steps.slice(0, i).filter((x) => x.kind !== 'approval');
+  const p = profileOf(st.turtle_id), repos = profileRepos(p), tools = p ? profileTools(p) : [], eff = effective(st);
+  const a = st.turtle_id ? availability(st.turtle_id) : null;
+  const narrowed = [st.repos && st.repos.length ? `repositories: ${st.repos.join(', ')}` : '', st.read_only ? 'read only' : '',
+    st.tools && st.tools.length ? `tools: ${st.tools.join(', ')}` : '', st.talk_to && st.talk_to.length ? `messages only ${st.talk_to.map((k) => (steps.find((x) => x.key === k) || {}).title).join(', ')}` : ''].filter(Boolean);
+  panel.innerHTML = `<h2>Step ${i + 1}${st.title ? `: ${esc(st.title)}` : ''}</h2>
+    <label>Turtle <select id="sp-turtle"><option value="">Choose a turtle</option>${turtles.map((tu) => { const av = availability(tu.id);
+      return `<option value="${esc(tu.id)}" ${tu.id === st.turtle_id ? 'selected' : ''}>${esc(tu.name)} (${esc(tu.profile_name || '')})${av.free ? '' : ` · busy: ${esc(av.text)}`}</option>`; }).join('')}</select></label>
+    ${a ? `<p class="hint">${a.free ? 'Free now.' : `Busy now: ${esc(a.text)}. A run waits in line until it is free; nothing it is doing is interrupted.`}</p>` : ''}
+    <label>Step name <input id="sp-title" maxlength="80" value="${esc(st.title || '')}" placeholder="e.g. Build"></label>
+    <label>What to do in this step <textarea id="sp-instr" rows="4" maxlength="20000" placeholder="Added to the goal when this step starts">${esc(st.instructions || '')}</textarea></label>
+    <details id="sp-adv" ${advOpen ? 'open' : ''}><summary>Advanced</summary>
+      <label>If the work it received isn't right, send it back to <select id="sp-back"><option value="">Nowhere</option>${earlier.map((x) =>
+        `<option value="${esc(x.key)}" ${x.key === st.rework_to ? 'selected' : ''}>Step ${steps.indexOf(x) + 1}: ${esc(x.title || 'untitled')}</option>`).join('')}</select></label>
+      <label class="rounds-row">At most <input id="sp-rounds" class="rounds" type="number" min="1" max="5" value="${esc(st.max_rounds || 3)}" aria-label="Most rounds"> rounds, then ask me</label>
+      <fieldset><legend>Can message</legend><p class="hint">None ticked: every turtle in the run.</p><div class="inline-group">${others.map((x) =>
+        `<label class="inline"><input type="checkbox" class="sp-talk" value="${esc(x.key)}" ${(st.talk_to || []).includes(x.key) ? 'checked' : ''}> ${esc(x.title || `Step ${steps.indexOf(x) + 1}`)}</label>`).join('') || '<span class="hint">No other turtle steps.</span>'}</div></fieldset>
+      ${repos.length ? `<fieldset><legend>GitHub repositories (narrow)</legend><div class="inline-group">${repos.map((r) => `<label class="inline"><input type="checkbox" class="sp-repo" value="${esc(r)}" ${(st.repos || []).includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('')}</div>
+        <label class="inline"><input type="checkbox" id="sp-ro" ${st.read_only ? 'checked' : ''}> Read only in this step</label></fieldset>` : ''}
+      ${tools.length ? `<fieldset><legend>Tools (narrow)</legend><div class="inline-group">${tools.map((t) => `<label class="inline"><input type="checkbox" class="sp-tool" value="${esc(t)}" ${(st.tools || []).includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div></fieldset>` : ''}
+    </details>
+    <h3>What this step can do</h3>
+    <div class="boundary"><b>Always (Box Turtle)</b>Can't push to or merge into main. Works in a fresh workspace for each run. Reports with bt-task; messages only turtles in its run.</div>
+    <div class="boundary"><b>From the profile${p ? ` ${esc(p.name)}` : ''}</b>${p ? `Tools: ${esc(profileTools(p).join(', '))}. GitHub: ${esc(ghText(profileRepos(p), p.github_access))}. Change it on the Turtles page (profiles); a step can't add to it.` : 'Choose a turtle.'}</div>
+    <div class="boundary"><b>This step only</b>${narrowed.length ? esc(narrowed.join('; ')) : 'Nothing narrowed.'}</div>
+    ${eff ? `<dl><dt>Tools</dt><dd>${esc(eff.tools.join(', ') || 'none')}${eff.tools.includes('bash') ? '' : ' (without bash it can\'t report or message)'}</dd>
+      <dt>GitHub</dt><dd>${esc(ghText(eff.repos, eff.access))}</dd></dl>` : ''}
+    ${moves}`;
+}
+function readPanel() {
+  const st = editing.steps.find((x) => x.key === selectedKey);
+  if (!st) return null;
+  const v = (id) => { const el = document.getElementById(id); return el ? el.value : undefined; };
+  if (document.getElementById('sp-adv')) advOpen = document.getElementById('sp-adv').open;   // keep Advanced open across redraws
+  if (v('sp-title') !== undefined) st.title = v('sp-title');
+  if (v('sp-instr') !== undefined) st.instructions = v('sp-instr');
+  if (st.kind === 'approval') return st;
+  if (v('sp-back') !== undefined) st.rework_to = v('sp-back') || null;
+  if (v('sp-rounds') !== undefined) st.max_rounds = Number(v('sp-rounds')) || 3;
+  st.talk_to = [...document.querySelectorAll('#we-panel .sp-talk:checked')].map((x) => x.value);
+  st.repos = [...document.querySelectorAll('#we-panel .sp-repo:checked')].map((x) => x.value);
+  st.read_only = !!(document.getElementById('sp-ro') && document.getElementById('sp-ro').checked);
+  st.tools = [...document.querySelectorAll('#we-panel .sp-tool:checked')].map((x) => x.value);
+  return st;
 }
 async function openWorkflowEditor(id) {
   $('#we-msg').textContent = '';
   await Promise.all([refreshTurtles(), refreshProfiles()]);
   const f = $('#we-form');
+  advOpen = false;
   if (id === 'new') {
-    editing = { id: null, steps: [{ key: 's1', title: '', instructions: '', max_rounds: 3 }] };
+    editing = { id: null, steps: [{ key: 's1', kind: 'turtle', title: '', instructions: '', max_rounds: 3, repos: [], tools: [], talk_to: [] }] };
     f.name.value = ''; f.description.value = '';
     $('#h-workflow').textContent = 'New workflow'; $('#we-crumb').textContent = 'New'; $('#we-delete').hidden = true;
   } else {
     try {
       const w = (await api(`/api/workflows/${encodeURIComponent(id)}`)).workflow;
-      editing = { id: w.id, steps: w.steps };
+      editing = { id: w.id, steps: w.steps.map((x) => ({ ...x })) };
       f.name.value = w.name; f.description.value = w.description || '';
       $('#h-workflow').textContent = w.name; $('#we-crumb').textContent = w.name; $('#we-delete').hidden = false;
     } catch (e) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = e.message; return; }
   }
-  renderSteps();
+  selectedKey = editing.steps[0].key;
+  renderEditor();
 }
-let stepSeq = 100;
+function moveStep(from, to) {
+  const steps = editing.steps;
+  if (to < 0 || to >= steps.length || from === to) return;
+  steps.splice(to, 0, steps.splice(from, 1)[0]);
+}
 $('#we-add').addEventListener('click', () => {
-  readSteps();
+  readPanel();
   if (editing.steps.length >= 8) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = 'A workflow has at most 8 steps.'; return; }
-  let key; do { key = `s${++stepSeq}`; } while (editing.steps.some((x) => x.key === key));
-  editing.steps.push({ key, title: '', instructions: '', max_rounds: 3 });
-  renderSteps();
-  document.querySelector(`#we-steps .step-edit[data-i="${editing.steps.length - 1}"] .st-turtle`).focus();
+  const key = newKey();
+  editing.steps.push({ key, kind: 'turtle', title: '', instructions: '', max_rounds: 3, repos: [], tools: [], talk_to: [] });
+  selectedKey = key; renderEditor(); $('#sp-turtle').focus();
 });
-$('#we-steps').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (!b) return;
-  const i = Number(b.closest('.step-edit').dataset.i);
-  readSteps();
-  if (b.classList.contains('step-remove')) editing.steps.splice(i, 1);
-  else if (b.classList.contains('step-up') && i > 0) editing.steps.splice(i - 1, 0, editing.steps.splice(i, 1)[0]);
-  else if (b.classList.contains('step-down') && i < editing.steps.length - 1) editing.steps.splice(i + 1, 0, editing.steps.splice(i, 1)[0]);
-  else return;
-  // Sending back only goes to an earlier step: drop targets that are no longer earlier
-  editing.steps.forEach((st, j) => { if (st.rework_to && !editing.steps.slice(0, j).some((x) => x.key === st.rework_to)) st.rework_to = null; });
-  renderSteps();
+$('#we-add-approval').addEventListener('click', () => {
+  readPanel();
+  if (editing.steps.length >= 8) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = 'A workflow has at most 8 steps.'; return; }
+  const key = newKey();
+  editing.steps.push({ key, kind: 'approval', title: 'Your approval', instructions: '' });
+  selectedKey = key; renderEditor(key);
 });
-$('#we-steps').addEventListener('change', (e) => {
-  if (e.target.classList.contains('st-turtle')) {   // the new turtle's profile decides what can be narrowed: redraw
-    readSteps();
-    const st = editing.steps[Number(e.target.closest('.step-edit').dataset.i)];
-    st.repos = []; st.tools = []; st.read_only = false;
-    renderSteps();
-    document.querySelector(`#we-steps .step-edit[data-i="${st && editing.steps.indexOf(st)}"] .st-turtle`)?.focus();
+$('#we-flow').addEventListener('click', (e) => {
+  const n = e.target.closest('.fnode'); if (!n) return;
+  readPanel(); selectedKey = n.dataset.key; renderEditor(selectedKey);
+});
+// Drag a step along the row to move it
+$('#we-flow').addEventListener('dragstart', (e) => { const n = e.target.closest('.fnode'); if (!n) return; dragKey = n.dataset.key; n.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragKey); });
+$('#we-flow').addEventListener('dragover', (e) => { if (dragKey) e.preventDefault(); });
+$('#we-flow').addEventListener('dragend', () => { dragKey = null; document.querySelectorAll('#we-flow .dragging').forEach((x) => x.classList.remove('dragging')); });
+$('#we-flow').addEventListener('drop', (e) => {
+  const n = e.target.closest('.fnode'); if (!n || !dragKey) return;
+  e.preventDefault(); readPanel();
+  const from = editing.steps.findIndex((x) => x.key === dragKey);
+  const b = n.getBoundingClientRect(); let to = Number(n.dataset.i) + (e.clientX > b.left + b.width / 2 ? 1 : 0);
+  if (to > from) to--;
+  moveStep(from, to); dragKey = null; selectedKey = editing.steps[to].key; renderEditor(selectedKey);
+});
+$('#we-panel').addEventListener('toggle', (e) => { if (e.target.id === 'sp-adv') advOpen = e.target.open; }, true);
+$('#we-panel').addEventListener('input', (e) => {
+  if (['sp-title', 'sp-instr'].includes(e.target.id)) { readPanel(); const keep = e.target.id, pos = e.target.selectionStart;
+    const steps = editing.steps; renderFlow($('#we-flow'), steps, { tag: 'button', selected: selectedKey, draggable: true, nodeHtml: editNode, label: 'Steps (select one to change it)' });
+    const el = document.getElementById(keep); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* number fields */ } } }
+});
+$('#we-panel').addEventListener('change', (e) => {
+  const st = readPanel(); if (!st) return;
+  if (e.target.id === 'sp-turtle') {   // the new turtle's profile decides what can be narrowed
+    st.turtle_id = e.target.value; st.repos = []; st.tools = []; st.read_only = false;
+    renderEditor(); $('#sp-turtle').focus(); return;
   }
+  if (['sp-title', 'sp-instr'].includes(e.target.id)) return;
+  const id = e.target.id || null, cls = e.target.className, val = e.target.value;
+  renderEditor();
+  const back = id ? document.getElementById(id) : document.querySelector(`#we-panel .${cls}[value="${val}"]`);
+  if (back) back.focus();
 });
-// A step's new name shows in the "send back to" choices of later steps, without redrawing (keeps focus and typing)
-$('#we-steps').addEventListener('input', (e) => {
-  if (!e.target.classList.contains('st-title')) return;
-  const i = Number(e.target.closest('.step-edit').dataset.i), key = editing.steps[i].key;
-  document.querySelectorAll(`#we-steps .st-back option[value="${key}"]`).forEach((o) => { o.textContent = `Step ${i + 1}: ${e.target.value || 'untitled'}`; });
+$('#we-panel').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  readPanel();
+  const i = editing.steps.findIndex((x) => x.key === selectedKey);
+  if (b.id === 'sp-left') moveStep(i, i - 1);
+  else if (b.id === 'sp-right') moveStep(i, i + 1);
+  else if (b.id === 'sp-remove') {
+    editing.steps.splice(i, 1);
+    if (!editing.steps.length) editing.steps.push({ key: newKey(), kind: 'turtle', title: '', instructions: '', max_rounds: 3, repos: [], tools: [], talk_to: [] });
+    selectedKey = editing.steps[Math.max(0, i - 1)].key;
+    renderEditor(selectedKey); return;
+  } else return;
+  renderEditor(); document.getElementById(b.id)?.focus();
 });
 $('#we-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  readSteps();
+  readPanel();
   const f = e.target, m = $('#we-msg');
   m.className = 'msg'; m.textContent = '';
-  const body = { name: f.name.value, description: f.description.value, steps: editing.steps };
+  const problems = editProblems();
+  if (problems.length) { renderEditor(); m.className = 'msg bad'; m.textContent = problems[0]; return; }
+  const body = { name: f.name.value, description: f.description.value, steps: editing.steps.map(({ _problem, n, turtle_name, ...x }) => x) };
   try {
-    const r = await api(editing.id ? `/api/workflows/${encodeURIComponent(editing.id)}` : '/api/workflows', body);
+    await api(editing.id ? `/api/workflows/${encodeURIComponent(editing.id)}` : '/api/workflows', body);
     m.textContent = 'Saved.';
     location.hash = '#workflows';
-    return r;
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
 });
 $('#we-delete').addEventListener('click', async () => {
@@ -1062,17 +1230,41 @@ $('#we-delete').addEventListener('click', async () => {
   try { await api(`/api/workflows/${encodeURIComponent(editing.id)}/delete`, {}); location.hash = '#workflows'; }
   catch (er) { $('#we-msg').className = 'msg bad'; $('#we-msg').textContent = er.message; }
 });
-// ----- run page -----
+
+// ----- run page: the flow with live states, the approval gate, messages -----
 let run = null;
 function handoffHtml(h) {
   if (!h) return '';
   const parts = [];
   if (h.repo) parts.push(`<a href="https://github.com/${esc(h.repo)}/commit/${esc(h.commit)}" target="_blank" rel="noopener">${esc(h.repo)}@${esc(h.commit.slice(0, 10))}</a> on ${esc(h.branch)}`);
   if (h.files) parts.push(h.files.map((f) => `${esc(f.name)} v${esc(f.version)}`).join(', '));
-  return `<div class="hint">Hand-off: ${parts.join('; ')}</div>`;
+  return `<span class="sub">Hand-off: ${parts.join('; ')}</span>`;
+}
+function gateHtml(r) {
+  const g = r.gate;
+  if (!g) return '';
+  if (r.state !== 'approval') return g.merged ? `<section class="card"><p>Merged <a href="${esc(g.merged.url)}" target="_blank" rel="noopener">pull request #${esc(g.merged.number)}</a> after your approval (${esc(when(g.merged.time))}).</p></section>` : '';
+  const c = g.code, pr = g.pr, final = g.kind === 'final' || g.idx >= r.steps.length - 1;
+  const matches = c && pr && pr.head_sha === c.commit, open = pr && pr.state === 'open';
+  const canMerge = !c || (open && matches);
+  return `<section class="card attention gate" aria-labelledby="gate-h"><h2 id="gate-h">${c && final ? 'Approve and merge?' : `Your approval: ${esc(g.title)}`}</h2>
+    <dl>
+      <dt>From</dt><dd>${esc(g.from || '')}: ${esc(g.report || '')}</dd>
+      ${c ? `<dt>Tested code</dt><dd><a href="https://github.com/${esc(c.repo)}/commit/${esc(c.commit)}" target="_blank" rel="noopener">${esc(c.repo)}@${esc(c.commit.slice(0, 10))}</a> on ${esc(c.branch)} (handed off by ${esc(c.by)})</dd>
+        <dt>Pull request</dt><dd>${pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">#${esc(pr.number)} ${esc(pr.title)}</a> · ${esc(pr.state)}${pr.draft ? ' (draft)' : ''} · into ${esc(pr.base)}` : g.pr_error ? `<span class="msg bad">Couldn't ask GitHub: ${esc(g.pr_error)}</span>` : `<span class="msg bad">No pull request from ${esc(c.branch)} yet</span>`}</dd>
+        ${pr ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> the pull request is still at the tested commit' : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
+        <dt>GitHub says</dt><dd>${esc({ clean: 'ready to merge', blocked: 'blocked by a branch rule (for example a required review)', dirty: 'conflicts with main', behind: 'behind main', unstable: 'checks are failing or running', unknown: 'still checking' }[pr.mergeable_state] || pr.mergeable_state || 'unknown')}</dd>` : ''}` : '<dt>Code</dt><dd>None handed off: approving lets the run go on.</dd>'}
+    </dl>
+    <label>Note (optional for approve; tells the turtle what to fix when you send it back) <textarea id="gate-note" rows="2" maxlength="4000"></textarea></label>
+    <div class="dialog-actions" style="position: static">
+      <button type="button" id="gate-approve" ${canMerge ? '' : 'disabled'}>${c && final ? 'Approve and merge' : 'Approve'}</button>
+      <button type="button" class="secondary" id="gate-back">Send back…</button>
+      <button type="button" class="secondary" id="gate-reject">Reject…</button>
+      <span id="gate-msg" class="msg" role="status"></span></div></section>`;
 }
 async function refreshRun() {
   if (!currentRun) return;
+  if ($('#page-run').contains(document.activeElement) && document.activeElement.id === 'gate-note') return;   // don't wipe a note being typed
   try { run = (await api(`/api/wf-runs/${encodeURIComponent(currentRun)}`)).run; }
   catch (e) { $('#run-goal').textContent = e.message; return; }
   const r = run;
@@ -1081,26 +1273,35 @@ async function refreshRun() {
   setBadge($('#run-state'), RUN_LABEL[r.state] || r.state, RUN_KIND[r.state] || '');
   $('#run-meta').textContent = [r.started ? `started ${when(r.started)}` : '', r.finished ? `ended ${when(r.finished)}` : '',
     `${r.messages_n} of ${r.msg_budget} messages`, r.ws_deleted ? 'workspaces deleted' : (r.finished ? 'workspaces kept 7 days' : '')].filter(Boolean).join(' · ');
-  const live = ['waiting', 'running', 'paused'].includes(r.state);
-  $('#run-actions').innerHTML = (r.state === 'paused' ? '<button class="small go" id="run-resume">Continue</button> ' : '')
-    + (live ? '<button class="small" id="run-cancel">Cancel run</button>' : '');
+  const live = ['waiting', 'running', 'paused', 'approval'].includes(r.state);
+  $('#run-actions').innerHTML = (r.state === 'running' ? '<button class="small secondary" id="run-pause">Pause</button> ' : '')
+    + (r.state === 'paused' ? '<button class="small go" id="run-resume">Continue</button> ' : '')
+    + (live ? '<button class="small" id="run-cancel">Cancel run</button>' : '<button class="small" id="run-delete">Delete run</button>');
   const blocked = r.steps.filter((st) => st.task && st.task.state === 'blocked');
-  $('#run-attention').innerHTML = (r.state === 'paused' ? `<section class="card attention"><h2>This run is paused for you</h2><p>${esc(r.note || '')}</p>
-      <p class="hint">Continue ${r.pause_reason === 'messages' ? 'allows more messages' : r.pause_reason === 'rounds' ? 'allows one more round' : 'tries the step again'} (you can add a note), or cancel the run.</p></section>` : '')
+  $('#run-attention').innerHTML = gateHtml(r)
+    + (r.state === 'paused' ? `<section class="card attention"><h2>This run is paused${r.pause_reason === 'owner' ? '' : ' for you'}</h2><p>${esc(r.note || '')}</p>
+      <p class="hint">Continue ${r.pause_reason === 'messages' ? 'allows more messages' : r.pause_reason === 'rounds' ? 'allows one more round' : r.pause_reason === 'owner' ? 'starts its turtles again where they were' : 'tries the step again'} (you can add a note), or cancel the run.</p></section>` : '')
     + (r.state === 'waiting' && r.note ? `<section class="card"><p>${esc(r.note)}. The run starts by itself when all its turtles are free.</p></section>` : '')
     + blocked.map((st) => `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
       <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
-  $('#run-steps').innerHTML = r.steps.map((st) => {
-    const back = st.rework_to ? r.steps.find((x) => x.key === st.rework_to) : null;
-    const k = st.task;
-    return `<li${r.state !== 'done' && r.current === st.n - 1 && live ? ' aria-current="step"' : ''}><span class="step-n">Step ${st.n}</span>
-      <br><b>${esc(st.title)}</b> · <a href="#turtle/${encodeURIComponent(st.turtle_id)}">${esc(st.turtle_name)}</a>
-      <br>${k ? `<span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>` : '<span class="badge">Not started</span>'}
-      ${st.vm ? ` <button class="small go attach" data-id="${esc(st.vm.id)}" data-label="${esc(st.turtle_name)}" data-turtle="${esc(st.turtle_id)}">Open terminal</button>` : ''}
-      ${k && k.report && k.state !== 'blocked' ? `<div class="hint">${esc(k.report.slice(0, 300))}</div>` : ''}
+  const gateIdx = r.state === 'approval' && r.gate && r.gate.kind === 'step' ? r.gate.idx : -1;
+  const current = gateIdx >= 0 ? gateIdx : live && r.state !== 'approval' ? r.current : -1;
+  const sent = (name) => r.messages.filter((m) => m.from === name).length, got = (name) => r.messages.filter((m) => m.to === name).length;
+  renderFlow($('#run-flow'), r.steps, { current, label: 'Steps of this run', nodeHtml: (st, i) => {
+    if (st.kind === 'approval') {
+      const state = i === gateIdx ? ['Waiting for you', 'warn'] : (r.current > i || r.state === 'done') ? ['Approved', 'ok'] : ['Not yet', ''];
+      return `<span class="step-n">Step ${st.n}</span><span class="t">${esc(st.title)}</span><span class="sub">You approve</span><span><span class="badge ${state[1]}">${state[0]}</span></span>`;
+    }
+    const k = st.task, n1 = sent(st.turtle_name), n2 = got(st.turtle_name);
+    return `<span class="step-n">Step ${st.n}</span><span class="t">${esc(st.title)}</span>
+      <span class="sub"><a href="#turtle/${encodeURIComponent(st.turtle_id)}">${esc(st.turtle_name)}</a>${st.vm ? ` · ${esc(VM_LABEL[st.vm.state] || st.vm.state)}` : ''}</span>
+      <span>${k ? `<span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>` : '<span class="badge">Not started</span>'}
+        ${st.vm ? ` <button class="small go attach" data-id="${esc(st.vm.id)}" data-label="${esc(st.turtle_name)}" data-turtle="${esc(st.turtle_id)}">Open terminal</button>` : ''}</span>
+      ${k && k.report && k.state !== 'blocked' ? `<span class="sub">${esc(k.report.slice(0, 200))}</span>` : ''}
       ${k ? handoffHtml(k.handoff) : ''}
-      ${back ? `<div class="step-back">↩ If not right: back to ${esc(back.title)} (round ${st.rounds} of ${st.max_rounds} used)</div>` : ''}</li>`;
-  }).join('');
+      ${st.rework_to ? `<span class="sub">Sent back ${esc(st.rounds)} of ${esc(st.max_rounds)} times</span>` : ''}
+      ${n1 || n2 ? `<span class="sub">Messages: ${n1} sent, ${n2} received</span>` : ''}`;
+  } });
   $('#run-messages').innerHTML = r.messages.length ? r.messages.map((m) => `<div class="msg-row"><span class="hint">${esc(when(m.created))}</span>
       <b>${esc(m.from)} → ${esc(m.to)}</b> <span class="badge ${m.state === 'delivered' ? 'ok' : m.state === 'failed' ? 'bad' : ''}">${esc({ queued: 'Waiting', handed: 'On its way', delivered: 'Delivered', failed: 'Not delivered' }[m.state] || m.state)}</span>
       <pre>${esc(m.text)}</pre>${m.note && m.state === 'failed' ? `<span class="hint">${esc(m.note)}</span>` : ''}</div>`).join('')
@@ -1113,16 +1314,43 @@ async function refreshRun() {
 setInterval(() => { if (currentRun) refreshRun(); }, 4000);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b || !currentRun) return;
+  const post = async (sub, body, ok) => {
+    const m = $('#gate-msg');
+    try { b.disabled = true; if (m) { m.className = 'msg'; m.textContent = 'Working…'; } await api(`/api/wf-runs/${encodeURIComponent(currentRun)}/${sub}`, body || {}); if (ok) ok(); }
+    catch (er) { if (m) { m.className = 'msg bad'; m.textContent = er.message; } else alert(er.message); b.disabled = false; return; }
+    if (sub !== 'delete') refreshRun();
+  };
+  const note = () => ($('#gate-note') ? $('#gate-note').value : '');
   if (b.id === 'run-cancel') {
     if (!confirm('Cancel this run? Its turtles are stopped and released. Their run workspaces are kept for 7 days.')) return;
-    try { await api(`/api/wf-runs/${encodeURIComponent(currentRun)}/cancel`, {}); } catch (er) { alert(er.message); }
-    refreshRun();
+    await post('cancel');
+  }
+  if (b.id === 'run-delete') {
+    if (!confirm('Delete this run? Its workspaces, shared files, messages and step history are deleted. This can\'t be undone.')) return;
+    await post('delete', null, () => { location.hash = '#workflows'; });
+    return;
+  }
+  if (b.id === 'run-pause') {
+    if (!confirm('Pause this run? Its turtles stop; Continue starts them again where they were. They stay reserved meanwhile.')) return;
+    await post('pause');
   }
   if (b.id === 'run-resume') {
-    const note = prompt('Continue the run. Add a note for the turtle (optional):', '');
-    if (note === null) return;
-    try { await api(`/api/wf-runs/${encodeURIComponent(currentRun)}/resume`, { note }); } catch (er) { alert(er.message); }
-    refreshRun();
+    const n = prompt('Continue the run. Add a note for the turtle (optional):', '');
+    if (n === null) return;
+    await post('resume', { note: n });
+  }
+  if (b.id === 'gate-approve') {
+    const merge = /merge/i.test(b.textContent);
+    if (merge && !confirm('Merge this pull request into main now? Only the tested commit is merged.')) return;
+    await post('approve', { note: note() });
+  }
+  if (b.id === 'gate-back') {
+    if (!note().trim()) { $('#gate-msg').className = 'msg bad'; $('#gate-msg').textContent = 'Write in the note what must change, then Send back.'; $('#gate-note').focus(); return; }
+    await post('send-back', { note: note() });
+  }
+  if (b.id === 'gate-reject') {
+    if (!confirm('Reject and end this run? Nothing is merged; its turtles are released.')) return;
+    await post('reject', { note: note() });
   }
 });
 

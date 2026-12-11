@@ -279,15 +279,23 @@
   <section id="page-workflow" class="page" aria-labelledby="h-workflow">
     <nav aria-label="Breadcrumb" class="crumbs"><a href="#workflows">Workflows</a> › <span id="we-crumb">New</span></nav>
     <h1 id="h-workflow" tabindex="-1">New workflow</h1>
-    <p class="hint lead">Steps run in order; each step's turtle hands its work to the next. A step can only narrow what its
-      turtle's profile allows, never add to it. A visual editor comes with #11.</p>
     <form id="we-form" novalidate>
-      <section class="card">
+      <section class="card we-meta">
         <label>Name <input name="name" maxlength="60" required placeholder="e.g. Plan, build, test"></label>
-        <label>Description <textarea name="description" rows="2" maxlength="2000" placeholder="What this workflow is for"></textarea></label>
+        <label>Description <input name="description" maxlength="2000" placeholder="What this workflow is for"></label>
       </section>
-      <div id="we-steps"></div>
-      <p><button type="button" id="we-add" class="secondary">Add a step</button></p>
+      <div class="we-layout">
+        <section class="card we-canvas" aria-labelledby="we-canvas-h">
+          <div class="card-head"><h2 id="we-canvas-h">Steps</h2>
+            <span class="card-actions"><button type="button" id="we-add" class="small secondary">+ Turtle step</button>
+              <button type="button" id="we-add-approval" class="small secondary">+ Your approval</button></span></div>
+          <p class="hint">Work flows left to right. Select a step to change it; drag a step to move it. Turtles in a run can
+            message each other whatever the order. Runs that hand off code always end with your approval (approve and merge).</p>
+          <div id="we-flow" class="flowview"></div>
+          <ul id="we-problems" class="problems" aria-live="polite"></ul>
+        </section>
+        <aside class="card we-panel" id="we-panel" aria-label="Selected step"></aside>
+      </div>
       <div class="dialog-actions">
         <button type="submit">Save workflow</button>
         <a href="#workflows">Cancel</a>
@@ -307,7 +315,10 @@
     </div>
     <div class="state-row"><span>Run: <span id="run-state" class="badge">…</span></span><span id="run-meta" class="hint"></span></div>
     <div id="run-attention"></div>
-    <ol class="flow" id="run-steps" aria-label="Steps"></ol>
+    <section class="card" aria-labelledby="run-flow-h">
+      <div class="card-head"><h2 id="run-flow-h">Steps</h2></div>
+      <div id="run-flow" class="flowview"></div>
+    </section>
     <div class="cols">
       <section class="card col-main" aria-labelledby="run-msg-h">
         <div class="card-head"><h2 id="run-msg-h">Messages between turtles</h2></div>
@@ -324,6 +335,7 @@
     <form id="run-form" novalidate>
       <h2 id="run-dialog-title" class="wide">Run the workflow</h2>
       <p class="wide hint" id="run-dialog-hint">The first step gets the goal. If one of the turtles is busy, the run waits in line and starts when all are free.</p>
+      <ul class="wide problems" id="run-dialog-check"></ul>
       <label class="wide">Goal <textarea name="goal" rows="6" maxlength="20000" required placeholder="What should this run achieve?"></textarea></label>
       <div class="wide dialog-actions">
         <button type="submit">Start the run</button>

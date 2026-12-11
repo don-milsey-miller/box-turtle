@@ -173,3 +173,55 @@ label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--
 .msg-row { padding: 8px 0; border-top: 1px solid var(--line); }
 .msg-row:first-child { border-top: 0; }
 .msg-row pre { white-space: pre-wrap; margin: 4px 0 0; font: inherit; }
+
+/* Workflows (#11): flow canvas, side panel, run view */
+.flowview { position: relative; overflow-x: auto; padding: 4px 4px 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.flowview::-webkit-scrollbar { height: 8px; }
+.flowview::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+/* More steps off to one side: fade that edge so it's clear the flow scrolls */
+.flowview.more-right { mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
+.flowview.more-left { mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
+.flowview.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
+.flow-more { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.flow-row { display: flex; gap: 36px; align-items: stretch; width: max-content; min-width: 100%; }
+.flow-svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.flow-svg path { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.flow-svg path.back { stroke-dasharray: 5 4; stroke: var(--warn); }
+.flow-svg text { font-size: 11px; fill: var(--warn); }
+.fnode { width: 210px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--card, #fff);
+  text-align: left; font: inherit; color: var(--fg); display: flex; flex-direction: column; gap: 4px; cursor: default; }
+button.fnode { cursor: pointer; }
+.fnode.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fnode.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.fnode.approval { border-style: dashed; }
+.fnode.invalid { border-color: var(--bad); }
+.fnode.dragging { opacity: .4; }
+.fnode .step-n { font-size: 12px; color: var(--muted); }
+.fnode .t { font-weight: 600; }
+.fnode .sub { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.flowview.compact .fnode { width: 180px; }
+.we-meta { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-bottom: 18px; }
+.we-layout { display: flex; gap: 18px; align-items: flex-start; margin-bottom: 18px; }
+.we-canvas { flex: 2 1 560px; min-width: 0; }
+.we-panel { flex: 1 1 340px; min-width: 300px; position: sticky; top: 12px; }
+.we-panel h3 { font-size: 14px; margin: 14px 0 6px; }
+.we-panel dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: 13px; }
+.we-panel dt { color: var(--muted); }
+.boundary { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; margin: 8px 0; font-size: 13px; }
+.boundary b { display: block; font-size: 12px; color: var(--muted); font-weight: 600; }
+.problems { margin: 10px 0 0; padding-left: 18px; color: var(--bad); font-size: 13px; }
+.problems:empty { display: none; }
+.gate dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 8px 0 12px; }
+.gate dt { color: var(--muted); }
+.warn-text { color: var(--warn); }
+#we-form { display: block; border: 0; padding: 0; background: none; }
+#we-panel label { margin-bottom: 10px; }
+#we-panel label.inline { margin-bottom: 0; }
+#we-panel .rounds { width: 80px; }
+.we-meta label { margin: 0; }
+.card ol.flow-row, .flow-row { list-style: none; padding: 0; margin: 0; width: auto; }
+.card .flow-row > li { margin: 0; }
+.flow-row > li { flex: 1 1 0; min-width: 130px; max-width: 250px; display: flex; }
+.flow-row > li > .fnode { width: 100%; }
+.flowview.compact .flow-row > li { max-width: 200px; }
+#we-panel .rounds-row { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: 13px; }

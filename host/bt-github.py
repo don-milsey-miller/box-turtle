@@ -269,6 +269,61 @@ def commit_exists(repo, sha, branch=None):
             pass
 
 
+def _pr_view(repo, p, info):
+    return {"repo": repo, "number": p["number"], "url": p["html_url"], "title": p.get("title") or "",
+            "state": "merged" if p.get("merged_at") else p.get("state"), "draft": bool(p.get("draft")),
+            "head_branch": p["head"]["ref"], "head_sha": p["head"]["sha"], "base": p["base"]["ref"],
+            "default_branch": info.get("default_branch") or "main", "mergeable": p.get("mergeable"),
+            "mergeable_state": p.get("mergeable_state")}
+
+
+def pull_request(repo, branch):
+    """The newest pull request from this branch (open first), with what the approval gate shows. None if there is none."""
+    conf = load_conf()
+    repos = check_repos([repo], conf)
+    tok = mint_raw(conf, repos, "read")["token"]
+    try:
+        info = _api("GET", f"/repos/{repo}", f"token {tok}")
+        owner = repo.split("/")[0]
+        found = _api("GET", f"/repos/{repo}/pulls?state=all&per_page=10&head={urllib.parse.quote(owner + ':' + branch, safe='')}", f"token {tok}")
+        if not found:
+            return None
+        found.sort(key=lambda p: (p.get("state") != "open", -p["number"]))
+        p = _api("GET", f"/repos/{repo}/pulls/{found[0]['number']}", f"token {tok}")   # the single view has mergeable
+        return _pr_view(repo, p, info)
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
+def merge(repo, number, sha):
+    """Merge a pull request the owner approved: only an open PR into the default branch, from another branch, whose head is
+    still exactly the tested commit (GitHub refuses the merge if the head moved: the sha parameter)."""
+    conf = load_conf()
+    repos = check_repos([repo], conf)
+    tok = mint_raw(conf, repos, "write")["token"]
+    try:
+        info = _api("GET", f"/repos/{repo}", f"token {tok}")
+        p = _api("GET", f"/repos/{repo}/pulls/{int(number)}", f"token {tok}")
+        v = _pr_view(repo, p, info)
+        if v["state"] != "open":
+            raise GitHubError(f"pull request #{number} is {v['state']}")
+        if v["base"] != v["default_branch"] or v["head_branch"] == v["default_branch"]:
+            raise GitHubError(f"pull request #{number} is not a change into {v['default_branch']}")
+        if v["head_sha"] != sha:
+            raise GitHubError(f"pull request #{number} changed after it was tested (now at {v['head_sha'][:12]}, tested {sha[:12]})")
+        method = "squash" if info.get("allow_squash_merge", True) else "merge" if info.get("allow_merge_commit", True) else "rebase"
+        r = _api("PUT", f"/repos/{repo}/pulls/{int(number)}/merge", f"token {tok}", {"sha": sha, "merge_method": method})
+        return {"merged": bool(r.get("merged")), "sha": r.get("sha"), "method": method, "url": v["url"], "number": v["number"]}
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
 def protection(repos):
     """For each repository: its default branch and whether GitHub protects it (classic branch protection or a ruleset
     that requires pull requests or restricts updates). Box Turtle's own push guard is only a guard (ADR 0019)."""
