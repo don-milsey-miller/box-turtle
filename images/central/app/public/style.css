@@ -225,3 +225,6 @@ button.fnode { cursor: pointer; }
 .flow-row > li > .fnode { width: 100%; }
 .flowview.compact .flow-row > li { max-width: 200px; }
 #we-panel .rounds-row { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: 13px; }
+
+/* GitHub card: the merging app is a second step (ADR 0024) */
+#gh-merger-h { margin: 1.4rem 0 0.6rem; padding-top: 1.1rem; border-top: 1px solid var(--line); font-size: 1rem; }

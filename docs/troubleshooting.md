@@ -61,6 +61,9 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | A message shows **Not delivered** | The run ended first, the recipient couldn't start, or it stopped three times before taking it. The sender is told in its conversation |
 | "… is a step in the workflow …" when deleting a turtle | Remove it from the workflow (or delete the workflow) first |
 | **Approve and merge** is greyed out | The pull request changed after it was tested, or there is no open pull request from the branch. **Send back** with a note (for example "open a pull request" or "test the new commit") |
+| "The merging app isn't set up" / "the merging app isn't installed on …" | Approve and merge uses a second GitHub App so turtles can never merge. Connections → GitHub → **Set up merging**, then install it on that repository |
+| Profile editor says **Main isn't locked** | Choose **Lock main** next to the repository (after setting up merging). For a private repository on GitHub Free, GitHub can't lock it; the guard inside each turtle is the only protection |
+| You need to change main yourself on a locked repository | You're a repository admin, so GitHub lets you push and merge as usual. To remove the lock: the repository's Settings → Rules on GitHub |
 | "GitHub didn't merge it: …" | GitHub refused: usually a branch rule (a required review or check), a conflict with main, or the app lacking access. Fix it on GitHub, then Approve again, or Send back |
 | Disk use after many runs | Each turtle in a run gets its own workspace (10 GB reserved, little actually used); they're deleted 7 days after the run ends |
 

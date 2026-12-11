@@ -292,10 +292,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/connections/github/callback') {
       const r = await sup({ op: 'github_convert', code: url.searchParams.get('code') || '', state: url.searchParams.get('state') || '' }, 60000)
         .catch((e) => ({ ok: false, error: String(e.message || e) }));
-      if (r.ok) E.ev('connection', `GitHub App ${r.app} created; its key is stored on this computer`);
+      const merger = r.ok && r.kind === 'merger';
+      if (r.ok) E.ev('connection', `GitHub ${merger ? 'merging app' : 'App'} ${r.app} created; its key is stored on this computer`);
       return send(res, r.ok ? 200 : 400, githubPage(r.ok
-        ? `<h1>GitHub App created</h1><p>The app <b>${escHtml(r.app)}</b> exists and its key is stored on this computer only.</p>
-           <p><b>Next:</b> install it on the repositories turtles may use. Choose <i>Only select repositories</i> to set a hard limit.</p>
+        ? `<h1>${merger ? 'Merging app created' : 'GitHub App created'}</h1><p>The app <b>${escHtml(r.app)}</b> exists and its key is stored on this computer only.</p>
+           <p><b>Next:</b> ${merger ? 'install it on the repositories whose pull requests you approve in Box Turtle (the same ones turtles use).'
+             : 'install it on the repositories turtles may use. Choose <i>Only select repositories</i> to set a hard limit.'}</p>
            <p><a class="btn" href="${escHtml(r.install_url)}">Install the app on GitHub</a></p>
            <p><a href="/#connections">Back to Box Turtle</a></p>`
         : `<h1>GitHub setup did not finish</h1><p>${escHtml(r.error)}</p><p><a href="/#connections">Back to Box Turtle</a></p>`), 'text/html; charset=utf-8');
@@ -351,10 +353,22 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/runs') return send(res, 200, { ok: true, runs: q.list.all() });
     if (req.method === 'GET' && url.pathname === '/api/github') return send(res, 200, await sup({ op: 'github_status' }));
-    if (req.method === 'POST' && url.pathname === '/api/github/manifest') return send(res, 200, await sup({ op: 'github_manifest' }));
+    if (req.method === 'POST' && url.pathname === '/api/github/manifest') {
+      const b = await readJson(req);
+      return send(res, 200, await sup({ op: 'github_manifest', app: b.app === 'merger' ? 'merger' : 'turtle' }));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/github/lock') {   // Lock main (ADR 0024): the owner pressed it
+      const b = await readJson(req);
+      const r = await sup({ op: 'github_lock', repo: String(b.repo || '') }, 60000);
+      E.ev('connection', r.ok ? `Locked ${r.branch} in ${r.repo}: only merges you approve can update it`
+        : `Couldn't lock main in ${String(b.repo || '').slice(0, 140)}: ${r.error}`, { level: r.ok ? 'info' : 'problem' });
+      return send(res, r.ok ? 200 : 400, r);
+    }
     if (req.method === 'POST' && url.pathname === '/api/github/disconnect') {
-      const r = await sup({ op: 'github_disconnect' });
-      if (r.ok) E.ev('connection', 'Disconnected GitHub on this computer');
+      const b = await readJson(req);
+      const app = b.app === 'merger' ? 'merger' : 'turtle';
+      const r = await sup({ op: 'github_disconnect', app });
+      if (r.ok) E.ev('connection', app === 'merger' ? 'Disconnected the GitHub merging app on this computer' : 'Disconnected GitHub on this computer');
       return send(res, 200, r);
     }
     if (req.method === 'POST' && url.pathname === '/api/cred/disconnect') {
