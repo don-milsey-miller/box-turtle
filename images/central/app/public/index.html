@@ -358,50 +358,165 @@
 
   <!-- ================= Connections ================= -->
   <section id="page-connections" class="page" aria-labelledby="h-connections">
-    <h1 id="h-connections" tabindex="-1">Connections</h1>
-    <p class="hint lead">Services Box Turtle uses for you. Sign-ins and keys stay on this computer; turtles only get
-      short-lived passes, and only for what their profile allows. This dashboard never sees them.</p>
-    <div class="cards">
-      <article class="card" aria-labelledby="model-h">
-        <div class="card-head"><h2 id="model-h">ChatGPT subscription</h2><span id="model-state" class="badge">Checking…</span></div>
-        <p class="hint">The model every turtle uses.</p>
-        <div id="model-attention"></div>
-        <dl id="model-facts" class="facts"></dl>
-        <div class="card-actions">
-          <button id="signin-start">Sign in</button>
-          <button id="model-disconnect" class="secondary" hidden>Disconnect</button>
-          <span id="signin-msg" class="msg"></span>
+    <svg class="sprite" aria-hidden="true" focusable="false">
+      <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/></symbol>
+      <symbol id="i-repo" viewBox="0 0 24 24"><path d="M5 19V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0-2 2 2 2 0 0 0 2 2h12v-4"/></symbol>
+      <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></symbol>
+      <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8c0 5-6 5-11 9"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/></symbol>
+      <symbol id="i-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+      <symbol id="i-off" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/></symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></symbol>
+      <symbol id="i-model" viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></symbol>
+      <symbol id="i-github" viewBox="0 0 16 16"><path class="fill" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
+    </svg>
+    <div class="conn-head">
+      <div><h1 id="h-connections" tabindex="-1">Connections</h1>
+        <p class="hint lead">Connect and manage the services your turtles and workflows use.</p></div>
+      <details class="conn-keys">
+        <summary><svg class="ic"><use href="#i-key"/></svg> How your keys are kept</summary>
+        <p>Sign-ins and keys stay on this computer. Turtles only get short-lived passes, and only for what their profile
+          allows. This dashboard never sees them.</p>
+      </details>
+    </div>
+
+    <div class="conn-summary card" role="region" aria-label="Connection summary">
+      <div class="sum-item"><svg class="ic"><use href="#i-plug"/></svg><div><b id="sum-active">–</b><span id="sum-active-label">Connected services</span></div></div>
+      <div class="sum-item"><svg class="ic"><use href="#i-repo"/></svg><div><b id="sum-repos">–</b><span>Repositories turtles may use</span></div></div>
+      <div class="sum-item"><svg class="ic"><use href="#i-db"/></svg><div><b>Backups</b><span id="sum-backup" class="status">Checking…</span></div></div>
+      <div class="sum-item sum-checked"><svg class="ic"><use href="#i-clock"/></svg><span id="sum-checked">Checking…</span>
+        <button type="button" class="icon-btn" id="conn-refresh" aria-label="Check all connections again" title="Check again"><svg class="ic"><use href="#i-refresh"/></svg></button></div>
+    </div>
+
+    <div class="conn-toolbar">
+      <div class="seg" role="group" aria-label="Show connections">
+        <button type="button" class="seg-btn" data-cfilter="all" aria-pressed="true">All <span class="count" id="cf-all"></span></button>
+        <button type="button" class="seg-btn" data-cfilter="connected" aria-pressed="false">Connected <span class="count" id="cf-connected"></span></button>
+        <button type="button" class="seg-btn" data-cfilter="available" aria-pressed="false">Available <span class="count" id="cf-available"></span></button>
+      </div>
+      <label class="search"><svg class="ic"><use href="#i-search"/></svg><span class="sr-only">Search connections</span>
+        <input type="search" id="conn-search" placeholder="Search connections…" autocomplete="off"></label>
+      <button type="button" id="conn-add"><svg class="ic"><use href="#i-plus"/></svg> Add connection</button>
+    </div>
+    <p id="conn-empty" class="hint" hidden>No connections match. <button type="button" class="linkish" id="conn-clear">Show all</button></p>
+
+    <div class="providers">
+      <article class="card provider" data-provider="openai" aria-labelledby="openai-h">
+        <div class="prov-head">
+          <span class="logo"><svg class="ic"><use href="#i-model"/></svg></span>
+          <div class="grow"><h2 id="openai-h">OpenAI</h2><div class="hint">ChatGPT subscription</div></div>
+          <span id="model-state" class="status">Checking…</span>
         </div>
-        <details>
-          <summary>How signing in works</summary>
-          <ol>
-            <li><b>Sign in</b> opens a sign-in turtle in a terminal.</li>
-            <li>Type <code>/login</code> and choose <b>OpenAI (ChatGPT subscription)</b>.</li>
-            <li>Open the address it shows in your browser and sign in to ChatGPT.</li>
-            <li>Your browser ends on a page that doesn't load (an address starting <code>http://127.0.0.1:1455/</code>).
-              That's expected: copy that whole address and paste it into the terminal.</li>
-            <li>Type <code>/quit</code>. This computer keeps the sign-in and renews it.</li>
-          </ol>
-          <p class="hint">Box Turtle uses Pi's own ChatGPT sign-in (an open-source client). OpenAI hasn't published
-            terms for this use; check its current terms if that matters to you.</p>
-        </details>
+        <div class="conn" data-conn="model" data-search="openai chatgpt subscription model sign-in sign in reasoning">
+          <p class="hint">The model your turtles use for reasoning, writing and carrying out workflows.</p>
+          <div id="model-attention"></div>
+          <dl id="model-facts" class="facts"></dl>
+          <details>
+            <summary>Details and permissions</summary>
+            <ul>
+              <li>The sign-in is stored on this computer and renewed here. Turtles get only a pass valid about an hour,
+                renewed while they work, never the sign-in itself.</li>
+              <li>Every profile uses it; there is no per-profile choice.</li>
+            </ul>
+            <h3>How signing in works</h3>
+            <ol>
+              <li><b>Sign in</b> opens a sign-in turtle in a terminal.</li>
+              <li>Type <code>/login</code> and choose <b>OpenAI (ChatGPT subscription)</b>.</li>
+              <li>Open the address it shows in your browser and sign in to ChatGPT.</li>
+              <li>Your browser ends on a page that doesn't load (an address starting <code>http://127.0.0.1:1455/</code>).
+                That's expected: copy that whole address and paste it into the terminal.</li>
+              <li>Type <code>/quit</code>. This computer keeps the sign-in and renews it.</li>
+            </ol>
+            <p class="hint">Box Turtle uses Pi's own ChatGPT sign-in (an open-source client). OpenAI hasn't published
+              terms for this use; check its current terms if that matters to you.</p>
+          </details>
+          <div class="card-actions">
+            <button id="signin-start">Sign in</button>
+            <details class="menu" id="model-menu" hidden>
+              <summary class="icon-btn" aria-label="More actions for OpenAI">⋯</summary>
+              <div class="menu-list"><button type="button" id="model-disconnect" class="secondary">Disconnect…</button></div>
+            </details>
+            <span id="signin-msg" class="msg" role="status"></span>
+          </div>
+        </div>
       </article>
 
-      <article class="card" aria-labelledby="gh-h">
-        <div class="card-head"><h2 id="gh-h">GitHub</h2><span id="gh-state" class="badge">Checking…</span></div>
+      <article class="card provider" data-provider="github" aria-labelledby="github-h">
+        <div class="prov-head">
+          <span class="logo"><svg class="ic gh"><use href="#i-github"/></svg></span>
+          <div class="grow"><h2 id="github-h">GitHub</h2><div class="hint">Code access, approved merges and backups.</div></div>
+          <span id="gh-agg" class="status">Checking…</span>
+        </div>
+        <div class="conn-list">
+          <div class="conn sub" data-conn="turtle" data-search="github turtle access repositories code read write pull requests app">
+            <span class="conn-ic"><svg class="ic"><use href="#i-branch"/></svg></span>
+            <div class="grow"><h3>Turtle access</h3>
+              <p class="hint">Repository access for turtles to read and, when their profile allows, write code.</p>
+              <div class="conn-meta" id="gh-meta"></div></div>
+            <div class="conn-side"><span id="gh-state" class="status">Checking…</span>
+              <button type="button" class="secondary conn-manage" data-panel="turtle" id="gh-manage">Manage</button></div>
+          </div>
+          <div class="conn sub privileged" data-conn="merger" data-search="github approved merges merging app approve merge lock main shield">
+            <span class="conn-ic"><svg class="ic"><use href="#i-shield"/></svg></span>
+            <div class="grow"><h3>Approved merges</h3>
+              <p class="hint">Your own GitHub App for the merges you approve and for locking main. Turtles never get it.</p>
+              <div class="conn-meta" id="mg-meta"></div></div>
+            <div class="conn-side"><span id="mg-state" class="status">Checking…</span>
+              <button type="button" class="secondary conn-manage" data-panel="merger" id="mg-manage">Manage</button></div>
+          </div>
+          <div class="conn sub" data-conn="backup" data-search="github backups backup repository restore private">
+            <span class="conn-ic"><svg class="ic"><use href="#i-db"/></svg></span>
+            <div class="grow"><h3>Backups</h3>
+              <p class="hint">A private copy of your profiles, turtles, workflows and settings in a repository you own.</p>
+              <div class="conn-meta" id="bk-meta"></div></div>
+            <div class="conn-side"><span id="bk-state" class="status">Checking…</span>
+              <button type="button" class="secondary conn-manage" data-panel="backup" id="bk-manage">Manage</button></div>
+          </div>
+        </div>
+        <details class="repo-details" id="repo-details">
+          <summary>Repository details <span class="hint" id="repo-sum"></span></summary>
+          <div id="repo-table"></div>
+        </details>
+      </article>
+    </div>
+
+    <section class="conn-more" aria-labelledby="more-h">
+      <div class="card-head"><div><h2 id="more-h">Add more connections</h2>
+        <p class="hint">Connections Box Turtle supports that you haven't set up yet.</p></div>
+        <button type="button" class="linkish" id="conn-all">View all connections <svg class="ic"><use href="#i-chev"/></svg></button></div>
+      <div class="more-grid" id="more-grid"></div>
+    </section>
+
+    <dialog id="conn-panel" class="side-panel" aria-labelledby="panel-title">
+      <div class="panel-head"><h2 id="panel-title">Connection</h2>
+        <button type="button" class="icon-btn" id="panel-close" aria-label="Close">✕</button></div>
+      <div class="panel-body" data-panel="turtle" hidden>
         <p class="hint">Repositories turtles may work on. Each profile chooses which ones, read only or read and write.
           Turtles can open pull requests; merging stays your decision.</p>
         <div id="github-detail"><p class="hint">Checking GitHub…</p></div>
-      </article>
-
-      <article class="card" aria-labelledby="bk-h">
-        <div class="card-head"><h2 id="bk-h">Backup repository</h2><span id="bk-state" class="badge">Checking…</span></div>
+      </div>
+      <div class="panel-body" data-panel="merger" hidden><div id="merger-detail"></div></div>
+      <div class="panel-body" data-panel="backup" hidden>
         <p class="hint">Optional. A private GitHub repository you own, for backups of your profiles, turtles, workflows and
           settings. Turtles can never reach it. Once it is set up, backups run automatically (you can turn them off in
           <a href="#settings">Settings</a>); nothing is uploaded before.</p>
         <div id="bk-detail" aria-live="polite"><p class="hint">Checking…</p></div>
-      </article>
-    </div>
+      </div>
+    </dialog>
+
+    <dialog id="conn-catalog" aria-labelledby="catalog-title">
+      <div class="panel-head"><h2 id="catalog-title">Add a connection</h2>
+        <button type="button" class="icon-btn" id="catalog-close" aria-label="Close">✕</button></div>
+      <p class="hint">Every connection Box Turtle supports. More integrations will appear here when Box Turtle supports them.</p>
+      <ul class="catalog" id="catalog-list"></ul>
+    </dialog>
   </section>
 
   <!-- ================= Activity ================= -->

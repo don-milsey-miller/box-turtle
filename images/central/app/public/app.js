@@ -39,7 +39,7 @@ function showPage(name, focus = false) {
   if (name === 'activity') loadActivity(true);
   if (name === 'settings') { loadSettings(); refreshBackup(); }
   if (name === 'terminal') setTimeout(fitTerm, 0);
-  if (name === 'connections') { refreshGithub(); refreshBackup(); }
+  if (name === 'connections') refreshConnections();
 }
 window.addEventListener('hashchange', () => showPage(location.hash.slice(1), true));
 
@@ -847,75 +847,100 @@ let github = null;
 const PROVIDERS = { openai: 'OpenAI (ChatGPT subscription)', 'openai-codex': 'OpenAI Codex', anthropic: 'Anthropic' };
 function setBadge(el, text, kind) { el.textContent = text; el.className = `badge ${kind}`; }
 const connState = { model: null, github: null };
+// ----- connection status: one vocabulary, text and icon, never colour alone (#34) -----
+const STATUS = {
+  connected: ['Connected', 'ok', 'i-check'], off: ['Not set up', '', 'i-off'], action: ['Action required', 'warn', 'i-alert'],
+  error: ['Error', 'bad', 'i-error'], checking: ['Checking…', '', 'i-clock'],
+};
+function setStatus(el, key, label = null) {
+  if (!el) return;
+  const [text, kind, icon] = STATUS[key] || STATUS.checking;
+  el.className = `status ${kind}`;
+  el.innerHTML = `<svg class="ic" aria-hidden="true"><use href="#${icon}"/></svg>${esc(label || text)}`;
+  el.dataset.status = key;
+}
+// What each connection is, for the page, the filters, search and the catalog
+const CONNS = {
+  model: { name: 'ChatGPT subscription', provider: 'OpenAI', icon: 'i-model', desc: 'The model your turtles use.' },
+  turtle: { name: 'Turtle access', provider: 'GitHub', icon: 'i-branch', desc: 'Repository access for turtles, as each profile allows.' },
+  merger: { name: 'Approved merges', provider: 'GitHub', icon: 'i-shield', desc: 'Merges only what you approve, and locks main. Turtles never get it.' },
+  backup: { name: 'Backups', provider: 'GitHub', icon: 'i-db', desc: 'A private copy of your setup in a repository you own.' },
+};
+const conn = { model: 'checking', turtle: 'checking', merger: 'checking', backup: 'checking' };
+let connChecked = null;
+
 function renderModel(c) {
   const p = (c.providers || [])[0];
-  const state = $('#model-state'), facts = $('#model-facts'), ov = $('#ov-model'), att = $('#model-attention');
+  const facts = $('#model-facts'), att = $('#model-attention');
   if (c.ok && c.stored && p && c.needs_attention) {
-    connState.model = 'attention';
-    setBadge(state, 'Needs attention', 'warn'); setBadge(ov, 'Needs attention', 'warn');
+    connState.model = 'attention'; conn.model = 'action';
     att.innerHTML = `<p class="note">The sign-in stopped working (for example after signing out of ChatGPT everywhere), so turtles
       can't start. Sign in again.<br><span class="hint">${esc(c.needs_attention)}</span></p>`;
   } else if (c.ok && c.stored && p) {
-    connState.model = 'ok';
-    setBadge(state, 'Connected', 'ok'); setBadge(ov, 'Connected', 'ok'); att.innerHTML = '';
+    connState.model = 'ok'; conn.model = 'connected'; att.innerHTML = '';
   } else {
-    connState.model = c.ok ? 'off' : 'attention';
-    setBadge(state, c.ok ? 'Not connected' : 'Needs attention', c.ok ? '' : 'warn');
-    setBadge(ov, c.ok ? 'Not connected' : 'Needs attention', c.ok ? '' : 'warn');
+    connState.model = c.ok ? 'off' : 'attention'; conn.model = c.ok ? 'off' : 'error';
     att.innerHTML = c.ok ? '' : `<p class="note">${esc(c.error || 'Could not read the sign-in status.')}</p>`;
   }
+  setStatus($('#model-state'), conn.model); setStatus($('#ov-model'), conn.model);
   if (c.ok && c.stored && p) {
     const left = p.minutes_left > 0 ? `valid ${p.minutes_left} more min, then renewed automatically` : 'renewed at the next start';
     facts.innerHTML = `<dt>Account</dt><dd>${esc(PROVIDERS[p.name] || p.name)}</dd>
       <dt>Pass for turtles</dt><dd>${esc(left)}</dd>
       <dt>Used by</dt><dd>All profiles</dd>`;
-    $('#signin-start').textContent = 'Sign in again';
-    $('#model-disconnect').hidden = false;
+    $('#signin-start').textContent = 'Reconnect';
+    $('#model-menu').hidden = false;
   } else {
     facts.innerHTML = `<dt>Status</dt><dd>No sign-in stored. Turtles can't start until you sign in.</dd>`;
     $('#signin-start').textContent = 'Sign in';
-    $('#model-disconnect').hidden = true;
+    $('#model-menu').hidden = true; $('#model-menu').open = false;
   }
   renderAttention();
+  renderConnections();
 }
 $('#model-disconnect').addEventListener('click', async () => {
-  if (!confirm('Disconnect ChatGPT? Box Turtle forgets the sign-in on this computer. Running turtles keep working until their pass expires (under an hour); new turtles can\'t start until you sign in again.')) return;
+  $('#model-menu').open = false;
+  if (!confirm('Disconnect ChatGPT? Box Turtle forgets the sign-in on this computer. Running turtles keep working until their pass expires (under an hour); new turtles can\'t start until you sign in again. Profiles and workflows are kept.')) return;
   const msg = $('#signin-msg'); msg.className = 'msg';
   try { await api('/api/cred/disconnect', {}); msg.textContent = 'Disconnected.'; refreshStatus(); }
   catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
 });
+document.addEventListener('click', (e) => {   // close the ⋯ menu when clicking elsewhere
+  const m = $('#model-menu');
+  if (m.open && !m.contains(e.target)) m.open = false;
+});
 // The merging app (ADR 0024): the only app allowed to update a locked main, used only when you approve a merge
 function mergerHtml(m) {
-  const head = '<h3 id="gh-merger-h">Merging your approvals</h3>';
-  if (m.state === 'not_connected') return `${head}<p>Turtles and merges use separate GitHub Apps, so a turtle can never merge into main
+  if (!github || github.state !== 'connected') return `<p>Set up <b>Turtle access</b> first: the merging app works on the same repositories.</p>`;
+  if (m.state === 'not_connected') return `<p>Turtles and merges use separate GitHub Apps, so a turtle can never merge into main
       itself: only merges you approve here can, once main is locked. Set up the second app the same way:</p>
     <ol><li><b>Create the merging app:</b> GitHub opens with its settings filled in (code, pull requests, repository
       settings for locking main). Click <i>Create GitHub App</i>. Its key stays on this computer; turtles never get it.</li>
       <li><b>Install it</b> on the repositories whose pull requests you approve here.</li>
       <li><b>Lock main</b> for each repository in the profile editor.</li></ol>
     <div class="card-actions"><button type="button" class="gh-connect" data-app="merger">Set up merging</button><span id="gh-merger-msg" class="msg"></span></div>`;
-  if (m.state === 'not_installed') return `${head}<p>The merging app <b>${esc(m.app)}</b> exists. Install it on the repositories turtles use.</p>
+  if (m.state === 'not_installed') return `<p>The merging app <b>${esc(m.app)}</b> exists. Install it on the repositories turtles use.</p>
     <div class="card-actions"><a class="button" href="${esc(m.install_url)}" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
       <button type="button" class="secondary" id="gh-recheck">I've installed it</button>
       <button type="button" class="secondary gh-disconnect" data-app="merger">Start over</button><span id="gh-merger-msg" class="msg"></span></div>`;
-  if (m.state === 'attention') return `${head}<p class="note">Box Turtle couldn't use the merging app: ${esc(m.error || '')}</p>
+  if (m.state === 'attention') return `<p class="note">Box Turtle couldn't use the merging app: ${esc(m.error || '')}</p>
     <div class="card-actions"><button type="button" class="secondary gh-disconnect" data-app="merger">Disconnect merging</button><span id="gh-merger-msg" class="msg"></span></div>`;
   const missing = (github?.repositories || []).filter((r) => !m.repositories.includes(r));
-  return `${head}<dl class="facts"><dt>App</dt><dd>${esc(m.app)}</dd>
-      <dt>Repositories</dt><dd>${m.selection === 'all' ? `All (${m.repositories.length})` : `${m.repositories.length} selected`}</dd></dl>
+  return `<dl class="facts"><dt>App</dt><dd>${esc(m.app)}</dd>
+      <dt>Repositories</dt><dd>${m.selection === 'all' ? `All (${m.repositories.length})` : `${m.repositories.length} selected`}</dd>
+      <dt>Used for</dt><dd>Approve and merge (only the tested commit), Lock main. Never given to a turtle.</dd></dl>
     ${missing.length ? `<p class="note">Not installed on ${missing.length} of the turtle app's repositories, so you can't approve merges there yet.</p>` : ''}
     <p class="hint">Lock main for each repository in <a href="#turtles">Turtles</a> → Edit → GitHub repositories.</p>
     <div class="card-actions"><a class="button secondary" href="${esc(m.settings_url)}" target="_blank" rel="noopener noreferrer">Choose repositories on GitHub ↗</a>
       <button type="button" class="secondary gh-disconnect" data-app="merger">Disconnect merging</button><span id="gh-merger-msg" class="msg"></span></div>`;
 }
 async function refreshGithub() {
-  const box = $('#github-detail'), state = $('#gh-state'), ov = $('#ov-github');
+  const box = $('#github-detail');
   try {
     github = await fetch('/api/github').then((r) => r.json());
     if (!github.ok) throw new Error(github.error || 'unknown error');
     if (github.state === 'not_connected') {
-      connState.github = 'off';
-      setBadge(state, 'Not connected', ''); setBadge(ov, 'Not connected', '');
+      connState.github = 'off'; conn.turtle = 'off';
       box.innerHTML = `<ol>
           <li><b>Create the app:</b> GitHub opens with the Box Turtle app's settings filled in (no webhooks; access to code,
             pull requests and issues). Click <i>Create GitHub App</i>. Its key comes back to this computer only.</li>
@@ -925,16 +950,14 @@ async function refreshGithub() {
         <details><summary>Prefer the command line?</summary><p class="hint">Create the app on github.com yourself, then run
           <code>python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id &lt;ID&gt; --key &lt;file&gt;.pem</code>.</p></details>`;
     } else if (github.state === 'not_installed') {
-      connState.github = 'not_installed';
-      setBadge(state, 'Install the app', 'warn'); setBadge(ov, 'Not finished', 'warn');
+      connState.github = 'not_installed'; conn.turtle = 'action';
       box.innerHTML = `<p>The app <b>${esc(github.app)}</b> exists. Install it on the repositories turtles may use; choose
           <i>Only select repositories</i> to set a hard limit.</p>
         <div class="card-actions"><a class="button" href="${esc(github.install_url)}" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
           <button type="button" class="secondary" id="gh-recheck">I've installed it</button>
           <button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Start over</button><span id="gh-msg" class="msg"></span></div>`;
     } else {
-      connState.github = 'ok';
-      setBadge(state, 'Connected', 'ok'); setBadge(ov, 'Connected', 'ok');
+      connState.github = 'ok'; conn.turtle = 'connected';
       const all = github.selection === 'all';
       const n = github.repositories.length;
       box.innerHTML = `<dl class="facts">
@@ -945,25 +968,171 @@ async function refreshGithub() {
         </dl>
         ${all ? `<p class="note">The app can reach <b>all</b> your repositories, so each profile's repository list is the only limit.
           To set a hard limit, choose <i>Only select repositories</i> on GitHub.</p>` : ''}
-        <div class="card-actions"><a class="button secondary" href="${esc(github.settings_url)}" target="_blank" rel="noopener noreferrer">Choose repositories on GitHub ↗</a>
-          <button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Disconnect</button><span id="gh-msg" class="msg"></span></div>
-        <details><summary>Show ${n} repositories</summary>
-          <ul class="repo-list">${github.repositories.map((r) => `<li><code>${esc(r.split('/')[1])}</code></li>`).join('')}</ul>
-        </details>
         <p class="hint">Give a profile access in <a href="#turtles">Turtles</a> → Edit → GitHub repositories.</p>
-        ${mergerHtml(github.merger || { state: 'not_connected' })}`;
+        <div class="card-actions"><a class="button secondary" href="${esc(github.settings_url)}" target="_blank" rel="noopener noreferrer">Choose repositories on GitHub ↗</a>
+          <button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Disconnect</button><span id="gh-msg" class="msg"></span></div>`;
     }
   } catch (e) {
-    connState.github = 'attention';
-    setBadge(state, 'Needs attention', 'warn'); setBadge(ov, 'Needs attention', 'warn');
+    connState.github = 'attention'; conn.turtle = 'error';
     box.innerHTML = `<p class="note">Box Turtle couldn't use the GitHub App: ${esc(e.message)}</p>
       <p class="hint">If the app or its key was deleted on GitHub, disconnect and connect again.</p>
       <div class="card-actions"><button type="button" id="gh-disconnect" class="secondary gh-disconnect" data-app="turtle">Disconnect</button><span id="gh-msg" class="msg"></span></div>`;
     github = null;
   }
+  const m = github?.state === 'connected' ? (github.merger || { state: 'not_connected' }) : null;
+  conn.merger = !m ? 'off' : m.state === 'connected' ? 'connected' : m.state === 'not_connected' ? 'off' : 'action';
+  $('#merger-detail').innerHTML = mergerHtml(m || {});
+  setStatus($('#ov-github'), conn.turtle);
   renderAttention();
+  renderConnections();
   if (pdialog.open) renderRepoPicker(selectedRepos());   // keep the editor's list current, keeping the ticks
 }
+
+// ----- the Connections page: summary, sub-cards, filters, search, catalog, side panel (#34) -----
+const plural = (n, word) => `${n} ${n === 1 ? word : word.endsWith('y') ? `${word.slice(0, -1)}ies` : `${word}s`}`;
+function connMeta(k) {
+  const st = conn[k];
+  const dot = '<span aria-hidden="true">·</span>';
+  if (k === 'turtle') {
+    if (st === 'connected') return `<span><svg class="ic"><use href="#i-repo"/></svg>${github.selection === 'all' ? `All ${github.repositories.length} repositories` : plural(github.repositories.length, 'repository')}</span>${dot}<span><svg class="ic"><use href="#i-clock"/></svg>Pass: 1 hour, renewed automatically</span>`;
+    if (st === 'action') return 'Install the app on GitHub to finish.';
+    if (st === 'error') return "Box Turtle can't use the GitHub App.";
+    return 'Required: where turtles keep and share their work.';
+  }
+  if (k === 'merger') {
+    const m = github?.merger;
+    if (st === 'connected') {
+      const missing = (github.repositories || []).filter((r) => !m.repositories.includes(r)).length;
+      return `<span><svg class="ic"><use href="#i-repo"/></svg>${plural(m.repositories.length, 'repository')}</span>${dot}<span>${missing ? `Not on ${missing} of the turtles' repositories` : 'Used only when you approve'}</span>`;
+    }
+    if (conn.turtle !== 'connected') return 'Set up Turtle access first.';
+    if (st === 'action') return m?.state === 'not_installed' ? 'Install the app on GitHub to finish.' : "Box Turtle can't use the merging app.";
+    return 'Strongly recommended: only merges you approve can reach main.';
+  }
+  if (k === 'backup') {
+    const a = backup?.app || {};
+    if (st === 'connected') return `<span><svg class="ic"><use href="#i-repo"/></svg>${esc(a.repo)} (private)</span>${dot}<span>Automatic backups ${backup.enabled ? 'on' : 'off'}</span>${dot}<span>Last backup: ${backup.last_ok ? esc(ago(backup.last_ok)) : 'none yet'}</span>`;
+    if (st === 'action') return a.state === 'not_installed' ? 'Install the app on your backup repository to finish.' : esc(a.error || 'A check failed: nothing is uploaded until it is fixed.');
+    if (st === 'error') return "Couldn't check the backup app.";
+    return 'Optional. Nothing is uploaded until you set it up.';
+  }
+  return '';
+}
+const actionLabel = (k) => (k === 'model' ? (conn.model === 'connected' ? 'Reconnect' : 'Sign in')
+  : conn[k] === 'connected' ? 'Manage' : conn[k] === 'off' ? 'Set up' : conn[k] === 'checking' ? 'Manage' : 'Fix');
+let connFilter = 'all';
+function renderConnections() {
+  setStatus($('#gh-state'), conn.turtle); setStatus($('#mg-state'), conn.merger); setStatus($('#bk-state'), conn.backup);
+  for (const [k, sel] of [['turtle', '#gh'], ['merger', '#mg'], ['backup', '#bk']]) {
+    $(`${sel}-meta`).innerHTML = conn[k] === 'checking' ? '' : connMeta(k);
+    const b = $(`${sel}-manage`);
+    b.textContent = actionLabel(k);
+    b.classList.toggle('secondary', conn[k] === 'connected' || conn[k] === 'checking');
+    b.disabled = k === 'merger' && conn.turtle !== 'connected';
+  }
+  const gh = [conn.turtle, conn.merger, conn.backup];
+  setStatus($('#gh-agg'), gh.includes('checking') ? 'checking' : gh.includes('error') ? 'error' : gh.includes('action') ? 'action' : conn.turtle === 'connected' ? 'connected' : 'off');
+  // summary
+  const keys = Object.keys(CONNS), done = keys.filter((k) => conn[k] === 'connected').length;
+  const checking = keys.some((k) => conn[k] === 'checking');
+  $('#sum-active').textContent = checking ? '–' : `${done} of ${keys.length}`;
+  $('#sum-active-label').textContent = 'Connected services';
+  $('#sum-repos').textContent = conn.turtle === 'connected' ? String(github.repositories.length) : conn.turtle === 'checking' ? '–' : '0';
+  const bkey = conn.backup === 'connected' ? (backup.error ? 'action' : 'connected') : conn.backup;
+  setStatus($('#sum-backup'), bkey, conn.backup === 'connected' ? (backup.error ? 'Last backup failed' : backup.enabled ? 'On' : 'Off') : null);
+  $('#sum-checked').textContent = checking || !connChecked ? 'Checking…' : `Last checked ${ago(connChecked)}`;
+  // filter counts, filter and search
+  const count = (f) => keys.filter((k) => f === 'all' || (f === 'connected' ? conn[k] === 'connected' : conn[k] === 'off')).length;
+  for (const f of ['all', 'connected', 'available']) $(`#cf-${f}`).textContent = checking ? '' : count(f);
+  const q = $('#conn-search').value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll('#page-connections .provider').forEach((card) => {
+    let any = false;
+    card.querySelectorAll('.conn[data-conn]').forEach((el) => {
+      const k = el.dataset.conn;
+      const okFilter = connFilter === 'all' || (connFilter === 'connected' ? conn[k] === 'connected' : conn[k] === 'off');
+      const hay = `${el.dataset.search} ${CONNS[k].name} ${CONNS[k].provider}`.toLowerCase();
+      const show = okFilter && (!q || q.split(/\s+/).every((w) => hay.includes(w)));
+      el.hidden = !show; any = any || show; shown += show ? 1 : 0;
+    });
+    card.hidden = !any;
+  });
+  $('#conn-empty').hidden = shown > 0;
+  $('.providers').classList.toggle('single', [...document.querySelectorAll('#page-connections .provider')].filter((c) => !c.hidden).length < 2);
+  // repository details
+  if (github?.state === 'connected') {
+    const m = github.merger?.state === 'connected' ? github.merger.repositories : [];
+    const repos = [...new Set([...github.repositories, ...m])].sort();
+    const bk = backup?.app?.state === 'ready' ? backup.app.repo : null;
+    $('#repo-sum').textContent = `${github.account} · ${plural(repos.length, 'repository')}${bk ? ' + backups' : ''}`;
+    const yes = (on) => (on ? '<svg class="ic ok" aria-hidden="true"><use href="#i-check"/></svg>Yes' : '<span class="hint">No</span>');
+    $('#repo-table').innerHTML = `<table class="repo-table"><thead><tr><th>Repository</th><th>Turtle access</th><th>Approved merges</th></tr></thead><tbody>
+      ${repos.map((r) => `<tr><td><code>${esc(r)}</code></td><td>${yes(github.repositories.includes(r))}</td><td>${yes(m.includes(r))}</td></tr>`).join('')}
+      ${bk ? `<tr><td><code>${esc(bk)}</code></td><td colspan="2">Backups only (the backup app). Turtles can't reach it.</td></tr>` : ''}</tbody></table>
+      <p class="hint">Each profile then chooses which of the turtle repositories it may use, read only or read and write.</p>`;
+  } else {
+    $('#repo-sum').textContent = '';
+    $('#repo-table').innerHTML = '<p class="hint">No repositories yet: set up Turtle access first.</p>';
+  }
+  // add more connections and the catalog: only what Box Turtle supports
+  const avail = keys.filter((k) => conn[k] === 'off' && !(k === 'merger' && conn.turtle !== 'connected'));
+  $('#more-grid').innerHTML = avail.length ? avail.map((k) => connCard(k)).join('')
+    : (checking ? '' : '<p class="hint">Every connection Box Turtle supports is set up. Other services will appear here once Box Turtle supports them.</p>');
+  $('#catalog-list').innerHTML = keys.map((k) => `<li>${connCard(k, true)}</li>`).join('');
+  fillChips();
+}
+function connCard(k, row = false) {
+  const c = CONNS[k];
+  const disabled = k === 'merger' && conn.turtle !== 'connected';
+  return `<div class="${row ? 'cat-row' : 'card more-card'}">
+    <span class="conn-ic"><svg class="ic${c.icon === 'i-github' ? ' gh' : ''}"><use href="#${c.icon}"/></svg></span>
+    <div class="grow"><b>${esc(c.name)}</b> <span class="hint">${esc(c.provider)}</span><div class="hint">${esc(c.desc)}</div></div>
+    <span class="status-slot" data-k="${k}"></span>
+    <button type="button" class="${conn[k] === 'connected' ? 'secondary ' : ''}conn-open" data-k="${k}"${disabled ? ' disabled title="Set up Turtle access first"' : ''}>${esc(actionLabel(k))}</button></div>`;
+}
+const PANEL_TITLE = { turtle: 'Turtle access', merger: 'Approved merges', backup: 'Backups' };
+function openPanel(k) {
+  if (k === 'model') { $('#conn-catalog').close(); $('#signin-start').click(); return; }
+  const d = $('#conn-panel');
+  $('#panel-title').textContent = `GitHub: ${PANEL_TITLE[k]}`;
+  d.querySelectorAll('.panel-body').forEach((b) => { b.hidden = b.dataset.panel !== k; });
+  d.dataset.panel = k;
+  if ($('#conn-catalog').open) $('#conn-catalog').close();
+  if (!d.open) d.showModal();
+  if (k === 'backup') refreshBackup();
+  $('#panel-close').focus();
+}
+// status chips in the catalog and the "add more" cards are filled after the HTML is in place
+function fillChips() { document.querySelectorAll('#page-connections .status-slot').forEach((el) => setStatus(el, conn[el.dataset.k])); }
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button.conn-manage, button.conn-open');
+  if (b && !b.disabled) openPanel(b.dataset.panel || b.dataset.k);
+  const f = e.target.closest('button[data-cfilter]');
+  if (f) {
+    connFilter = f.dataset.cfilter;
+    document.querySelectorAll('button[data-cfilter]').forEach((x) => x.setAttribute('aria-pressed', String(x === f)));
+    renderConnections();
+  }
+});
+$('#conn-search').addEventListener('input', () => renderConnections());
+$('#conn-clear').addEventListener('click', () => {
+  $('#conn-search').value = ''; connFilter = 'all';
+  document.querySelectorAll('button[data-cfilter]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.cfilter === 'all')));
+  renderConnections();
+});
+$('#panel-close').addEventListener('click', () => $('#conn-panel').close());
+$('#catalog-close').addEventListener('click', () => $('#conn-catalog').close());
+for (const id of ['#conn-add', '#conn-all']) $(id).addEventListener('click', () => { renderConnections(); $('#conn-catalog').showModal(); $('#catalog-close').focus(); });
+// a click on the dimmed area outside a panel closes it
+for (const id of ['#conn-panel', '#conn-catalog']) $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+async function refreshConnections() {
+  setStatus($('#sum-backup'), 'checking'); $('#sum-checked').textContent = 'Checking…';
+  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup()]);
+  connChecked = Date.now();
+  renderConnections();
+}
+$('#conn-refresh').addEventListener('click', () => refreshConnections());
+setInterval(() => { if ($('#page-connections').classList.contains('active') && connChecked) $('#sum-checked').textContent = `Last checked ${ago(connChecked)}`; }, 30000);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
@@ -1026,14 +1195,15 @@ async function refreshBackup() {
   const a = backup.app || {};
   const ready = a.state === 'ready';
   const bad = a.ok === false || a.state === 'attention';
-  setBadge($('#bk-state'), ready ? 'Ready' : bad ? 'Needs attention' : a.state === 'not_installed' ? 'Install the app' : 'Not set up', ready ? 'ok' : bad || a.state === 'not_installed' ? 'warn' : '');
+  conn.backup = a.ok === false ? 'error' : ready ? 'connected' : bad || a.state === 'not_installed' ? 'action' : 'off';
   $('#bk-detail').innerHTML = backupAppHtml(a);
+  renderConnections();
   // Settings card
   const on = !!backup.enabled;
-  setBadge($('#bk-mode'), !on ? 'Off' : backup.error || !ready ? 'Needs attention' : 'On', !on ? '' : backup.error || !ready ? 'warn' : 'ok');
+  setBadge($('#bk-mode'), !on ? 'Off' : backup.error || !ready ? 'Action required' : 'On', !on ? '' : backup.error || !ready ? 'warn' : 'ok');
   $('#bk-enabled').checked = on;
   $('#bk-enabled').disabled = !on && !ready;
-  $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, Backup repository'}</dd>
+  $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, GitHub, Backups'}</dd>
     <dt>Last backup</dt><dd>${backup.last_ok ? esc(when(backup.last_ok)) : 'none yet'}</dd>`;
   $('#bk-note').innerHTML = backup.error ? `<p class="note">The last backup failed: ${esc(backup.error)}</p>` : '';
   $('#bk-now').hidden = $('#bk-restore').hidden = !ready;   // nothing to do until the repository is set up

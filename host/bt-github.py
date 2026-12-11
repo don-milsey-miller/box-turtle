@@ -100,9 +100,9 @@ def load_conf(need_installation=True, app="turtle"):
     key, path = APPS[app]
     if not (os.path.exists(path) and os.path.exists(key)):
         if app == "merger":
-            raise GitHubError("The merging app isn't set up. On the dashboard: Connections, GitHub, Set up merging.", 6)
+            raise GitHubError("The merging app isn't set up. On the dashboard: Connections, GitHub, Approved merges, Set up.", 6)
         if app == "backup":
-            raise GitHubError("The backup app isn't set up. On the dashboard: Connections, Backup repository.", 7)
+            raise GitHubError("The backup app isn't set up. On the dashboard: Connections, GitHub, Backups, Set up.", 7)
         raise GitHubError("GitHub is not connected. Connect it on the dashboard's Connections page.", 3)
     with open(path) as f:
         conf = {**json.load(f), "_app": app}
@@ -400,7 +400,7 @@ def _merger_token(repo, access):
         return mint_raw(conf, repos, access)["token"]
     except GitHubError as e:
         if getattr(e, "http", None) in (404, 422):
-            raise GitHubError(f"the merging app isn't installed on {repo}: add {repo} to it on GitHub (Connections, GitHub)")
+            raise GitHubError(f"the merging app isn't installed on {repo}: add {repo} to it on GitHub (Connections, GitHub, Approved merges, Manage)")
         raise
 
 

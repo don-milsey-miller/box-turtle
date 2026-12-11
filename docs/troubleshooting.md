@@ -41,10 +41,10 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | "less than 2 GB of free disk" | Free disk space; turtles can't start until there is room |
 | `npm`/`git` complain about a read-only home | Old turtle image: run `./onboard.sh` (home is now on the workspace) |
 | "ChatGPT is not connected" | Connections → ChatGPT subscription → **Sign in** |
-| ChatGPT card says **Needs attention** | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). **Sign in again** |
+| OpenAI card says **Action required** | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). **Reconnect** |
 | During ChatGPT sign-in the browser shows "can't connect" at `127.0.0.1:1455` | Expected: copy that whole address from the browser and paste it into the Pi terminal |
-| GitHub card says **Install the app** | The app exists but isn't installed: **Install on GitHub**, then **I've installed it** |
-| GitHub card says **Needs attention** | The app, its key or its installation was removed on GitHub. **Disconnect**, then **Connect GitHub** again |
+| A GitHub connection says **Action required** | Usually the app exists but isn't installed: **Fix** opens its panel; **Install on GitHub**, then **I've installed it** |
+| A GitHub connection says **Error** | The app, its key or its installation was removed on GitHub. **Fix** → **Disconnect**, then set it up again |
 | "this GitHub setup link has expired or was already used" | Each Connect GitHub link works once, for an hour. Start again from Connections |
 | Disconnecting | Box Turtle forgets the sign-in or key on this computer. Running turtles keep their current pass (under an hour). A GitHub App stays on GitHub until you delete it there |
 | Terminal looks garbled after reconnecting | Press a key; Pi redraws the screen |
@@ -61,7 +61,7 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | A message shows **Not delivered** | The run ended first, the recipient couldn't start, or it stopped three times before taking it. The sender is told in its conversation |
 | "… is a step in the workflow …" when deleting a turtle | Remove it from the workflow (or delete the workflow) first |
 | **Approve and merge** is greyed out | The pull request changed after it was tested, or there is no open pull request from the branch. **Send back** with a note (for example "open a pull request" or "test the new commit") |
-| "The merging app isn't set up" / "the merging app isn't installed on …" | Approve and merge uses a second GitHub App so turtles can never merge. Connections → GitHub → **Set up merging**, then install it on that repository |
+| "The merging app isn't set up" / "the merging app isn't installed on …" | Approve and merge uses a second GitHub App so turtles can never merge. Connections → GitHub → **Approved merges** → **Set up**, then install it on that repository |
 | Profile editor says **Main isn't locked** | Choose **Lock main** next to the repository (after setting up merging). For a private repository on GitHub Free, GitHub can't lock it; the guard inside each turtle is the only protection |
 | You need to change main yourself on a locked repository | You're a repository admin, so GitHub lets you push and merge as usual. To remove the lock: the repository's Settings → Rules on GitHub |
 | "GitHub didn't merge it: …" | GitHub refused: usually a branch rule (a required review or check), a conflict with main, or the app lacking access. Fix it on GitHub, then Approve again, or Send back |
@@ -78,10 +78,10 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 ## Backups
 | Problem | Fix |
 |---|---|
-| "The backup app isn't set up" | Connections → Backup repository: make a private repository, set up the backup app, install it on that repository only ([backup.md](backup.md)) |
+| "The backup app isn't set up" | Connections → GitHub → Backups → **Set up**: make a private repository, set up the backup app, install it on that repository only ([backup.md](backup.md)) |
 | "…installed on all your repositories" / "…must be installed on exactly one repository" | On GitHub, the backup app's installation settings: *Only select repositories*, just your backup repository |
 | "… is not private" | Backups stop until the repository is private again. Make it private on GitHub; if it was public, see [backup.md](backup.md) |
-| "the turtle app is installed on …" | Your backup repository is in the turtle app's repositories. Remove it there (Connections → GitHub → Choose repositories on GitHub) |
+| "the turtle app is installed on …" | Your backup repository is in the turtle app's repositories. Remove it there (Connections → GitHub → Turtle access → Manage → Choose repositories on GitHub) |
 | "possible secret in the backup (… in profiles/x.json)" | Nothing was uploaded. Remove the key or token from that profile (its files or instructions), then **Back up now** |
 | "the backup is larger than 20 MB" | Profile files make up most of a backup: remove large input files from profiles |
 | Restore says "Stop all turtles…" | Stop running turtles and finish or cancel workflow runs, then restore |

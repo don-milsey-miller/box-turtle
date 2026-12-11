@@ -95,16 +95,28 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   message between its turtles with its delivery state; the steps so far.
 - Turtles in one run share files and can message each other; nothing crosses between runs.
 
-### Connections
-- One card per service: **ChatGPT subscription**, **GitHub**, **Backup repository** (#14, ADR 0025: optional; setup
-  steps to make a private repository and create and install the backup app; Ready with the checked repository;
-  needs attention says which check failed).
-- Each card: state, what it's used for and by which profiles, actions (Sign in again / Disconnect; choose
-  repositories on GitHub), and a folded "How it works".
-- Not connected: numbered setup steps. Needs attention: what broke and the one action that fixes it.
-- The GitHub card has a second step, **Merging your approvals** (ADR 0024): the merging app's state, with its own
-  setup steps, a note when it is missing from some of the turtle app's repositories, and Disconnect merging. The
-  approval panel says when merging isn't set up yet.
+### Connections (#34)
+- **Header:** "Connect and manage the services your turtles and workflows use", with a folded "How your keys are kept".
+- **Summary bar:** connected services (of the connections Box Turtle supports), repositories turtles may use, backups
+  (On / Off / Not set up / Last backup failed), last checked (only once every connection has answered) and Refresh.
+  All from real state.
+- **Toolbar:** All / Connected / Available (supported but not set up) with counts; search by provider, connection or
+  capability; **+ Add connection** opens the catalog.
+- **Provider cards**, grouped by service. Desktop: OpenAI about 38% and GitHub about 62% wide; they stack when the
+  window is narrow, without horizontal scrolling. Each card: logo, name, description, status.
+  - **OpenAI**, ChatGPT subscription: account, pass for turtles, used by; folded "Details and permissions" (how
+    signing in works); **Sign in** / **Reconnect**; Disconnect in a ⋯ menu.
+  - **GitHub**: three connections as sub-cards, each with its own state, a line of essentials and Set up / Manage /
+    Fix: **Turtle access** (repositories, 1-hour passes), **Approved merges** (ADR 0024; the owner's own app, marked
+    with a shield and an amber edge: turtles never get it; needs Turtle access first) and **Backups** (#14, ADR 0025:
+    repository, automatic on/off, last backup). Folded **Repository details**: which repositories each connection
+    covers, and the backup repository ("backups only").
+- **Side panel** per GitHub connection (from Manage, Set up, Fix or the catalog): the full setup steps and settings,
+  with Disconnect and its confirmation naming the effect. Disconnecting one GitHub connection leaves the others.
+- **Add more connections** and the catalog list only connections Box Turtle supports. No placeholders for services it
+  doesn't support.
+- **Status words**, the same everywhere (and on Overview): Connected (green), Not set up (grey), Action required
+  (amber), Error (red), Checking. Always text plus an icon, never colour alone.
 - Secrets are never shown.
 
 ### Activity

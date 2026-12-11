@@ -21,7 +21,7 @@ only), workflows and settings. Each commit is one backup. Box Turtle's backup ap
 Not in here: sign-ins, tokens or keys; task and run history; turtles' workspaces; shared files. This is a backup of
 what you built in Box Turtle, not of the computer.
 
-To restore: on the dashboard, Connections, Backups (set up the backup app on this repository), then Settings,
+To restore: on the dashboard, Connections, GitHub, Backups (set up the backup app on this repository), then Settings,
 Backups, Restore. See docs/backup.md in Box Turtle.
 
 Keep this repository private. If it was ever public, treat what it held as seen by others.
