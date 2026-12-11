@@ -343,7 +343,11 @@ def pull_request(repo, branch):
             return None
         found.sort(key=lambda p: (p.get("state") != "open", -p["number"]))
         p = _api("GET", f"/repos/{repo}/pulls/{found[0]['number']}", f"token {tok}")   # the single view has mergeable
-        return _pr_view(repo, p, info)
+        v = _pr_view(repo, p, info)
+        # A locked main makes GitHub say "blocked" for every pull request, even to the merging app that may merge it
+        if v["mergeable_state"] == "blocked" and v["state"] == "open" and lock_status(repo, v["base"]):
+            v["mergeable_state"] = "locked"
+        return v
     finally:
         try:
             revoke(tok)
