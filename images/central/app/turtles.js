@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'queue'").get()) db.exec('DROP TABLE queue');
   // Workflow runs (#10, ADR 0022): a run's tasks share one Pi session per turtle and carry the hand-off they reported
   const taskCols = db.prepare('PRAGMA table_info(tasks)').all().map((c) => c.name);
-  for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT']) {
+  // wait_kind (#39, ADR 0028): 'model' while a blocked task waits because the model service failed (Continue retries)
+  for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT', 'wait_kind TEXT']) {
     if (!taskCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`);
   }
   let W = null;   // workflows.js, set after both exist (runs reserve turtles, use their own workspaces and sessions)
@@ -51,9 +52,11 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     active: db.prepare(`SELECT * FROM tasks WHERE turtle_id = ? AND state IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`),
     history: db.prepare('SELECT * FROM tasks WHERE turtle_id = ? ORDER BY created DESC LIMIT 25'),
     taskInsert: db.prepare('INSERT INTO tasks (id, turtle_id, title, message, state, created) VALUES (?, ?, ?, ?, ?, ?)'),
-    taskState: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report) WHERE id = ?'),
-    taskStarted: db.prepare('UPDATE tasks SET state = ?, started = coalesce(started, ?), vm_id = ?, delivered = 1 WHERE id = ?'),
-    taskFinish: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), finished = ? WHERE id = ?'),
+    taskState: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), wait_kind = NULL WHERE id = ?'),
+    taskStarted: db.prepare('UPDATE tasks SET state = ?, started = coalesce(started, ?), vm_id = ?, delivered = 1, wait_kind = NULL WHERE id = ?'),
+    taskFinish: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), finished = ?, wait_kind = NULL WHERE id = ?'),
+    taskModelWait: db.prepare("UPDATE tasks SET state = 'blocked', report = ?, wait_kind = 'model' WHERE id = ?"),
+    taskModelOk: db.prepare("UPDATE tasks SET state = 'working', wait_kind = NULL WHERE id = ? AND state = 'blocked' AND wait_kind = 'model'"),
     // A task waiting for the person stays "blocked" when its turtle stops; only working tasks become interrupted
     taskByVm: db.prepare("SELECT * FROM tasks WHERE vm_id = ? AND state IN ('starting', 'working')"),
     tasksOnVms: db.prepare("SELECT * FROM tasks WHERE vm_id IS NOT NULL AND state IN ('starting', 'working')"),
@@ -146,6 +149,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   async function start(id, rows, cols) {
     const tu = t.get.get(id);
     if (!tu) throw new TurtleError('No such turtle.', 404);
+    const waiting = t.active.get(id, ...ACTIVE);
+    if (waiting && waiting.state === 'blocked' && waiting.wait_kind === 'model') return continueTask(waiting.id, rows, cols);
     if (W && W.reservedBy(id)) return W.startMember(id, rows, cols);   // a workflow turtle starts in its run
     const task = t.active.get(id, ...ACTIVE);
     if (task && task.state !== 'blocked') return deliver(task, rows, cols);
@@ -237,12 +242,58 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     return { ok: true };
   }
 
+  // ---------- model failures (#39, ADR 0028) ----------
+  // The turtle's model-watch extension reports when the model service failed and Pi stopped retrying (after Box
+  // Turtle's own retries for a transient failure), and when Pi works again. The task waits for the person; a workflow
+  // run is not paused (the same as bt-task blocked). Continue tries again in the same conversation.
+  const MODEL_TEXT = {
+    service: (why, n) => `The model service failed (${why}). Box Turtle tried again ${n === 1 ? 'once' : `${n} times`} over ${n >= 2 ? '7' : '2'} minutes. Continue tries again.`,
+    signin: (why) => `The model sign-in was refused (${why}). Check Connections → OpenAI, then Continue.`,
+    limit: (why) => `The model usage limit was reached (${why}). Continue once it has reset.`,
+    other: (why) => `The model call failed (${why}). Continue tries again.`,
+  };
+  function onModelReport(task, e) {
+    const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
+    if (e.state === 'resumed') {
+      if (t.taskModelOk.run(task.id).changes) ev('task', `${name} is working on "${task.title}" again`, { turtle_id: task.turtle_id, task_id: task.id });
+      return;
+    }
+    if (task.state === 'blocked' && task.wait_kind !== 'model') return;   // already waiting for the person on something else
+    const why = String(e.message || 'no details').slice(0, 600).replace(/[\s.]+$/, '');
+    const text = (MODEL_TEXT[e.kind] || MODEL_TEXT.other)(why, Number(e.retries) || 0);
+    t.taskModelWait.run(text, task.id);
+    ev('task', `${name} can't go on with "${task.title}": ${text}`, { level: 'attention', turtle_id: task.turtle_id, task_id: task.id });
+  }
+
+  // The person continues a task that waits on the model: a running turtle gets "try again" in its conversation; a
+  // stopped one (the idle rule) is started again in the same session.
+  async function continueTask(taskId, rows, cols) {
+    const task = t.taskGet.get(taskId);
+    if (!task || task.state !== 'blocked' || task.wait_kind !== 'model') throw new TurtleError("This task isn't waiting on the model service.", 409);
+    const tu = t.get.get(task.turtle_id);
+    const vm = await runningVm(tu);
+    if (vm && vm.task === (task.session || task.id) && vm.state !== 'stopping') {
+      const mid = 'm-' + crypto.randomBytes(6).toString('hex');
+      const put = await sup({ op: 'inbox_put', vm: vm.id, items: [{ id: mid,
+        text: `[bt:${mid}] Box Turtle: the person chose Continue. Try again: carry on with your task where you stopped.` }] });
+      if (put.ok) {
+        t.taskModelOk.run(task.id);
+        ev('task', `You continued "${task.title}" on ${tu.name}`, { turtle_id: tu.id, task_id: task.id });
+        return { ok: true, id: vm.id, already_running: true };
+      }
+    }
+    t.taskModelOk.run(task.id);
+    ev('task', `You continued "${task.title}" on ${tu.name}`, { turtle_id: tu.id, task_id: task.id });
+    return deliver(t.taskGet.get(task.id), rows, cols);
+  }
+
   // ---------- background: task reports, interrupted tasks, the launch queue ----------
   async function collectReports() {
     const r = await sup({ op: 'task_events' });
     for (const e of r.events || []) {
       const task = t.activeBySession.get(e.session || e.task, e.task || e.session, ...ACTIVE) || t.taskGet.get(e.task || '');
       if (!task || !['working', 'blocked', 'starting'].includes(task.state)) continue;
+      if (e.state === 'model_failed' || e.state === 'resumed') { onModelReport(task, e); continue; }
       if (task.run_id && W) { await W.onReport(task, e); continue; }
       const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
       if (e.state === 'blocked') {
@@ -329,7 +380,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     return { id: tu.id, name: tu.name, profile_id: tu.profile_id, profile_name: tu.profile_name, role: tu.role,
       vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot } : null,
       vm_state: vmState, queued: qd ? qd.reason : null, run: run ? { id: run.id, name: run.name, state: run.state } : null,
-      task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, created: task.created,
+      task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, wait_kind: task.wait_kind || null, created: task.created,
         started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null } : null };
   }
   async function list() {
@@ -342,7 +393,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     if (!tu) throw new TurtleError('No such turtle.', 404);
     const l = await sup({ op: 'list' });
     return { ...view(tu, l.vms || [], t.queued.all()), workspace_gb: (q.profGet.get(tu.profile_id) || {}).workspace_gb,
-      tasks: t.history.all(id).map((k) => ({ id: k.id, title: k.title, message: k.message, state: k.state, report: k.report,
+      tasks: t.history.all(id).map((k) => ({ id: k.id, title: k.title, message: k.message, state: k.state, report: k.report, wait_kind: k.wait_kind || null,
         created: k.created, started: k.started, finished: k.finished, run_id: k.run_id || null })) };
   }
   const nameForInstance = (instance) => { const tu = turtleByInstance(instance); return tu ? { id: tu.id, name: tu.name } : null; };
@@ -359,7 +410,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
         turtle_id: k.turtle_id, turtle_name: k.turtle_name, started: k.started, created: k.created })) };
   }
 
-  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, remove, list, detail, collectReports, vmEnded, reconcile, drain,
+  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remove, list, detail, collectReports, vmEnded, reconcile, drain,
     setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
     rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); const n = checkName(name, id); t.rename.run(n, id); ev('turtle', `Renamed ${tu.name} to ${n}`, { turtle_id: id }); return { ok: true }; },
     ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),

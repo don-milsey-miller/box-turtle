@@ -21,6 +21,10 @@ Logo: [../images/box-turtle-logo.png](../images/box-turtle-logo.png) (full-size 
   helping each other stay in Activity history.
 - **"Waiting for you" also reaches you outside the page** (owner, 2026-12-10): a desktop notification and a sound,
   saying which turtle needs what; clicking it opens that turtle. Routine events never notify.
+- **The model stopped answering** (#39): when a turtle's model calls fail and Box Turtle's own retries (after 2 and 5
+  minutes) didn't help, its task is Waiting for you. The turtle page and the run view show "… needs you: the model
+  stopped answering", the reason, and **Continue** (tries again in the same conversation). A refused sign-in links
+  to Connections.
 - **The terminal is first-class.** Every running turtle has an **Open terminal** action that shows Pi's own
   interface. There is no separate chat in the dashboard.
 - **Basic first, advanced folded.** Forms show what most people need; the rest is behind "Show advanced options".

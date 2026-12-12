@@ -95,7 +95,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)`),
     taskHandoff: db.prepare('UPDATE tasks SET handoff = ? WHERE id = ?'),
     taskDelivered: db.prepare('UPDATE tasks SET delivered = 1 WHERE id = ?'),
-    taskInjected: db.prepare("UPDATE tasks SET state = 'working', started = coalesce(started, ?), vm_id = ? WHERE id = ?"),
+    taskInjected: db.prepare("UPDATE tasks SET state = 'working', started = coalesce(started, ?), vm_id = ?, wait_kind = NULL WHERE id = ?"),
   };
 
   class WorkflowError extends T.TurtleError {}
@@ -814,7 +814,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
         const mem = members.find((m) => m.turtle_id === st.turtle_id);
         const vm = mem && mem.instance_id ? (l.vms || []).find((v) => v.instance === mem.instance_id) : null;
         return { ...st, rounds: rounds[st.key] || 0, vm: vm ? { id: vm.id, state: vm.state } : null,
-          task: last ? { id: last.id, state: last.state, report: redact(last.report || ''), started: last.started, finished: last.finished,
+          task: last ? { id: last.id, state: last.state, report: redact(last.report || ''), wait_kind: last.wait_kind || null, started: last.started, finished: last.finished,
             handoff: last.handoff ? JSON.parse(last.handoff) : null } : null, tasks_n: mine.length };
       }),
       history: tasks.map((k) => ({ id: k.id, step_key: k.step_key, turtle_name: turtleName(k.turtle_id), state: k.state,

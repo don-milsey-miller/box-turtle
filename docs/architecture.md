@@ -65,6 +65,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   `bt-task`: **done**, **waiting for you** (an attention item on Overview, in the turtle's words) or **failed**. A
   turtle that stops mid-task leaves the task **interrupted**; **Resume** continues it in the same session. Task
   states: queued, starting, working, waiting for you, interrupted, done, failed, cancelled. Current.
+- **When the model service fails** (#39): a Pi extension in the turtle notices when Pi has stopped retrying a failed
+  model call. A passing failure (overloaded, rate limited, a server error) is tried again after 2 and then 5 minutes;
+  if it still fails, or the sign-in was refused or a usage limit was reached, the task waits for you with the reason
+  and a notification. **Continue** tries again in the same conversation. A workflow run is not paused. Current.
 - **After a task:** when other work is waiting for resources, a turtle that finished its task at least 2 minutes ago
   is stopped to make room, unless its terminal is open in a browser. Otherwise it keeps running until the 30-minute
   idle rule stops it. Current.
