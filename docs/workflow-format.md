@@ -1,0 +1,96 @@
+# Workflow file format (`box-turtle-workflow`, version 1)
+
+A workflow file holds one workflow and, if needed, the profiles its steps use. It lets your own coding agent
+(for example Claude Code or Codex) draft a whole workflow for you: Box Turtle runs no AI for this. You import the
+file on the dashboard, review what it would add, and approve any GitHub access it asks for. Nothing is saved before
+you press Import, and nothing starts by itself.
+
+On the dashboard: **Workflows → Draft with a coding agent…** writes a request for your agent (your objective, this
+format and your current profiles). **Import…** reads a file. **Export** on a workflow writes one.
+
+Example: [templates/workflow/plan-build-test.json](../templates/workflow/plan-build-test.json) (uses the example
+profiles Planner, Developer and Tester).
+
+## Shape
+```json
+{
+  "format": "box-turtle-workflow",
+  "version": 1,
+  "workflow": {
+    "name": "Review and fix",
+    "description": "A reviewer finds problems, a developer fixes them, you approve the merge.",
+    "steps": [
+      { "key": "s1", "kind": "turtle", "profile": "Reviewer", "turtle": "Reviewer",
+        "title": "Review", "instructions": "Read the repository and list problems as review.md; publish it and hand it off with --file review.md." },
+      { "key": "s2", "kind": "turtle", "profile": "Developer", "title": "Fix",
+        "instructions": "Fix what review.md lists on a new branch, open a pull request and hand off --repo/--branch/--commit.",
+        "rework_to": "s1", "max_rounds": 2 },
+      { "key": "s3", "kind": "approval", "title": "Your approval", "instructions": "Check the pull request." }
+    ]
+  },
+  "profiles": [
+    { "name": "Reviewer", "role": "Finds problems in code and writes them down clearly.",
+      "responsibilities": "", "instructions": "", "info_sources": "", "agents_md": "",
+      "model": "", "thinking": "high", "tools": ["read", "bash", "write", "grep", "find", "ls"],
+      "mem_mb": 512, "workspace_gb": 10,
+      "github": { "repos": ["my-org/my-app"], "access": "read" }, "files": [] }
+  ]
+}
+```
+
+## Fields
+| Field | Rules |
+|---|---|
+| `format`, `version` | Exactly `"box-turtle-workflow"` and `1`. Other versions are refused |
+| `workflow.name` | Up to 60 characters. If taken, the import adds " (2)" |
+| `workflow.description` | Text, up to 2,000 characters |
+| `workflow.steps` | 1 to 8 steps, in order |
+| `profiles` | Up to 8 profiles, each exactly the `profile` object of the [profile format](profile-format.md) |
+
+A **turtle step**:
+
+| Field | Rules |
+|---|---|
+| `key` | `s` and up to 3 digits (`s1`, `s2`, …), unique. Default: `s` + the step's position |
+| `kind` | `"turtle"` (the default) |
+| `profile` | Name of a profile in `profiles`, or else of a profile you already have. Required |
+| `turtle` | Optional turtle name. An existing turtle with this name and profile, not used by another workflow, is reused; otherwise a new turtle is created with this name, or the profile's name if there is none (" 2" is added if the name is taken) |
+| `title` | Up to 80 characters (default: the turtle's name) |
+| `instructions` | What this step does, up to 20,000 characters. Say what to hand off: code as `--repo/--branch/--commit`, files with `bt-artifact publish` and `--file` |
+| `repos` | Optional list of `owner/name`. **Only narrows** the profile's repositories; a repository the profile doesn't have is refused |
+| `read_only` | Optional `true`/`false`: read-only GitHub access for this step |
+| `tools` | Optional list. **Only narrows** the profile's tools |
+| `rework_to` | Optional key of an earlier turtle step this step can send work back to. The turtle sends it back with `bt-task rework "<what must change>"`; that text arrives as the earlier step's next task, in the same conversation, and that turtle hands off again when it's fixed |
+| `max_rounds` | 1 to 5 (default 3): how many times work can be sent back before the run pauses for you |
+| `talk_to` | Optional list of step keys this turtle may message (empty: every turtle in the run) |
+
+An **approval step**: `key`, `kind: "approval"`, `title`, `instructions`. It can't be step 1. A run that handed off
+code ends at your approval: you approve and merge the pull request at the tested commit, send it back, or reject.
+
+## What Box Turtle checks
+The file goes through the same rules as making the workflow by hand:
+- **Only known fields.** A field the format doesn't define is refused, with its name. Box Turtle's own rules,
+  approvals and settings can't be set by a file. Text in instructions stays text: Box Turtle adds its fixed rules
+  after it, and enforces access outside the model.
+- **Profiles:** the [profile format](profile-format.md) rules. A profile in the file with the same name and the same
+  contents as one you have is reused. If the name is the same but anything differs, it is added as a new profile
+  (" (2)"); a file never changes a profile you have.
+- **Access is a proposal.** GitHub repositories in the file's new profiles need your approval: the review lists them
+  and Import stays off until you tick "I approve this access". A step can only narrow its profile's access, never
+  widen it. Your Box Turtle backup repository can never be given to a turtle.
+- Workflow rules: 1 to 8 steps, one turtle per step, at least one turtle step, send back only to an earlier turtle
+  step.
+
+The whole import is one transaction: it all happens or none of it does. The file can be up to about 10 MB.
+
+## Writing a good workflow (for AI agents)
+- Reuse the person's profiles where they fit. The dashboard's request lists them.
+- One job per step. Use a few steps; each one costs a turtle's memory while it runs.
+- Least access: list only the repositories each profile needs, and prefer read access. Narrow further per step with
+  `repos`, `read_only` and `tools`.
+- End with an approval step when the workflow changes code.
+- What a turtle can use: its repositories are cloned into `/work` (with read or write access as approved); a step
+  that receives code gets the repository, branch and exact commit. Tell a reviewer to check that commit with git;
+  don't rely on other GitHub features.
+- Don't restate Box Turtle's rules (fresh context, never push to main, ask only for access or decisions).
+- Never put passwords, tokens or keys in the file.

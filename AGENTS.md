@@ -9,6 +9,12 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
   [templates/turtle/profile.json](templates/turtle/profile.json); see the Planner, Developer and Tester examples).
   Follow [docs/methodology.md](docs/methodology.md). The person imports it on the dashboard and approves any GitHub
   access it asks for.
+- **Draft a workflow** (with the profiles it needs) as one file in the [workflow format](docs/workflow-format.md)
+  (example: [templates/workflow/plan-build-test.json](templates/workflow/plan-build-test.json)). The person may paste
+  a request from the dashboard's **Draft with a coding agent** with their objective and their current profiles:
+  reuse those profiles by name where they fit. The person imports the file, reviews it and approves any new access.
+  What you write is a proposal, never a grant: Box Turtle refuses unknown fields, and a step can only narrow its
+  profile's access.
 - **Write or change a turtle image** (`Containerfile`, `package.json`, lockfile). Follow
   [docs/standards.md](docs/standards.md).
 - **Improve Box Turtle's documentation or code.** The host supervisor is the security boundary: keep its control
