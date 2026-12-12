@@ -677,6 +677,7 @@ server.on('upgrade', (req, socket, head) => {
       let r; try { r = JSON.parse(pending.slice(0, i)); } catch { r = { ok: false, error: 'bad reply' }; }
       if (!r.ok) { ws.close(4000, String(r.error || 'attach failed').slice(0, 100)); return s.destroy(); }
       attached = true;
+      if (Number.isInteger(r.rows) && Number.isInteger(r.cols)) ws.send(JSON.stringify({ size: { rows: r.rows, cols: r.cols } }));
       const rest = Buffer.from(pending.slice(i + 1), 'latin1');
       if (rest.length) ws.send(rest);
     });

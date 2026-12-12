@@ -507,6 +507,7 @@ class Turtle:
         self.token_last = 0.0
         self.github, self.gh_last = None, 0.0
         self.instance, self.group, self.mem, self.vcpus = None, None, 0, 2
+        self.rows, self.cols = 24, 80
         self.state, self.booted, self.last_activity = "starting", False, time.time()
         self.api, self.cgroup, self.art_last = None, None, 0.0
         self.task, self.task_last = None, 0.0      # task: the Pi session (assignment id); task_id: the task it reports on
@@ -536,7 +537,8 @@ class Turtle:
         return {"id": self.id, "turtle": self.turtle, "mode": self.mode, "slot": self.slot, "state": self.state,
                 "started": self.started, "ended": self.ended, "profile": self.profile, "profile_name": self.profile_name,
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
-                "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients)}
+                "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
+                "rows": self.rows, "cols": self.cols}
 
 
 class Supervisor:
@@ -843,6 +845,7 @@ class Supervisor:
         tid = f"{turtle[:12]}-{secrets.token_hex(3)}"
         t = Turtle(tid, turtle, mode, slot, lockfd)
         t.mem = mem
+        t.rows, t.cols = rows, cols      # the VM's terminal size is fixed at boot; the browser matches it
         t.instance = iid
         t.group = inst["group"] if inst else (f"job-{tid}" if mode == "job" else None)
         stage = tempfile.mkdtemp(dir=RT, prefix=f"stage-{tid}-")
@@ -1812,7 +1815,7 @@ class Supervisor:
             await writer.drain()
             writer.close()
             return
-        writer.write(b'{"ok": true}\n' + bytes(t.ring))
+        writer.write(json.dumps({"ok": True, "rows": t.rows, "cols": t.cols}).encode() + b"\n" + bytes(t.ring))
         t.clients.add(writer)
         try:
             while True:

@@ -33,6 +33,7 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 |---|---|
 | Profile shows "queued" | Not enough free slots or memory right now. It starts by itself when another turtle stops. **Cancel** removes it from the queue |
 | "launches waited for a slot today; memory allows about N" | More turtles would fit in memory than you have slots: `./onboard.sh --slots N` |
+| A turtle's terminal text is small, or doesn't fill the window | A turtle's terminal size is set when it starts (a turtle started by a task or workflow uses 40 × 140, or the size of the last terminal you opened). The browser shows exactly that size and scales the text to fit, so Pi's screen stays correct. Resizing the window changes the text size, not the turtle's terminal |
 | Task says **Waiting for you** | The turtle needs something only you can give (its report says what). Open its terminal and answer; if it's stopped, choose **Resume** first |
 | Task says **Interrupted** | The turtle stopped before reporting (you stopped it, it was idle for 30 minutes, it crashed, or Box Turtle or the computer restarted). **Resume** continues the same conversation; **Cancel task** releases the turtle |
 | "… is reserved for … until it is done or cancelled" | A turtle works on one task at a time. Wait, cancel the task, or create another turtle from the same profile |

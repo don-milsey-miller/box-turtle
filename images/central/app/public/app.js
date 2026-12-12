@@ -44,19 +44,40 @@ function showPage(name, focus = false) {
 window.addEventListener('hashchange', () => showPage(location.hash.slice(1), true));
 
 // ---------- terminal ----------
-const term = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 5000, convertEol: false });
+const FONT = 14, FONT_MIN = 7;
+const term = new Terminal({ cursorBlink: true, fontSize: FONT, scrollback: 5000, convertEol: false });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open($('#term'));
-function fitTerm() { try { fit.fit(); } catch { /* hidden */ } }
+// A turtle's terminal size is fixed when its VM starts. The browser shows exactly that size (scaling the font to
+// fit the window), so Pi's screen updates land where Pi expects; otherwise its status lines pile up.
+let fixedSize = null;
+function fitTerm() {
+  try {
+    if (!fixedSize) { if (term.options.fontSize !== FONT) term.options.fontSize = FONT; fit.fit(); return; }
+    let fs = FONT;
+    term.options.fontSize = fs;
+    for (let i = 0; i < 4; i++) {
+      const p = fit.proposeDimensions();
+      if (!p || !p.cols || !p.rows) break;
+      const scale = Math.min(p.cols / fixedSize.cols, p.rows / fixedSize.rows);
+      if (scale >= 1) break;
+      fs = Math.max(FONT_MIN, Math.floor(fs * scale * 10) / 10 - (i ? 0.2 : 0));
+      term.options.fontSize = fs;
+      if (fs === FONT_MIN) break;
+    }
+    if (term.cols !== fixedSize.cols || term.rows !== fixedSize.rows) term.resize(fixedSize.cols, fixedSize.rows);
+  } catch { /* hidden */ }
+}
 window.addEventListener('resize', fitTerm);
 let ws = null;
 term.onData((d) => { if (ws && ws.readyState === 1) ws.send(d); });
-function termSize() { showPage('terminal'); fitTerm(); Object.assign(lastSize, { rows: term.rows, cols: term.cols }); return { rows: term.rows, cols: term.cols }; }
+function termSize() { fixedSize = null; showPage('terminal'); fitTerm(); Object.assign(lastSize, { rows: term.rows, cols: term.cols }); return { rows: term.rows, cols: term.cols }; }
 // onEnd (optional): called when this terminal's VM stops (not when you leave it or open another terminal)
 function attach(id, label, turtleId, onEnd) {
   if (ws) ws.close();
   term.reset();
+  fixedSize = null;   // until the supervisor says the turtle's size (an older supervisor doesn't: fit the window)
   showPage('terminal');
   $('#term-title').textContent = `${label} (${id})`;
   const tu = turtleId ? turtles.find((x) => x.id === turtleId) : turtles.find((x) => x.vm && x.vm.id === id);
@@ -66,7 +87,13 @@ function attach(id, label, turtleId, onEnd) {
   if (busy) $('#term-note').textContent = `${tu.name} is working on "${tu.task.title}". What you type here goes into the same conversation, during the task.`;
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/attach?id=${encodeURIComponent(id)}`);
   ws.binaryType = 'arraybuffer';
-  ws.onmessage = (e) => term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') {   // control message from central command; terminal output is binary
+      try { const m = JSON.parse(e.data); if (m.size) { fixedSize = m.size; fitTerm(); } } catch { /* not for us */ }
+      return;
+    }
+    term.write(new Uint8Array(e.data));
+  };
   const mine = ws;
   ws.onclose = (e) => {
     $('#term-title').textContent = `${label} (${id}): ${e.reason || 'disconnected'}`;
