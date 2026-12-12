@@ -36,7 +36,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 | `model` | Empty (automatic) or a model id Pi knows, `[A-Za-z0-9._-]`, up to 80 | Pi's `defaultModel` (provider `openai`) |
 | `thinking` | Empty or `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | Pi's `defaultThinkingLevel` |
 | `tools` | Any of `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi's `defaultTools` (shapes behaviour; not a security limit) |
-| `mem_mb` | 128 up to the host's limit (2048 by default) | Turtle memory |
+| `mem_mb` | 128–4096; a turtle starts only within the host's limit (2048 by default) | Turtle memory |
 | `workspace_gb` | 1–50 | Workspace size when it is first created |
 | `github.repos`, `github.access` | Up to 20 `owner/name` of the connected GitHub account; `read` or `write` | Repositories cloned into `/work`, 1-hour passes |
 | `files` | Up to 50, 10 MB total; names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}` | `/work/inputs` at every start |
@@ -46,6 +46,11 @@ Box Turtle assembles the turtle's instructions (added to Pi's own system prompt)
 `responsibilities`, `instructions` and `info_sources`, followed by fixed **Box Turtle rules**: each task starts with
 a fresh conversation, where the workspace and shared files are, never push to or merge into main, and ask the person
 only for access, passwords, approvals or decisions. Don't repeat those rules in a profile.
+
+## Only these fields
+A file with any other field (at the top, in `profile`, in `github` or in a file entry) is refused, naming the field.
+Box Turtle's own rules, approvals and settings can't be set by a file. Exported profiles always pass. A profile can
+also travel inside a [workflow file](workflow-format.md).
 
 ## Access needs the owner's approval
 Importing a profile that lists GitHub repositories, and any edit that adds a repository or changes read to write,

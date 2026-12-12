@@ -80,6 +80,12 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - **List** (built): each workflow as steps left to right with arrows and the send-back line ("If not right: back to
   Build, at most 3 rounds, then ask me"); **Run…** asks for a goal; **Edit**. Empty state offers the example
   "Plan, build, test". Below: recent runs with their state.
+- **Workflow files** (built: #12): **Export** on each workflow downloads a
+  [workflow file](../workflow-format.md) with the profiles it uses. **Import…** checks a file and opens a review:
+  the workflow, each step with its effective GitHub access and tools, the profiles and turtles it would add (New or
+  Uses yours), and any new GitHub access, which needs "I approve this access" before Import turns on. Nothing is saved
+  before Import; nothing starts. **Draft with a coding agent…** takes an objective and writes a request (format,
+  rules, your current profiles) to copy into your own coding agent. Box Turtle runs no AI and has no chat (D8).
 - **Editor** (built): the steps drawn left to right (arrows; send-back paths as labelled dashed curves); **+ Turtle
   step**, **+ Your approval**; drag a step to move it. Selecting a step opens a side panel: turtle (with whether it is
   free), step name, what to do; **Advanced**: send back to and rounds, who it can message, narrower repositories /
@@ -91,7 +97,8 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   with each step's task state, report, hand-off, messages sent and received and Open terminal; what it is waiting for
   or why it paused, with **Pause**, **Continue** and **Cancel run** (a finished run has **Delete run**: its workspaces,
   shared files, messages and step history go at once); the approval panel (pull request, tested commit,
-  same commit?, GitHub's merge state, outcome; **Approve and merge**, **Send back** with a note, **Reject**); every
+  same commit?, GitHub's merge state, outcome; **Approve and merge**, **Send back** with a note, **Reject**; a pull
+  request you already merged on GitHub at the tested commit shows **Approve**, which only closes the run); every
   message between its turtles with its delivery state; the steps so far.
 - Turtles in one run share files and can message each other; nothing crosses between runs.
 

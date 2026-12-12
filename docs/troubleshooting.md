@@ -61,11 +61,17 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | A message shows **Not delivered** | The run ended first, the recipient couldn't start, or it stopped three times before taking it. The sender is told in its conversation |
 | "… is a step in the workflow …" when deleting a turtle | Remove it from the workflow (or delete the workflow) first |
 | **Approve and merge** is greyed out | The pull request changed after it was tested, or there is no open pull request from the branch. **Send back** with a note (for example "open a pull request" or "test the new commit") |
+| You merged the pull request on GitHub yourself and the run still waits for your approval | If GitHub merged exactly the tested commit, the gate says so and **Approve** closes the run as done (nothing more is merged). If it merged a commit that wasn't tested, Approve is off: check main yourself, then **Reject** to close the run. Next time use **Approve and merge**, which merges only the tested commit |
 | "The merging app isn't set up" / "the merging app isn't installed on …" | Approve and merge uses a second GitHub App so turtles can never merge. Connections → GitHub → **Approved merges** → **Set up**, then install it on that repository |
 | Profile editor says **Main isn't locked** | Choose **Lock main** next to the repository (after setting up merging). For a private repository on GitHub Free, GitHub can't lock it; the guard inside each turtle is the only protection |
 | You need to change main yourself on a locked repository | You're a repository admin, so GitHub lets you push and merge as usual. To remove the lock: the repository's Settings → Rules on GitHub |
 | "GitHub didn't merge it: …" | GitHub refused: usually a branch rule (a required review or check), a conflict with main, or the app lacking access. Fix it on GitHub, then Approve again, or Send back |
 | Disk use after many runs | Each turtle in a run gets its own workspace (10 GB reserved, little actually used); they're deleted 7 days after the run ends |
+| Import says "… is not a field of this format" | The file has a field the [workflow format](workflow-format.md) or [profile format](profile-format.md) doesn't define (often a coding agent adding its own). Remove that field, or ask your agent to follow the format exactly |
+| Import says "no profile called …" | A step names a profile that is neither in the file's `profiles` nor one you have. Add the profile to the file, or change the name to one of yours |
+| Import says a step's profile "doesn't allow" a repository or tool | A step can only narrow its profile's access. Add the repository or tool to the profile in the file (you'll approve new access when importing), or remove it from the step |
+| **Import** stays greyed out | The file asks for GitHub access: tick **I approve this access** in the review. If the review shows an error instead, fix the file and choose it again |
+| An imported profile is called "… (2)" | You already had a profile with that name but different contents. A file never changes your profiles; compare the two and delete the one you don't want |
 
 ## Notifications and diagnostics
 | Problem | Fix |

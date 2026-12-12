@@ -37,7 +37,12 @@ module.exports = function events(db) {
   };
   const listeners = [];
 
+  // Muted while an import is previewed or applied (#12): the import records one event of its own instead, and a
+  // preview, which is rolled back, must not notify anyone of things that never happened.
+  let muted = 0;
+  function quietly(fn) { muted++; try { return fn(); } finally { muted--; } }
   function ev(kind, text, o = {}) {
+    if (muted) return null;
     const k = KINDS.includes(kind) ? kind : 'system', l = LEVELS.includes(o.level) ? o.level : 'info';
     const url = PR_URL.test(o.url || '') ? o.url : null;
     const r = st.insert.run(Date.now(), k, l, redact(text).slice(0, 2000), o.turtle_id || null, o.task_id || null,
@@ -57,6 +62,6 @@ module.exports = function events(db) {
   const prune = () => st.prune.run(Date.now() - KEEP_MS);
   prune();
   setInterval(prune, 3600 * 1000);
-  return { ev, list, prune, all: () => st.all.all(Date.now() - KEEP_MS), onEvent: (fn) => listeners.push(fn), redact, KINDS, LEVELS, KEEP_MS };
+  return { ev, quietly, list, prune, all: () => st.all.all(Date.now() - KEEP_MS), onEvent: (fn) => listeners.push(fn), redact, KINDS, LEVELS, KEEP_MS };
 };
 module.exports.redact = redact;

@@ -1351,7 +1351,8 @@ async function refreshWorkflows() {
   $('#wf-list').innerHTML = w.length ? w.map((x) => `<section class="card wf-card" aria-label="${esc(x.name)}">
       <div class="card-head"><h2>${esc(x.name)}</h2><span class="card-actions">
         ${x.active_run ? `<a class="small-link" href="#run/${encodeURIComponent(x.active_run)}">Open the current run</a>` : `<button class="small go wf-run" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Run…</button>`}
-        <a class="small-link" href="#workflow/${encodeURIComponent(x.id)}">Edit</a></span></div>
+        <a class="small-link" href="#workflow/${encodeURIComponent(x.id)}">Edit</a>
+        <a class="small-link" href="/api/workflows/${encodeURIComponent(x.id)}/export" download>Export</a></span></div>
       ${x.description ? `<p class="hint">${esc(x.description)}</p>` : ''}<div class="flowview" data-wf="${esc(x.id)}"></div></section>`).join('')
     : `<section class="card empty"><p>No workflows yet. Add the example <b>Plan, build, test</b> (Planner → Developer → Tester,
        and the Tester can send work back), or build your own with New workflow.</p></section>`;
@@ -1374,6 +1375,106 @@ $('#wf-example').addEventListener('click', async () => {
   catch (e) { m.className = 'msg bad'; m.textContent = e.message; }
   refreshWorkflows();
 });
+
+// ----- import a workflow file, with review (#12, ADR 0026) -----
+let importData = null;
+function importPlanHtml(p) {
+  const tag = (x) => `<span class="badge ${x.action === 'create' ? 'warn' : ''}">${x.action === 'create' ? 'New' : 'Uses yours'}</span>`;
+  const list = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li>${tag(x)} ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
+  const prof = (x) => (x.renamed_from ? ` <span class="hint">(you already have a different "${esc(x.renamed_from)}")</span>` : '')
+    + (x.action === 'create' ? `<br><span class="hint">Tools: ${esc(x.tools.join(', '))}. GitHub: ${esc(ghText(x.repos, x.access))}</span>` : '');
+  const w = p.workflow;
+  const steps = w.steps.map((st) => st.kind === 'approval'
+    ? `<li><b>Step ${st.n}: ${esc(st.title)}</b>: you approve</li>`
+    : `<li><b>Step ${st.n}: ${esc(st.title)}</b>: ${esc(st.turtle)} (profile ${esc(st.profile)})<br><span class="hint">GitHub: ${esc(ghText(st.repos, st.access))}. Tools: ${esc(st.tools.join(', '))}.${st.rework_to ? ` Can send work back to step ${st.rework_to}, up to ${st.max_rounds} rounds.` : ''}</span></li>`).join('');
+  return `<h3>Workflow</h3><p><b>${esc(w.name)}</b>${w.renamed_from ? ` <span class="hint">(renamed: you already have "${esc(w.renamed_from)}")</span>` : ''}</p>
+    ${w.description ? `<p class="hint">${esc(w.description)}</p>` : ''}
+    <h3>Steps</h3><ul>${steps}</ul>
+    <h3>Profiles</h3>${list(p.profiles.filter((x) => x.action === 'create').concat(p.profiles.filter((x) => x.action !== 'create')), prof)}
+    <h3>Turtles</h3>${list(p.turtles, (x) => x.profile ? ` <span class="hint">(profile ${esc(x.profile)})</span>` : '')}`;
+}
+function importReady() { $('#import-go').disabled = !importData || (importData.needs && !$('#import-approve-check').checked); }
+$('#wf-import').addEventListener('click', () => $('#wf-import-file').click());
+$('#wf-import-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  const msg = $('#import-msg');
+  importData = null; $('#import-plan').innerHTML = ''; $('#import-approve').hidden = true; $('#import-approve-check').checked = false;
+  msg.className = 'msg'; msg.textContent = 'Checking the file…'; importReady();
+  $('#import-dialog').showModal();
+  try {
+    if (file.size > 14 * 1024 * 1024) throw new Error('That file is too large to import.');
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { throw new Error('That file isn\'t a Box Turtle workflow (not JSON).'); }
+    const r = await api('/api/workflows/import/preview', { data });
+    $('#import-plan').innerHTML = importPlanHtml(r);
+    if (r.needs_approval) {
+      $('#import-approve-text').innerHTML = `<ul>${r.access.map((a) => `<li><b>${esc(a.profile)}</b>: ${esc(a.text)}</li>`).join('')}</ul>`;
+      $('#import-approve').hidden = false;
+    }
+    msg.textContent = r.needs_approval ? 'The file is valid. It asks for GitHub access: approve it below to import.' : 'The file is valid.';
+    importData = { data, needs: r.needs_approval };
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  importReady();
+});
+$('#import-approve-check').addEventListener('change', importReady);
+$('#import-go').addEventListener('click', async () => {
+  if (!importData) return;
+  const msg = $('#import-msg'); msg.className = 'msg'; msg.textContent = 'Importing…'; $('#import-go').disabled = true;
+  try {
+    const r = await api('/api/workflows/import', { data: importData.data, approve_access: importData.needs && $('#import-approve-check').checked });
+    $('#import-dialog').close();
+    $('#wf-msg').className = 'msg'; $('#wf-msg').textContent = `Imported "${r.name}". Nothing was started.`;
+    refreshWorkflows(); refreshTurtles(); refreshProfiles();
+  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; importReady(); }
+});
+$('#import-cancel').addEventListener('click', () => $('#import-dialog').close());
+
+// ----- draft with a coding agent (#12): a request the person gives their own agent; Box Turtle runs no AI -----
+let draftProfiles = [];
+function draftText() {
+  const objective = $('#draft-objective').value.trim() || '(describe the objective here)';
+  const mine = draftProfiles.map((p) => `- ${p.name}: ${p.role || 'no role given'} Tools: ${profileTools(p).join(', ')}. GitHub: ${ghText(profileRepos(p), p.github_access)}.`).join('\n') || '- (none yet)';
+  return `I use Box Turtle to run small, single-purpose coding agents ("turtles"). Please draft a Box Turtle workflow file for this objective:
+
+${objective}
+
+Write one JSON file in the format "box-turtle-workflow", version 1. The full description is docs/workflow-format.md in Box Turtle (https://github.com/don-milsey-miller/box-turtle/blob/main/docs/workflow-format.md). In short:
+
+{ "format": "box-turtle-workflow", "version": 1,
+  "workflow": { "name": "...", "description": "...", "steps": [ ... ] },
+  "profiles": [ ... ] }
+
+- A turtle step: "key" (s1, s2, ...), "kind": "turtle", "profile" (a profile in "profiles", or one of mine below, by name), "title", "instructions". Optional, and they can only narrow the profile: "repos", "read_only", "tools". Optional: "rework_to" (an earlier step's key it can send work back to), "max_rounds" (1 to 5), "talk_to" (step keys it may message).
+- An approval step: { "kind": "approval", "title": "...", "instructions": "..." }. Never step 1. When the workflow changes code, end with one: I approve and merge the pull request.
+- A profile: "name", "role", "responsibilities", "instructions", "info_sources", "agents_md", "model" ("" = automatic), "thinking" (off, minimal, low, medium, high, xhigh, max), "tools" (from read, bash, edit, write, grep, find, ls), "mem_mb" (128 to 4096; 512 is usual), "workspace_gb" (1 to 50), "github": { "repos": ["owner/name"], "access": "read", "write" or "" }, "files": [].
+- At most 8 steps and 8 profiles. Use no other fields: Box Turtle refuses unknown fields.
+
+Rules:
+- Least access: give each profile only the repositories and tools it needs, and read access unless it must push. GitHub access in the file is only a proposal: I approve it when I import the file.
+- Turtles never push to or merge into main: they work on branches and open pull requests. Box Turtle adds its own rules to every turtle, so don't repeat or change them.
+- Each step's instructions say what to hand off: code as --repo/--branch/--commit, files with bt-artifact publish and --file.
+- Reuse my profiles below by name where they fit, instead of copying them.
+- Never put passwords, tokens or keys in the file.
+
+My current profiles:
+${mine}
+`;
+}
+$('#wf-draft').addEventListener('click', async () => {
+  $('#draft-msg').textContent = '';
+  try { draftProfiles = (await api('/api/profiles')).profiles; } catch { draftProfiles = profiles; }
+  $('#draft-text').value = draftText();
+  $('#draft-dialog').showModal(); $('#draft-objective').focus();
+});
+$('#draft-objective').addEventListener('input', () => { $('#draft-text').value = draftText(); });
+$('#draft-copy').addEventListener('click', async () => {
+  const msg = $('#draft-msg'); msg.className = 'msg';
+  $('#draft-text').value = draftText();
+  try { await navigator.clipboard.writeText($('#draft-text').value); msg.textContent = 'Copied. Paste it into your coding agent, then import the file it writes.'; }
+  catch { $('#draft-text').select(); msg.textContent = 'Select all and copy the text above (your browser blocked copying).'; }
+});
+$('#draft-close').addEventListener('click', () => $('#draft-dialog').close());
 
 // ----- availability and effective access (shown in the editor and before a run) -----
 const profileOf = (tid) => { const tu = turtles.find((x) => x.id === tid); return tu && profiles.find((p) => p.id === tu.profile_id); };
@@ -1641,10 +1742,13 @@ function handoffHtml(h) {
 function gateHtml(r) {
   const g = r.gate;
   if (!g) return '';
-  if (r.state !== 'approval') return g.merged ? `<section class="card"><p>Merged <a href="${esc(g.merged.url)}" target="_blank" rel="noopener">pull request #${esc(g.merged.number)}</a> after your approval (${esc(when(g.merged.time))}).</p></section>` : '';
+  if (r.state !== 'approval') return !g.merged ? '' : g.merged.outside
+    ? `<section class="card"><p><a href="${esc(g.merged.url)}" target="_blank" rel="noopener">Pull request #${esc(g.merged.number)}</a> was merged on GitHub at the tested commit; you approved the run (${esc(when(g.merged.time))}).</p></section>`
+    : `<section class="card"><p>Merged <a href="${esc(g.merged.url)}" target="_blank" rel="noopener">pull request #${esc(g.merged.number)}</a> after your approval (${esc(when(g.merged.time))}).</p></section>`;
   const c = g.code, pr = g.pr, final = g.kind === 'final' || g.idx >= r.steps.length - 1;
   const matches = c && pr && pr.head_sha === c.commit, open = pr && pr.state === 'open';
-  const canMerge = !c || (open && matches);
+  const merged = c && pr && pr.state === 'merged';   // merged on GitHub already (e.g. by you): Approve only closes the run
+  const canMerge = !c || ((open || merged) && matches);
   if (c && final && !github) refreshGithub();   // the run page polls, so the note appears on the next refresh
   const noMerger = c && final && github && github.merger?.state !== 'connected';
   return `<section class="card attention gate" aria-labelledby="gate-h"><h2 id="gate-h">${c && final ? 'Approve and merge?' : `Your approval: ${esc(g.title)}`}</h2>
@@ -1652,13 +1756,15 @@ function gateHtml(r) {
       <dt>From</dt><dd>${esc(g.from || '')}: ${esc(g.report || '')}</dd>
       ${c ? `<dt>Tested code</dt><dd><a href="https://github.com/${esc(c.repo)}/commit/${esc(c.commit)}" target="_blank" rel="noopener">${esc(c.repo)}@${esc(c.commit.slice(0, 10))}</a> on ${esc(c.branch)} (handed off by ${esc(c.by)})</dd>
         <dt>Pull request</dt><dd>${pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">#${esc(pr.number)} ${esc(pr.title)}</a> · ${esc(pr.state)}${pr.draft ? ' (draft)' : ''} · into ${esc(pr.base)}` : g.pr_error ? `<span class="msg bad">Couldn't ask GitHub: ${esc(g.pr_error)}</span>` : `<span class="msg bad">No pull request from ${esc(c.branch)} yet</span>`}</dd>
-        ${pr ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> the pull request is still at the tested commit' : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
+        ${pr && merged ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> it was merged at the tested commit' : `<span class="badge bad">No</span> it was merged at ${esc(pr.head_sha.slice(0, 10))}, which wasn't tested: check main yourself, then Reject to close this run`}</dd>` : ''}
+        ${pr && !merged ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> the pull request is still at the tested commit' : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
         <dt>GitHub says</dt><dd>${esc({ clean: 'ready to merge', locked: 'main is locked: only Approve and merge can merge it (other branch rules still apply)', blocked: 'blocked by a branch rule (for example a required review)', dirty: 'conflicts with main', behind: 'behind main', unstable: 'checks are failing or running', unknown: 'still checking' }[pr.mergeable_state] || pr.mergeable_state || 'unknown')}</dd>` : ''}` : '<dt>Code</dt><dd>None handed off: approving lets the run go on.</dd>'}
     </dl>
-    ${noMerger ? `<p class="note">Merging isn't set up, so Approve and merge can't merge yet. <a href="#connections">Set up merging</a> on Connections (a separate GitHub App, so turtles can never merge themselves).</p>` : ''}
+    ${merged && matches ? '<p class="note">This pull request was already merged on GitHub. Approve closes the run as done; nothing more is merged.</p>' : ''}
+    ${noMerger && !merged ? `<p class="note">Merging isn't set up, so Approve and merge can't merge yet. <a href="#connections">Set up merging</a> on Connections (a separate GitHub App, so turtles can never merge themselves).</p>` : ''}
     <label>Note (optional for approve; tells the turtle what to fix when you send it back) <textarea id="gate-note" rows="2" maxlength="4000"></textarea></label>
     <div class="dialog-actions" style="position: static">
-      <button type="button" id="gate-approve" ${canMerge ? '' : 'disabled'}>${c && final ? 'Approve and merge' : 'Approve'}</button>
+      <button type="button" id="gate-approve" data-merge="${c && final && !merged ? '1' : ''}" ${canMerge ? '' : 'disabled'}>${c && final && !merged ? 'Approve and merge' : 'Approve'}</button>
       <button type="button" class="secondary" id="gate-back">Send back…</button>
       <button type="button" class="secondary" id="gate-reject">Reject…</button>
       <span id="gate-msg" class="msg" role="status"></span></div></section>`;
@@ -1741,7 +1847,7 @@ document.addEventListener('click', async (e) => {
     await post('resume', { note: n });
   }
   if (b.id === 'gate-approve') {
-    const merge = /merge/i.test(b.textContent);
+    const merge = b.dataset.merge === '1';
     if (merge && !confirm('Merge this pull request into main now? Only the tested commit is merged.')) return;
     await post('approve', { note: note() });
   }
