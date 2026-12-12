@@ -132,10 +132,10 @@ case "$(arg bt_mode)" in
         if (first) args.push("--", first);
         process.stdout.write(args.join("\0") + "\0");
       ' > /tmp/pi-args 2>/dev/null || : > /tmp/pi-args
-      # Messages within a workflow run arrive through the Box Turtle extension
-      if grep -Eq '"run": *true' /agent/task.json; then
-        mkdir -p /agent/extensions && cp /opt/turtle/extensions/box-turtle-messages.ts /agent/extensions/
-      fi
+      # Box Turtle extensions for a turtle with a task: messages (within a workflow run, and Continue from the
+      # dashboard) and noticing when the model service fails (ADR 0022, 0028)
+      mkdir -p /agent/extensions &&
+        cp /opt/turtle/extensions/box-turtle-messages.ts /opt/turtle/extensions/box-turtle-model-watch.ts /agent/extensions/
       echo "BT: task $(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("/agent/task.json","utf8")).id)' 2>/dev/null)"
     fi
     echo "BT: starting pi (/quit stops the VM)"

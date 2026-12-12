@@ -542,7 +542,8 @@ async function refreshTurtleDetail() {
   $('#td-actions').innerHTML = turtleButtons(d).replace(/<a class="small-link"[^>]*>Details<\/a>/, '')
     + (active || d.run ? '' : ` <button class="small secondary" id="td-assign">Assign a task</button>`);
   $('#td-sub').innerHTML += d.run ? `<br>Reserved by the workflow run <a href="#run/${encodeURIComponent(d.run.id)}">${esc(d.run.name)}</a> until it ends or is cancelled.` : '';
-  $('#td-attention').innerHTML = k && k.state === 'blocked'
+  $('#td-attention').innerHTML = k && k.state === 'blocked' && k.wait_kind === 'model' ? modelWaitHtml(d.name, k, !!d.vm)
+    : k && k.state === 'blocked'
     ? `<section class="card attention"><h2>${esc(d.name)} needs you</h2><p>${esc(k.report || '')}</p>
        <p class="hint">Answer in the terminal${d.vm ? '' : ' (choose Resume to start it again)'}; the turtle reports again when it can carry on.</p></section>` : '';
   $('#td-task-h').textContent = active || !k ? 'Current task' : 'Last task';
@@ -561,9 +562,24 @@ async function refreshTurtleDetail() {
   $('#td-adv').innerHTML = `<dt>Turtle id</dt><dd>${esc(d.id)}</dd>${d.vm ? `<dt>VM</dt><dd>${esc(d.vm.id)}</dd><dt>Memory</dt><dd>${esc(d.vm.mem_mb)} MB</dd><dt>Slot</dt><dd>${esc(d.vm.slot)}</dd>` : ''}`;
 }
 setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement)) refreshTurtleDetail(); }, 4000);
+// A task waiting because the model service failed (#39, ADR 0028): Continue tries again in the same conversation
+function modelWaitHtml(name, k, running) {
+  const signin = /sign-in was refused/.test(k.report || '');
+  return `<section class="card attention model-wait"><h2>${esc(name)} needs you: the model stopped answering</h2><p>${esc(k.report || '')}</p>
+    <p class="hint">${signin ? '<a href="#connections">Open Connections</a> to check the sign-in. ' : ''}It picks up in the same conversation${running ? '' : ' (the turtle starts again)'}. You can also type in its terminal.</p>
+    <p><button class="small go task-continue" data-task="${esc(k.id)}">Continue</button> <span class="msg"></span></p></section>`;
+}
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.classList.contains('task-continue')) {
+    const m = b.parentElement.querySelector('.msg');
+    b.disabled = true; m.className = 'msg'; m.textContent = 'Working…';
+    try { await api(`/api/tasks/${encodeURIComponent(b.dataset.task)}/continue`, { ...lastSize }); m.textContent = 'Trying again…'; }
+    catch (er) { m.className = 'msg bad'; m.textContent = er.message; b.disabled = false; }
+    refreshTurtleDetail(); refreshTurtles(); refreshRun();
+    return;
+  }
   if (b.classList.contains('turtle-start')) { b.disabled = true; await startTurtle(b.dataset.tid); }
   if (b.classList.contains('turtle-stop')) { b.disabled = true; await stopTurtle(b.dataset.tid); refreshTurtleDetail(); }
   if (b.id === 'td-assign') { $('#assign-form').hidden = false; $('#assign-form').message.focus(); }
@@ -1816,7 +1832,8 @@ async function refreshRun() {
     + (r.state === 'paused' ? `<section class="card attention"><h2>This run is paused${r.pause_reason === 'owner' ? '' : ' for you'}</h2><p>${esc(r.note || '')}</p>
       <p class="hint">Continue ${r.pause_reason === 'messages' ? 'allows more messages' : r.pause_reason === 'rounds' ? 'allows one more round' : r.pause_reason === 'owner' ? 'starts its turtles again where they were' : 'tries the step again'} (you can add a note), or cancel the run.</p></section>` : '')
     + (r.state === 'waiting' && r.note ? `<section class="card"><p>${esc(r.note)}. The run starts by itself when all its turtles are free.</p></section>` : '')
-    + blocked.map((st) => `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
+    + blocked.map((st) => st.task.wait_kind === 'model' ? modelWaitHtml(st.turtle_name, st.task, true)
+      : `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
       <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
   const gateIdx = r.state === 'approval' && r.gate && r.gate.kind === 'step' ? r.gate.idx : -1;
   const current = gateIdx >= 0 ? gateIdx : live && r.state !== 'approval' ? r.current : -1;

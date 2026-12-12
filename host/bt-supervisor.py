@@ -67,6 +67,10 @@ THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 PI_TOOLS = ("read", "bash", "edit", "write", "grep", "find", "ls")   # Pi's built-in tools a profile may choose
 TASK_RE = re.compile(r"^t-[0-9a-f]{12}$")
 TASK_STATES = ("done", "blocked", "failed", "rework")   # what a turtle may report about its task (bt-task); rework: runs only
+# Reported by the turtle's model-watch extension, not by bt-task (ADR 0028): the model service failed and Pi stopped
+# retrying, or Pi is working again. Like "blocked", they only change this turtle's own task.
+MODEL_STATES = ("model_failed", "resumed")
+MODEL_KINDS = ("service", "signin", "limit", "other")
 MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_max=200, peers_max=12)   # ADR 0022
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -957,8 +961,8 @@ class Supervisor:
                 handlers.append((1027, self.handle_artifact))     # shared files of this turtle's group
             if t.task:
                 handlers.append((1028, self.handle_task))         # the turtle reports on its task (bt-task)
-            if t.run:
-                handlers.append((1030, self.handle_message))      # messages within its workflow run (bt-message)
+            if t.task:
+                handlers.append((1030, self.handle_message))      # messages: within its workflow run (bt-message); Continue
         try:
             for port, h in handlers:
                 srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
@@ -1100,8 +1104,15 @@ class Supervisor:
             except Exception:
                 writer.write(b'{"ok": false, "error": "malformed report"}\n')
                 return
-            if state not in TASK_STATES or not isinstance(message, str) or len(message) > 4000:
+            if state not in TASK_STATES + MODEL_STATES or not isinstance(message, str) or len(message) > 4000:
                 writer.write(b'{"ok": false, "error": "state must be done, blocked, failed or rework; message up to 4000 characters"}\n')
+                return
+            kind, retries = req.get("kind"), req.get("retries", 0)
+            if state == "model_failed" and (kind not in MODEL_KINDS or type(retries) is not int or not 0 <= retries <= 10):
+                writer.write(b'{"ok": false, "error": "model_failed: kind must be service, signin, limit or other"}\n')
+                return
+            if state in MODEL_STATES and req.get("handoff") is not None:
+                writer.write(b'{"ok": false, "error": "no hand-off with a model report"}\n')
                 return
             if state == "rework" and not t.run:
                 writer.write(b'{"ok": false, "error": "rework is only for workflow steps"}\n')
@@ -1120,6 +1131,7 @@ class Supervisor:
                     return
             self.task_events = self.task_events[-499:] + [{"task": t.task_id, "session": t.task, "vm": t.id, "instance": t.instance,
                                                           "state": state, "message": message, "handoff": handoff,
+                                                          **({"kind": kind, "retries": retries} if state == "model_failed" else {}),
                                                           "time": int(now * 1000)}]
             log(f"{t.id}: task {t.task_id or t.task} reported {state}{' with a hand-off' if handoff else ''}")
             writer.write(json.dumps({"ok": True, **({"handoff": handoff} if handoff else {})}).encode() + b"\n")
@@ -1188,7 +1200,9 @@ class Supervisor:
                 writer.write(b'{"ok": false, "error": "malformed request"}\n')
                 return
             now = time.time()
-            if op == "send":
+            if op == "send" and not t.run:
+                resp = {"ok": False, "error": "messages to other turtles are only for workflow runs"}
+            elif op == "send":
                 to, text = req.get("to"), req.get("text")
                 peer = next((p for p in t.peers if isinstance(to, str) and p.casefold() == to.strip().casefold()), None)
                 if peer is None:
@@ -1232,10 +1246,11 @@ class Supervisor:
             writer.close()
 
     def inbox_put(self, req):
-        """Central command hands a running workflow turtle messages (from other turtles, or its next step)."""
+        """Central command hands a running turtle with a task messages: from other turtles or its next step (workflow
+        runs), or "try again" when the person continues after a model failure (ADR 0028)."""
         t = self.turtles.get(req.get("vm") if isinstance(req.get("vm"), str) else "")
-        if not t or t.ended is not None or not t.run:
-            return {"ok": False, "error": "not a running workflow turtle"}
+        if not t or t.ended is not None or not t.task:
+            return {"ok": False, "error": "not a running turtle with a task"}
         items = req.get("items")
         if not isinstance(items, list) or not items or len(items) > 50:
             return {"ok": False, "error": "items: 1 to 50"}

@@ -610,6 +610,10 @@ const server = http.createServer(async (req, res) => {
       return send(res, 404, { ok: false, error: 'not found' });
     }
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/cancel$/))) return send(res, 200, await T.cancel(m[1]));
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/continue$/))) {
+      const b = await readJson(req), r = await T.continueTask(m[1], b.rows, b.cols);
+      return send(res, r.ok ? 200 : 400, r);
+    }
     // ----- workflows and their runs -----
     if (req.method === 'GET' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, ...W.list() });
     if (req.method === 'POST' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, id: W.save(await readJson(req)) });
