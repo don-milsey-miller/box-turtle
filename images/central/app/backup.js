@@ -189,7 +189,9 @@ module.exports = function backup({ db, sup, P, q, T, W, ev, setting, dataDir }) 
       const d = doc(p);
       if (!ID_RE.test(String(d.id || '')) || `profiles/${d.id}.json` !== p) throw new BackupError(`${p}: bad profile id.`);
       let parsed;
-      try { parsed = P.parseExport(d); } catch (e) { throw new BackupError(`${p}: ${e.message}`); }
+      // A backup's profile file is the profile format plus where it came from (id, kind, example_id)
+      const { id: _id, kind: _kind, example_id: _ex, ...file } = d;
+      try { parsed = P.parseExport(file); } catch (e) { throw new BackupError(`${p}: ${e.message}`); }
       return { id: d.id, kind: d.kind === 'example' ? 'example' : 'custom', example_id: typeof d.example_id === 'string' ? d.example_id.slice(0, 80) : null, ...parsed };
     });
     const pids = new Set(profiles.map((x) => x.id));

@@ -542,6 +542,14 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     };
     try { pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch }); } catch (e) { throw refuse(`GitHub couldn't be reached: ${e.message || e}`, 502); }
     if (!pr.ok) throw refuse(`GitHub: ${pr.error}`, 502);
+    // Already merged on GitHub (for example by you, as an admin of a locked repository): approving closes the run as
+    // done, but only if what was merged is exactly the tested commit. Nothing more is merged.
+    if (pr.pr && pr.pr.state === 'merged') {
+      if (pr.pr.head_sha !== c.commit) throw refuse(`Pull request #${pr.pr.number} was merged on GitHub at ${pr.pr.head_sha.slice(0, 10)}, which wasn't tested (tested ${c.commit.slice(0, 10)}). Check main yourself, then Reject to close this run.`, 409);
+      s.runGate.run('approval', JSON.stringify({ ...gate, merged: { number: pr.pr.number, url: pr.pr.url, sha: c.commit, method: 'outside', outside: true, time: Date.now() } }), null, run.id);
+      await finish(s.runGet.get(run.id), 'done', `You approved; pull request #${pr.pr.number} was already merged on GitHub at the tested commit (${c.commit.slice(0, 10)})${n ? `. ${n}` : ''}`, pr.pr.url);
+      return { ok: true, already_merged: pr.pr.number, url: pr.pr.url };
+    }
     if (!pr.pr || pr.pr.state !== 'open') throw refuse(`There is no open pull request from ${c.branch} in ${c.repo}. Send it back asking for one, or reject the run.`, 409);
     if (pr.pr.head_sha !== c.commit) throw refuse(`The pull request changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
     try { m = await sup({ op: 'github_merge', repo: c.repo, number: pr.pr.number, commit: c.commit }); } catch (e) { throw refuse(`GitHub couldn't be reached: ${e.message || e}`, 502); }

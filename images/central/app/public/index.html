@@ -275,7 +275,10 @@
         <p class="hint lead">Turtles that hand work to each other. A run reserves its turtles, gives each a fresh workspace
           for that run and lets them message each other. Nothing crosses between runs.</p></div>
       <span class="card-actions"><a class="button" href="#workflow/new" id="wf-new">New workflow</a>
-        <button type="button" class="secondary" id="wf-example">Add the example: Plan, build, test</button></span>
+        <button type="button" class="secondary" id="wf-example">Add the example: Plan, build, test</button>
+        <button type="button" class="secondary" id="wf-draft">Draft with a coding agent…</button>
+        <button type="button" class="secondary" id="wf-import">Import…</button>
+        <input type="file" id="wf-import-file" accept=".json,application/json" hidden></span>
     </div>
     <p id="wf-msg" class="msg" role="status"></p>
     <div id="wf-list"></div>
@@ -285,6 +288,40 @@
         <tbody id="wf-run-rows"><tr><td colspan="5" class="hint">Loading…</td></tr></tbody></table>
     </section>
   </section>
+
+  <!-- Import a workflow file (#12): review what it would add, approve any new access, then import -->
+  <dialog id="import-dialog" aria-labelledby="import-dialog-title">
+    <h2 id="import-dialog-title">Import a workflow</h2>
+    <p class="hint">Review what this file would add. Nothing changes until you press Import. Nothing starts by itself.</p>
+    <p id="import-msg" class="msg" role="status"></p>
+    <div id="import-plan" aria-live="polite"></div>
+    <div id="import-approve" class="approve" hidden>
+      <b>New access needs your approval</b>
+      <div id="import-approve-text"></div>
+      <label class="inline"><input type="checkbox" id="import-approve-check"> I approve this access</label>
+    </div>
+    <div class="card-actions">
+      <button type="button" id="import-go" disabled>Import</button>
+      <button type="button" class="secondary" id="import-cancel">Cancel</button>
+    </div>
+  </dialog>
+
+  <!-- Draft with a coding agent (#12): Box Turtle runs no AI for this; your own coding agent writes the file -->
+  <dialog id="draft-dialog" aria-labelledby="draft-dialog-title">
+    <h2 id="draft-dialog-title">Draft with a coding agent</h2>
+    <p class="hint">Describe what you want done. Box Turtle writes a request for your own coding agent (for example
+      Claude Code or Codex), with the file format and your current profiles. The agent writes a workflow file; you
+      import it here and review it. Anything it proposes, including GitHub access, needs your approval first.</p>
+    <label for="draft-objective">Objective</label>
+    <textarea id="draft-objective" rows="5" maxlength="5000" placeholder="For example: keep the README of my-org/my-site up to date with each release, with a reviewer checking every change."></textarea>
+    <label for="draft-text">Request for your coding agent</label>
+    <textarea id="draft-text" rows="10" readonly></textarea>
+    <div class="card-actions">
+      <button type="button" id="draft-copy">Copy for your coding agent</button>
+      <button type="button" class="secondary" id="draft-close">Close</button>
+      <span id="draft-msg" class="msg" role="status"></span>
+    </div>
+  </dialog>
 
   <!-- ================= Workflow editor (#workflow/<id> or #workflow/new) ================= -->
   <section id="page-workflow" class="page" aria-labelledby="h-workflow">

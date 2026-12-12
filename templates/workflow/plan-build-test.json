@@ -1,0 +1,40 @@
+{
+  "format": "box-turtle-workflow",
+  "version": 1,
+  "workflow": {
+    "name": "Plan, build, test",
+    "description": "The Planner writes a plan, the Developer builds it, the Tester checks it and can send it back. Uses the example profiles Planner, Developer and Tester.",
+    "steps": [
+      {
+        "key": "s1",
+        "kind": "turtle",
+        "profile": "Planner",
+        "title": "Plan",
+        "instructions": "Write a short, numbered plan for the goal as plan.md, publish it with bt-artifact publish plan.md, and hand it off with --file plan.md."
+      },
+      {
+        "key": "s2",
+        "kind": "turtle",
+        "profile": "Developer",
+        "title": "Build",
+        "instructions": "Fetch the plan and carry it out. For code: work on a new branch, push it, open a pull request into main, and hand off --repo/--branch/--commit. For anything else, publish files and hand off --file."
+      },
+      {
+        "key": "s3",
+        "kind": "turtle",
+        "profile": "Tester",
+        "title": "Test",
+        "instructions": "Check the work against the plan, on exactly the commit you were given. If it is right, bt-task done with what you checked (hand the same --repo/--branch/--commit on, if it is code). If not, bt-task rework with exactly what must change.",
+        "rework_to": "s2",
+        "max_rounds": 3
+      },
+      {
+        "key": "s4",
+        "kind": "approval",
+        "title": "Your approval",
+        "instructions": "Check the pull request; Approve and merge, send it back, or reject."
+      }
+    ]
+  },
+  "profiles": []
+}

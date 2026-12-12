@@ -172,14 +172,32 @@ function toExport(row, files) {
   };
 }
 
+// Every field a file may contain. Anything else is refused by name, so a file can't carry settings Box Turtle
+// doesn't define (its own rules, approvals, "example" status): those stay with Box Turtle and the person.
+const PROFILE_KEYS = ['name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'model', 'thinking',
+  'tools', 'mem_mb', 'workspace_gb', 'github', 'files'];
+function onlyKeys(o, allowed, where) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new InputError(`${where}: expected an object.`);
+  const extra = Object.keys(o).filter((k) => !allowed.includes(k));
+  if (extra.length) throw new InputError(`${where}: "${extra[0]}" is not a field of this format. Allowed: ${allowed.join(', ')}.`);
+}
+
 function parseExport(d) {
   if (!d || typeof d !== 'object' || d.format !== FORMAT) throw new InputError(`Not a Box Turtle profile (expected "format": "${FORMAT}").`);
   if (d.version !== FORMAT_VERSION) throw new InputError(`Unsupported profile version ${d.version} (this Box Turtle reads version ${FORMAT_VERSION}).`);
-  const p = d.profile || {};
+  onlyKeys(d, ['format', 'version', 'profile'], 'Profile file');
+  return parseProfile(d.profile, 'Profile');
+}
+
+// The "profile" object of the format (also used inside a box-turtle-workflow file)
+function parseProfile(p, where) {
+  onlyKeys(p, PROFILE_KEYS, where);
+  if (p.github != null) onlyKeys(p.github, ['repos', 'access'], `${where} github`);
   const fields = check({ ...p, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access });
   const files = [];
   let total = 0;
   for (const f of Array.isArray(p.files) ? p.files : []) {
+    if (f && typeof f === 'object') onlyKeys(f, ['name', 'b64'], `${where} file`);
     if (!f || !FILE_RE.test(f.name || '') || f.name === 'task.txt') throw new InputError(`Bad file name: ${f && f.name}`);
     const data = Buffer.from(String(f.b64 || ''), 'base64');
     total += data.length;
@@ -190,5 +208,5 @@ function parseExport(d) {
   return { fields, files };
 }
 
-module.exports = { InputError, migrate, check, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
+module.exports = { InputError, migrate, check, parseProfile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
   reposOf, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };

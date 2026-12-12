@@ -113,6 +113,11 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - **Idle rule:** workflow turtles stop after 30 minutes without activity like any other; their reservation and
   conversation survive, and the next step or message starts them again. When the run ends, its turtles stop (unless
   you have a terminal open). Current.
+- **Workflow files (drafting with a coding agent):** a workflow and the profiles it uses travel as one
+  [workflow file](workflow-format.md). Your own coding agent can draft one (the dashboard writes the request); Box
+  Turtle runs no AI for this and has no chat. Import shows a review first; it uses the same checks as the editor, in
+  one transaction, refuses fields the format doesn't define, and any new GitHub access needs your approval. Export
+  writes a file. Current.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist

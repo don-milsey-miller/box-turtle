@@ -238,6 +238,7 @@ setInterval(() => W.tick().catch((e) => console.log(`BT-MGMT: workflow runs: ${e
 setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
 // ---------- opt-in backups (#14, ADR 0025) ----------
 const B = require('./backup.js')({ db, sup, P, q, T, W, ev: E.ev, setting, dataDir: DATA });
+const IMP = require('./importer.js')({ db, P, q, T, W, E, uniqueName, insertProfile, insertFiles, refuseBackupRepo });
 setInterval(() => B.tick().catch((e) => console.log(`BT-MGMT: backup: ${e.message}`)), 3600 * 1000);
 setTimeout(() => B.tick().catch(() => {}), 5 * 60 * 1000);
 setTimeout(() => W.cleanup().catch(() => {}), 60000);
@@ -613,9 +614,21 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, ...W.list() });
     if (req.method === 'POST' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, id: W.save(await readJson(req)) });
     if (req.method === 'POST' && url.pathname === '/api/workflows/example') return send(res, 200, { ok: true, id: W.addExample() });
+    // Workflow files (#12): review what a file would do, then import it (new GitHub access needs your approval)
+    if (req.method === 'POST' && url.pathname === '/api/workflows/import/preview') return send(res, 200, IMP.preview((await readJson(req)).data));
+    if (req.method === 'POST' && url.pathname === '/api/workflows/import') {
+      const b = await readJson(req);
+      const r = IMP.importFile(b.data, b.approve_access);
+      return send(res, r.status, r.body);
+    }
     if ((m = url.pathname.match(/^\/api\/workflows\/(w-[0-9a-f]{8})(\/[a-z]+)?$/))) {
       const id = m[1], sub = m[2] || '';
       if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, workflow: W.get(id) });
+      if (req.method === 'GET' && sub === '/export') {
+        const body = JSON.stringify(IMP.exportFile(id), null, 2);
+        res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${id}.box-turtle-workflow.json"`, 'cache-control': 'no-store' });
+        return res.end(body);
+      }
       if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
       const b = await readJson(req);
       if (sub === '') return send(res, 200, { ok: true, id: W.save(b, id) });

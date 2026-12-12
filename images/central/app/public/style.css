@@ -246,6 +246,17 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #restore-dialog h3 { margin: 14px 0 4px; font-size: 1rem; }
 #restore-dialog ul { margin: 4px 0; padding-left: 20px; }
 #restore-plan { max-height: 45vh; overflow: auto; }
+/* Import a workflow, draft with a coding agent (#12) */
+#import-dialog, #draft-dialog { width: min(760px, 94vw); max-height: 90vh; padding: 20px 24px 8px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--card, var(--bg)); color: var(--fg); }
+#import-dialog::backdrop, #draft-dialog::backdrop { background: rgba(0,0,0,.45); }
+#import-dialog h2, #draft-dialog h2 { margin: 0 0 6px; }
+#import-dialog h3 { margin: 14px 0 4px; font-size: 1rem; }
+#import-dialog ul, #import-dialog ol { margin: 4px 0; padding-left: 20px; }
+#import-plan { max-height: 45vh; overflow: auto; }
+#import-approve { margin-top: 10px; }
+#draft-dialog textarea { width: 100%; box-sizing: border-box; }
+#draft-text { font-family: var(--mono, monospace); font-size: .85rem; }
 /* ---------- Connections (#34) ---------- */
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .ic { width: 16px; height: 16px; flex: none; vertical-align: -3px; fill: none; stroke: currentColor; stroke-width: 1.8;
