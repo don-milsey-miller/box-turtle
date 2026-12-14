@@ -87,6 +87,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - **A run** starts a workflow with a goal. It **reserves all its turtles at once**, or waits in line until they are
   all free (a turtle with a task, in another run, or running a session of its own is busy); nothing running is
   interrupted. Reserved turtles stay reserved while stopped, until the run is done or cancelled. Current.
+- **The goal and the steps** (#40): every step sees the run's goal and its own instructions. The instructions set the
+  step's job and limits; the goal says what this run is about. If they truly conflict, the turtle asks you
+  (**Waiting for you**) before doing that part, and a later step that sees an earlier one settled a conflict on its
+  own asks you too (it is told what the earlier step was asked to do). **Run…** lists what each step does. Current.
 - **Each turtle in a run** gets a fresh workspace for that run (its own workspace and earlier work are not there),
   the run's own shared files, one Pi conversation for the whole run, and its own GitHub tokens, revoked when its VM
   stops. Run workspaces and shared files are deleted 7 days after the run ends; **Delete run** removes a finished run and
