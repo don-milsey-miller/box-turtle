@@ -82,7 +82,9 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 
 ### Workflows (built: #10, #11)
 - **List** (built): each workflow as steps left to right with arrows and the send-back line ("If not right: back to
-  Build, at most 3 rounds, then ask me"); **Run…** asks for a goal; **Edit**. Empty state offers the example
+  Build, at most 3 rounds, then ask me"); **Run…** asks for a goal and lists what each step does (title, turtle,
+  the first sentence of its instructions), saying that a turtle asks you if the goal conflicts with its step (#40);
+  **Edit**. Empty state offers the example
   "Plan, build, test". Below: recent runs with their state.
 - **Workflow files** (built: #12): **Export** on each workflow downloads a
   [workflow file](../workflow-format.md) with the profiles it uses. **Import…** checks a file and opens a review:

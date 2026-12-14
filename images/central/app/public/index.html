@@ -382,8 +382,9 @@
   <dialog id="run-dialog" aria-labelledby="run-dialog-title">
     <form id="run-form" novalidate>
       <h2 id="run-dialog-title" class="wide">Run the workflow</h2>
-      <p class="wide hint" id="run-dialog-hint">The first step gets the goal. If one of the turtles is busy, the run waits in line and starts when all are free.</p>
+      <p class="wide hint" id="run-dialog-hint">Every step sees the goal. Each step's instructions set its job and limits: if your goal conflicts with a step, that turtle asks you before doing it. If one of the turtles is busy, the run waits in line and starts when all are free.</p>
       <ul class="wide problems" id="run-dialog-check"></ul>
+      <div class="wide run-steps" id="run-dialog-steps"></div>
       <label class="wide">Goal <textarea name="goal" rows="6" maxlength="20000" required placeholder="What should this run achieve?"></textarea></label>
       <div class="wide dialog-actions">
         <button type="submit">Start the run</button>

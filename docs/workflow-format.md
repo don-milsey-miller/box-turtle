@@ -92,5 +92,8 @@ The whole import is one transaction: it all happens or none of it does. The file
 - What a turtle can use: its repositories are cloned into `/work` (with read or write access as approved); a step
   that receives code gets the repository, branch and exact commit. Tell a reviewer to check that commit with git;
   don't rely on other GitHub features.
+- Leave room for the goal: the person types a goal for every run. Instructions set the step's job and limits; let
+  the goal supply what this run is about (which file, which feature) rather than fixing it in the instructions. If
+  a goal conflicts with a step's instructions, the turtle asks the person before doing that part.
 - Don't restate Box Turtle's rules (fresh context, never push to main, ask only for access or decisions).
 - Never put passwords, tokens or keys in the file.

@@ -1497,6 +1497,7 @@ Rules:
 - Least access: give each profile only the repositories and tools it needs, and read access unless it must push. GitHub access in the file is only a proposal: I approve it when I import the file.
 - Turtles never push to or merge into main: they work on branches and open pull requests. Box Turtle adds its own rules to every turtle, so don't repeat or change them.
 - Each step's instructions say what to hand off: code as --repo/--branch/--commit, files with bt-artifact publish and --file.
+- I type a goal for every run. Instructions set each step's job and limits; leave the specifics (which file, which feature) to the goal. If a goal conflicts with a step, the turtle asks me.
 - Reuse my profiles below by name where they fit, instead of copying them.
 - Never put passwords, tokens or keys in the file.
 
@@ -1556,6 +1557,11 @@ document.addEventListener('click', async (e) => {
   const w = workflows.workflows.find((x) => x.id === runWorkflow);
   const notes = w ? w.steps.filter((st) => st.kind !== 'approval').map((st) => ({ st, a: availability(st.turtle_id) })).filter((x) => !x.a.free) : [];
   $('#run-dialog-check').innerHTML = notes.map(({ st, a }) => `<li>${esc(st.turtle_name)} is ${esc(a.text)}${a.text === 'deleted' ? ': edit the workflow first' : ': the run will wait in line for it'}</li>`).join('');
+  // #40: what each step will do, so a goal that conflicts with a step shows before the run starts
+  $('#run-dialog-steps').innerHTML = w ? `<p class="hint">What each step does:</p><ol class="run-steps-list">${w.steps.map((st) => {
+    const first = String(st.instructions || '').trim().split(/\n|(?<=[.!?])\s/)[0] || '';
+    return `<li><b>${esc(st.title)}</b> ${st.kind === 'approval' ? '(you approve)' : `(${esc(st.turtle_name || '')})`}${first ? `: ${esc(first.length > 160 ? first.slice(0, 160) + '…' : first)}` : ''}</li>`;
+  }).join('')}</ol>` : '';
 });
 $('#run-dialog-cancel').addEventListener('click', () => rdialog.close());
 $('#run-form').addEventListener('submit', async (e) => {

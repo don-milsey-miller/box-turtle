@@ -312,8 +312,17 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   function stepMessage(run, idx, intro) {
     const steps = stepsOf(run), st = steps[idx];
     const lines = [`Workflow "${run.name}", step ${idx + 1} of ${steps.length}: ${st.title}`, '', `Goal of this run: ${run.goal}`];
-    if (st.instructions.trim()) lines.push('', 'What to do in this step:', st.instructions.trim());
-    if (intro.kind === 'handoff') lines.push('', `Hand-off from ${intro.from} (step ${intro.fromIdx + 1}: ${steps[intro.fromIdx].title}): ${intro.report}`);
+    if (st.instructions.trim()) lines.push('', 'What to do in this step:', st.instructions.trim(),
+      '', 'If the goal and these instructions conflict, ask the person first (bt-task blocked); don\'t choose one yourself.');
+    if (intro.kind === 'handoff') {
+      const from = steps[intro.fromIdx];
+      lines.push('', `Hand-off from ${intro.from} (step ${intro.fromIdx + 1}: ${from.title}): ${intro.report}`);
+      // #40: so a later step can check the work kept to the earlier step's instructions, not only to the goal
+      if (from.instructions && from.instructions.trim()) {
+        const t = from.instructions.trim();
+        lines.push(`What step ${intro.fromIdx + 1} was asked to do: ${t.length > 1500 ? t.slice(0, 1500) + '…' : t}`);
+      }
+    }
     if (intro.kind === 'rework') lines.push('', `${intro.from} sent the work back (round ${intro.round} of ${intro.max}): ${intro.report}`,
       'Fix it, then hand off again with bt-task done (with the new commit, if it is code).');
     if (intro.kind === 'owner') lines.push('', `The person sent the work back at their approval: ${intro.report}`,

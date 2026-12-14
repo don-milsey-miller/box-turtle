@@ -57,6 +57,7 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Problem | Fix |
 |---|---|
 | Run says **Waiting in line** | One of its turtles is busy (a task, another run, or a session you opened). It starts by itself when all are free; the run page says who it waits for |
+| A step is **Waiting for you**: "The goal says …, my step says …" | Your goal conflicts with that step's fixed instructions, and turtles ask rather than pick one. Answer in its terminal (which to follow), or cancel the run, edit the workflow's step and run it again. **Run…** lists what each step does, so you can spot this before starting |
 | Run says **Paused for you** | Read why on the run page: a step failed, a turtle stopped before reporting, work was sent back more often than allowed, or the turtles sent 100 messages. **Continue** retries the step (or allows one more round, or more messages); add a note if it helps. **Cancel run** stops it |
 | "… is reserved by the workflow run …" | A run keeps its turtles until it ends. Wait, cancel the run, or use another turtle from the same profile |
 | "hand-off not accepted: …" (in a turtle's terminal) | The turtle gave a commit that isn't on GitHub or not on that branch, a short SHA, a repository it can't use, or a shared file it hasn't published. It reads the reason and tries again |

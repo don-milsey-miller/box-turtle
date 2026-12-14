@@ -135,6 +135,12 @@ Steps: ${wf.steps.map((x) => `${x.n}. ${x.title} (${x.turtle})`).join(' → ')}.
   \`bt-task done "<summary>" --repo OWNER/NAME --branch BRANCH --commit <full SHA>\` for code you pushed
   (git rev-parse HEAD), and \`--file NAME\` for each shared file the next turtle needs. Box Turtle checks them.
 - When you receive code, check out exactly the commit you were given before you look at it.
+- The run's goal says what this run is about; your step's instructions set your job and its limits. Follow both.
+  If they truly conflict (the goal asks for something your instructions rule out, or the other way round), don't
+  choose one yourself: before doing that part, ask the person with
+  \`bt-task blocked "The goal says …, my step says …. Which should I follow?"\` and wait for the answer.
+- When you check work from an earlier step, also check it kept to that step's instructions and to the goal. If it
+  settled a conflict between them on its own, don't pass it: ask the person the same way.
 - Code reaches main only through a pull request the person approves: push your branch, open a pull request into
   main, and hand off its exact commit. At the end of the run the person approves and Box Turtle merges exactly the
   commit that was tested; any later push means it has to be tested again.${wf.rework ? `
