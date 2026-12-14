@@ -282,6 +282,21 @@
     </div>
     <p id="wf-msg" class="msg" role="status"></p>
     <div id="wf-list"></div>
+    <!-- Automatic runs (#25, ADR 0030): triggers' runs wait in one line and go one at a time -->
+    <section class="card" id="wf-auto" aria-labelledby="wf-auto-h" hidden>
+      <div class="card-head"><h2 id="wf-auto-h">Automatic runs</h2>
+        <span class="card-actions"><button type="button" class="small secondary" id="auto-pause">Pause automatic runs</button></span></div>
+      <p id="auto-line" class="hint"></p>
+      <p id="auto-msg" class="msg" role="status"></p>
+      <div class="cols">
+        <div class="col-main">
+          <h3>Running now</h3><div id="auto-current" class="list"></div>
+          <h3>Next in line</h3><div id="auto-queue" class="list"></div>
+          <h3>Recent</h3><div id="auto-recent" class="list"></div>
+        </div>
+        <div class="col-side"><h3>Triggers</h3><div id="auto-triggers" class="list"></div></div>
+      </div>
+    </section>
     <section class="card" aria-labelledby="wf-runs-h">
       <div class="card-head"><h2 id="wf-runs-h">Runs</h2></div>
       <table class="table"><thead><tr><th>Workflow</th><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
@@ -351,14 +366,46 @@
         <span id="we-msg" class="msg" role="status"></span>
       </div>
     </form>
+    <!-- Triggers (#25, ADR 0030): GitHub events that start this workflow -->
+    <section class="card" id="we-triggers" aria-labelledby="we-trig-h">
+      <div class="card-head"><h2 id="we-trig-h">Triggers</h2>
+        <span class="card-actions"><button type="button" id="trig-add" class="small secondary">+ Trigger</button></span></div>
+      <p class="hint">A trigger starts this workflow when something happens on GitHub. Automatic runs wait in one line and
+        go one at a time; anything you start yourself goes first.</p>
+      <p id="trig-msg" class="msg" role="status"></p>
+      <div id="trig-list" class="list"></div>
+    </section>
   </section>
+
+  <dialog id="trig-dialog" aria-labelledby="trig-dialog-title">
+    <form id="trig-form" novalidate>
+      <h2 id="trig-dialog-title" class="wide">Add a trigger</h2>
+      <label class="wide">Repository <select name="repo" required></select>
+        <span class="hint">Only repositories this workflow's turtles can already reach. A trigger never adds access.</span></label>
+      <fieldset class="wide"><legend>What starts a run</legend>
+        <label class="inline"><input type="radio" name="kind" value="label" checked> A label is added to an issue</label>
+        <label class="inline"><input type="radio" name="kind" value="issue"> A new issue is opened</label></fieldset>
+      <label class="wide" id="trig-label-wrap">Label <input name="label" maxlength="50" placeholder="e.g. box-turtle"></label>
+      <label class="wide">Goal <textarea name="goal" rows="4" maxlength="4000" required></textarea>
+        <span class="hint">The issue is added after it. Each step's instructions still set its job and limits.</span></label>
+      <div class="wide"><b>What the turtles get</b><pre id="trig-preview" class="preview"></pre></div>
+      <p class="wide hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
+        a member or a collaborator of the repository, don't count. Turning a trigger on starts from that moment:
+        nothing that already happened starts a run. Box Turtle checks GitHub once a minute.</p>
+      <div class="wide dialog-actions">
+        <button type="submit">Save trigger</button>
+        <button type="button" id="trig-cancel" class="secondary">Close</button>
+        <span id="trig-form-msg" class="msg" role="status"></span>
+      </div>
+    </form>
+  </dialog>
 
   <!-- ================= Workflow run (#run/<id>) ================= -->
   <section id="page-run" class="page" aria-labelledby="h-run">
     <nav aria-label="Breadcrumb" class="crumbs"><a href="#workflows">Workflows</a> › <span id="run-crumb">Run</span></nav>
     <div class="card-head">
       <div><h1 id="h-run" tabindex="-1">Run</h1>
-        <p class="hint lead" id="run-goal"></p></div>
+        <p class="hint lead" id="run-goal"></p><p class="hint" id="run-source"></p></div>
       <span class="card-actions" id="run-actions"></span>
     </div>
     <div class="state-row"><span>Run: <span id="run-state" class="badge">…</span></span><span id="run-meta" class="hint"></span></div>

@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT', 'wait_kind TEXT']) {
     if (!taskCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`);
   }
+  // priority (#25, ADR 0030): 0 = started by the person, 1 = for an automatic run; the person's work starts first
+  if (!db.prepare('PRAGMA table_info(launch_queue)').all().some((c) => c.name === 'priority')) db.exec('ALTER TABLE launch_queue ADD COLUMN priority INTEGER DEFAULT 0');
   let W = null;   // workflows.js, set after both exist (runs reserve turtles, use their own workspaces and sessions)
 
   const t = {
@@ -61,9 +63,11 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     taskByVm: db.prepare("SELECT * FROM tasks WHERE vm_id = ? AND state IN ('starting', 'working')"),
     tasksOnVms: db.prepare("SELECT * FROM tasks WHERE vm_id IS NOT NULL AND state IN ('starting', 'working')"),
     tasksDel: db.prepare('DELETE FROM tasks WHERE turtle_id = ?'),
-    enqueue: db.prepare(`INSERT INTO launch_queue (turtle_id, task_id, rows, cols, created, reason) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (turtle_id) DO UPDATE SET reason = excluded.reason, task_id = coalesce(excluded.task_id, launch_queue.task_id)`),
-    queued: db.prepare('SELECT * FROM launch_queue ORDER BY created'),
+    enqueue: db.prepare(`INSERT INTO launch_queue (turtle_id, task_id, rows, cols, created, reason, priority) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (turtle_id) DO UPDATE SET reason = excluded.reason, task_id = coalesce(excluded.task_id, launch_queue.task_id),
+        priority = min(excluded.priority, launch_queue.priority)`),
+    queued: db.prepare('SELECT * FROM launch_queue ORDER BY priority, created'),
+    personWaiting: db.prepare('SELECT 1 FROM launch_queue WHERE priority = 0 LIMIT 1'),
     queuedFor: db.prepare('SELECT * FROM launch_queue WHERE turtle_id = ?'),
     dequeue: db.prepare('DELETE FROM launch_queue WHERE turtle_id = ?'),
     runInsert: db.prepare('INSERT INTO runs (id, turtle, mode, task, status, created) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -159,7 +163,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       t.dequeue.run(id); t.runInsert.run(r.id, tu.name, task ? 'task' : 'profile', task ? task.title : '', 'running', Date.now());
       ev('turtle', task ? `${tu.name} started again, still waiting for you on "${task.title}"` : `${tu.name} started`, { turtle_id: id, task_id: task && task.id });
     }
-    else if (QUEUE_REASONS.has(r.reason)) { t.enqueue.run(id, null, rows || 40, cols || 140, Date.now(), r.reason); return { ok: true, queued: true, reason: r.reason, message: r.error }; }
+    else if (QUEUE_REASONS.has(r.reason)) { t.enqueue.run(id, null, rows || 40, cols || 140, Date.now(), r.reason, 0); return { ok: true, queued: true, reason: r.reason, message: r.error }; }
     return r;
   }
 
@@ -186,7 +190,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     if (QUEUE_REASONS.has(r.reason)) {
       if (!t.queuedFor.get(tu.id)) ev('task', `"${task.title}" is waiting for ${r.reason === 'memory' ? 'memory' : 'a free slot'} to start on ${tu.name}`, { turtle_id: tu.id, task_id: task.id });
       t.taskState.run('queued', null, task.id);
-      t.enqueue.run(tu.id, task.id, rows || 40, cols || 140, Date.now(), r.reason);
+      t.enqueue.run(tu.id, task.id, rows || 40, cols || 140, Date.now(), r.reason, 0);
       return { ok: true, queued: true, reason: r.reason, message: r.error };
     }
     t.taskState.run(task.delivered ? 'interrupted' : 'queued', `Couldn't start: ${r.error}`, task.id);

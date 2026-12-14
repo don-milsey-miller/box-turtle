@@ -74,6 +74,12 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Import says "no profile called …" | A step names a profile that is neither in the file's `profiles` nor one you have. Add the profile to the file, or change the name to one of yours |
 | Import says a step's profile "doesn't allow" a repository or tool | A step can only narrow its profile's access. Add the repository or tool to the profile in the file (you'll approve new access when importing), or remove it from the step |
 | **Import** stays greyed out | The file asks for GitHub access: tick **I approve this access** in the review. If the review shows an error instead, fix the file and choose it again |
+| A trigger shows **Action required** | Box Turtle can't read that repository's issues: the GitHub App isn't installed on it, or GitHub isn't connected. Fix it on Connections → GitHub; the trigger checks again every 15 minutes and recovers by itself |
+| A trigger shows **May have missed events** | More happened on GitHub at once than one check reads (for example after this computer was off for a long time). Look at the repository's recent issues, start any missed work with **Run…**, then **Dismiss** |
+| A trigger **turned itself off** | It says why: more than 25 automatic runs were waiting (remove some from the line, then turn it on again), or the workflow's turtles can no longer reach the repository (give a step's profile the repository again, or change the trigger) |
+| A label was added but nothing started | Labels added by apps (bots, GitHub Actions) never start runs; nor do issues opened by people outside the repository (new-issue triggers). Events from before the trigger was turned on don't count. Box Turtle checks once a minute; Activity says why an event didn't start a run |
+| An automatic run stays **In line** | One automatic run goes at a time: the run in front may be waiting for your approval or paused for you (Workflows → Automatic runs says which). Work you started yourself that is waiting for room goes first. Automatic runs may also be paused |
+| An automatic run was **Skipped** | When it reached the front of the line, its issue was closed or deleted, or the label was removed. Label the issue again to queue it again |
 | An imported profile is called "… (2)" | You already had a profile with that name but different contents. A file never changes your profiles; compare the two and delete the one you don't want |
 
 ## Notifications and diagnostics

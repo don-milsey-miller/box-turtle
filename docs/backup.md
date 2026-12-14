@@ -9,7 +9,7 @@ automatically; you can turn them off in Settings.
 |---|---|
 | Profiles, with their files (in the [profile format](profile-format.md)) | Sign-ins, tokens, keys, GitHub App settings |
 | Turtles: names and which profile they use | Turtles' workspaces (`/work`) and Pi sessions |
-| Workflows | Task, run and message history; Activity |
+| Workflows, with their triggers' settings (a restored trigger comes back turned off) | Task, run and message history; Activity; triggers' state and the line of automatic runs |
 | Settings: notifications, manual resource limits | Shared files, VM images, caches |
 
 This is a backup of what you set up in Box Turtle, not of your computer. To keep workspaces and history as well,

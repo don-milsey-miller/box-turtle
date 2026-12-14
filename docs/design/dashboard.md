@@ -107,6 +107,21 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   request you already merged on GitHub at the tested commit shows **Approve**, which only closes the run); every
   message between its turtles with its delivery state; the steps so far.
 - Turtles in one run share files and can message each other; nothing crosses between runs.
+- **Triggers** (#25, ADR 0030; in the editor, for a saved workflow): a Triggers card under the steps lists each
+  trigger: what it watches ("Label **go** added to an issue on owner/app", "New issue on owner/app"), the first line
+  of its goal, its status (**Watching**, checked 40 s ago; **Off**, with why if it turned itself off; **Action
+  required**; **Retrying**; **Waiting for GitHub** at a rate limit; **May have missed events**, with Dismiss), an
+  On/Off switch, **Edit** and **Remove**. **+ Trigger** opens a dialog: repository (only those the workflow's
+  turtles can reach), what starts a run (a label is added to an issue / a new issue is opened), the label, the goal,
+  and a preview of what the turtles get (the goal, then the issue, its text marked as written by someone else). The
+  dialog says: only people start runs (labels added by apps and issues from people outside the repository don't
+  count), and turning it on starts from now (nothing that already happened starts a run).
+- **Automatic runs** (#25, on the Workflows page above Runs, once a trigger exists): "On: Box Turtle checks GitHub
+  every minute" or "Paused", with **Pause automatic runs** / **Resume**; **Running now** (the run, its issue, its
+  state); **Next in line**, first in first out, each with its issue, workflow, why it is waiting ("after Fix issues,
+  waiting for your approval") and **Remove**; **Recent** outcomes (Done, Skipped and why, Cancelled); and every
+  trigger with its workflow and status. In Runs, a queued run shows **In line (automatic)**; the run page says
+  "Started by the label go on issue #12" with a link to the issue.
 
 ### Connections (#34)
 - **Header:** "Connect and manage the services your turtles and workflows use", with a folded "How your keys are kept".

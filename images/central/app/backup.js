@@ -1,6 +1,7 @@
 // Opt-in backup and restore (#14, dev ADR 0025). Central command builds the backup (format box-turtle-backup v1);
 // the host supervisor checks the private repository, scans for secrets and commits it with the backup app.
 // Never included: credentials, tasks, runs, messages, events, sessions, workspaces, shared files.
+// Workflows carry their triggers' settings (#25, ADR 0030); a restored trigger comes back turned off.
 // Restore: preview (validated in a transaction that is rolled back), apply (one transaction), undo the last restore.
 'use strict';
 const fs = require('node:fs');
@@ -16,7 +17,7 @@ const WF_RE = /^w-[0-9a-f]{8}$/;
 const README = `# Box Turtle backup
 
 This private repository holds backups of a Box Turtle installation: profiles (with their files), turtles (names
-only), workflows and settings. Each commit is one backup. Box Turtle's backup app writes it; turtles can't reach it.
+only), workflows (with their triggers' settings) and settings. Each commit is one backup. Box Turtle's backup app writes it; turtles can't reach it.
 
 Not in here: sign-ins, tokens or keys; task and run history; turtles' workspaces; shared files. This is a backup of
 what you built in Box Turtle, not of the computer.
@@ -31,7 +32,7 @@ class BackupError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
 }
 
-module.exports = function backup({ db, sup, P, q, T, W, ev, setting, dataDir }) {
+module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir }) {
   const UNDO = path.join(dataDir, 'restore-undo.json');
   const meta = (k, d = null) => { const r = q.metaGet.get(k); return r ? r.value : d; };
   const num = (k) => Number(meta(k, 0)) || 0;
@@ -64,7 +65,7 @@ module.exports = function backup({ db, sup, P, q, T, W, ev, setting, dataDir }) 
     return { ...P.toExport(row, q.filesData.all(row.id)), id: row.id, kind: row.kind === 'example' ? 'example' : 'custom', example_id: row.example_id || null };
   }
   function workflowDoc(w) {
-    return { id: w.id, name: w.name, description: w.description || '', steps: JSON.parse(w.steps) };
+    return { id: w.id, name: w.name, description: w.description || '', steps: JSON.parse(w.steps), triggers: TR.docOf(w.id) };
   }
   async function settingsDoc() {
     const manual = meta('limits_manual') === '1';
@@ -205,7 +206,9 @@ module.exports = function backup({ db, sup, P, q, T, W, ev, setting, dataDir }) 
     const workflows = Object.keys(listed).filter((p) => p.startsWith('workflows/')).map((p) => {
       const d = doc(p);
       if (!WF_RE.test(String(d.id || '')) || `workflows/${d.id}.json` !== p) throw new BackupError(`${p}: bad workflow id.`);
-      return { id: d.id, name: d.name, description: d.description, steps: d.steps };
+      let triggers;
+      try { triggers = TR.parseDoc(d.triggers, p); } catch (e) { throw new BackupError(e.message); }
+      return { id: d.id, name: d.name, description: d.description, steps: d.steps, triggers };
     });
     const st = doc('settings.json');
     const notify = st.notify && typeof st.notify === 'object' ? st.notify : {};
@@ -270,20 +273,35 @@ module.exports = function backup({ db, sup, P, q, T, W, ev, setting, dataDir }) 
       let clean;
       try { clean = W.check({ name, description: w.description, steps: w.steps }, w.id); } catch (e) { throw new BackupError(`Workflow "${w.name}": ${e.message}`); }
       const steps = JSON.stringify(clean.steps);
+      let entry;
       if (local) {
-        if (local.name === clean.name && (local.description || '') === clean.description && local.steps === steps) { plan.workflows.push({ id: w.id, name: clean.name, change: 'unchanged' }); continue; }
-        if (s.wfLive.get(w.id, ...W.LIVE).n) throw new BackupError(`Workflow "${local.name}" has a run in progress.`, 409);
-        s.wfUpdate.run(clean.name, clean.description, steps, now, w.id);
-        plan.workflows.push({ id: w.id, name: clean.name, change: 'replaced' });
+        if (local.name === clean.name && (local.description || '') === clean.description && local.steps === steps) entry = { id: w.id, name: clean.name, change: 'unchanged' };
+        else {
+          if (s.wfLive.get(w.id, ...W.LIVE).n) throw new BackupError(`Workflow "${local.name}" has a run in progress.`, 409);
+          s.wfUpdate.run(clean.name, clean.description, steps, now, w.id);
+          entry = { id: w.id, name: clean.name, change: 'replaced' };
+        }
       } else {
         s.wfInsert.run(w.id, clean.name, clean.description, steps, now, now);
-        plan.workflows.push({ id: w.id, name: clean.name, change: 'added' });
+        entry = { id: w.id, name: clean.name, change: 'added' };
       }
+      // Its triggers (#25): an older backup without them leaves this workflow's triggers as they are
+      if (w.triggers) {
+        let t;
+        try { t = TR.restoreFor(w.id, w.triggers); } catch (e) { throw new BackupError(`Workflow "${clean.name}": ${e.message}`); }
+        if (t.added || t.changed || t.removed) {
+          entry.triggers = t;
+          if (entry.change === 'unchanged') entry.change = 'replaced';
+        }
+      }
+      plan.workflows.push(entry);
     }
     // Not in the backup: kept, unless the owner asked to remove profiles and workflows (never turtles or workspaces)
     const inBackup = { p: new Set(it.profiles.map((x) => x.id)), w: new Set(it.workflows.map((x) => x.id)) };
     for (const w of s.workflows.all().filter((x) => !inBackup.w.has(x.id))) {
-      if (removeMissing && !s.wfLive.get(w.id, ...W.LIVE).n) { s.wfDel.run(w.id); plan.removed.push({ type: 'workflow', name: w.name }); }
+      if (removeMissing && !s.wfLive.get(w.id, ...W.LIVE).n && !W.automation().queue.some((r) => r.workflow_id === w.id)) {
+        s.wfDel.run(w.id); TR.removeOfWorkflow(w.id); plan.removed.push({ type: 'workflow', name: w.name });
+      }
       else plan.kept.push({ type: 'workflow', name: w.name });
     }
     for (const p of s.profiles.all().filter((x) => !inBackup.p.has(x.id))) {

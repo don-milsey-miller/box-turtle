@@ -346,3 +346,16 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .cat-row { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
 .run-steps-list { margin: 4px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted, #666); }
 .run-steps-list li { margin: 2px 0; }
+
+/* triggers and automatic runs (#25) */
+#trig-dialog { width: min(720px, 94vw); max-height: 90vh; padding: 20px 24px 8px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--card, var(--bg)); color: var(--fg); }
+#trig-dialog::backdrop { background: rgba(0,0,0,.45); }
+#trig-dialog h2 { margin: 0 0 6px; }
+#trig-form { grid-template-columns: 1fr; align-items: start; border: 0; padding: 0; }
+#trig-form .wide { grid-column: 1 / -1; }
+#trig-preview { max-height: 220px; font-size: 13px; margin: 6px 0 0; }
+#wf-auto h3 { margin: 12px 0 4px; font-size: 1rem; }
+#wf-auto .list:empty::after { content: 'None'; color: var(--muted, #888); font-size: 13px; }
+.list .trig-row { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr) 250px; gap: 6px 16px; align-items: start; }
+.trig-row .acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; }
