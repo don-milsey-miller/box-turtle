@@ -1780,6 +1780,11 @@ class Supervisor:
                         resp = {"ok": True, "pr": await asyncio.to_thread(btgithub.pull_request, repo, branch)}
                     except btgithub.GitHubError as e:
                         resp = {"ok": False, "error": str(e)}
+            elif op == "github_poll":   # workflow triggers (ADR 0030): read-only, the token stays here
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.poll, req.get("repo"), req.get("what"), req.get("etag"),
+                                                               req.get("since_id"), req.get("since_time")))}
+            elif op == "github_issue":   # the check when an automatic run reaches the front of the line
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue, req.get("repo"), req.get("number")))}
             elif op == "github_merge":   # only after the owner pressed Approve in the dashboard (ADR 0023)
                 resp = await self.github_merge(req)
             elif op == "github_manifest":

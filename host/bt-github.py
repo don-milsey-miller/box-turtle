@@ -43,6 +43,8 @@ PERMISSIONS = {
     "admin": {"administration": "write", "metadata": "read"},
     # backup app only (ADR 0025), never given to a turtle
     "backup": {"contents": "write", "metadata": "read"},
+    # host-side polling for workflow triggers (ADR 0030): reads issues and their events, never given to a turtle
+    "issues": {"issues": "read", "metadata": "read"},
 }
 MERGER_PERMISSIONS = {"contents": "write", "pull_requests": "write", "administration": "write", "metadata": "read"}
 BACKUP_PERMISSIONS = {"contents": "write", "metadata": "read"}
@@ -91,7 +93,9 @@ def _api(method, path, auth, body=None):
         err.http = e.code
         raise err
     except (urllib.error.URLError, TimeoutError) as e:
-        raise GitHubError(f"could not reach GitHub: {e}")
+        err = GitHubError(f"could not reach GitHub: {e}")
+        err.network = True
+        raise err
 
 
 def load_conf(need_installation=True, app="turtle"):
@@ -525,6 +529,146 @@ def protection(repos):
                     "protectable": protected or protectable, "locked": lock_status(r, branch),
                     "settings_url": f"https://github.com/{r}/settings/rules"})
     return out
+
+
+# ---------- workflow triggers (ADR 0030): poll issues and label events, read only ----------
+POLL_PAGES = 10          # past this many pages without reaching the cursor, report "may have missed events"
+POLL_OVERLAP_S = 300     # also return events up to 5 minutes older than the cursor (GitHub can list them late)
+ISSUE_BODY_MAX = 8000
+POLL_WHAT = {"labels": "/issues/events?per_page=100", "issues": "/issues?state=all&sort=created&direction=desc&per_page=100"}
+
+
+def _get(path, tok, etag=None):
+    """GET with headers. Returns (status, data, headers); 304 gives data None."""
+    req = urllib.request.Request(API + path, headers={"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28",
+        "user-agent": "box-turtle-bt-github", "authorization": f"token {tok}", **({"if-none-match": etag} if etag else {})})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"null"), r.headers
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return 304, None, e.headers
+        return e.code, e.read().decode(errors="replace")[:300], e.headers
+    except (urllib.error.URLError, TimeoutError) as e:
+        err = GitHubError(f"could not reach GitHub: {e}")
+        err.network = True
+        raise err
+
+
+def _failure(code, body, headers):
+    """A plain answer for central command: auth (the person must act), rate (wait until reset_at), error (retry later)."""
+    h = headers or {}
+    if code in (403, 429) and (h.get("x-ratelimit-remaining") == "0" or h.get("retry-after") or "rate limit" in str(body).lower()):
+        if h.get("retry-after"):
+            reset = time.time() + int(h.get("retry-after"))
+        elif h.get("x-ratelimit-reset"):
+            reset = int(h.get("x-ratelimit-reset"))
+        else:
+            reset = time.time() + 60
+        return {"status": "rate", "reset_at": int(reset), "error": "GitHub's rate limit was reached"}
+    if code in (401, 403, 404, 410, 422):
+        return {"status": "auth", "error": f"GitHub refused access ({code}). Is the Box Turtle GitHub App installed on this repository?"}
+    return {"status": "error", "error": f"GitHub answered {code}"}
+
+
+def _poll_token(repo):
+    """A read-only issues token for one repository (cached; never leaves the host)."""
+    if not isinstance(repo, str) or not REPO_RE.match(repo):
+        raise GitHubError("bad repository name")
+    return mint([repo], "issues")["token"]
+
+
+def _token_failure(e):
+    if getattr(e, "network", False):
+        return {"status": "error", "error": str(e)}
+    return {"status": "auth", "error": str(e)}
+
+
+def _issue_view(i):
+    body = i.get("body") or ""
+    return {"number": i.get("number"), "title": (i.get("title") or "")[:300], "body": body[:ISSUE_BODY_MAX],
+            "body_truncated": len(body) > ISSUE_BODY_MAX, "url": i.get("html_url"), "state": i.get("state"),
+            "labels": [x.get("name") for x in i.get("labels") or [] if isinstance(x, dict)],
+            "author": (i.get("user") or {}).get("login"), "author_type": (i.get("user") or {}).get("type"),
+            "author_association": i.get("author_association"), "is_pr": "pull_request" in i, "created_at": i.get("created_at")}
+
+
+def _ts(s):
+    try:
+        return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def poll(repo, what, etag=None, since_id=None, since_time=None):
+    """What changed in a repository since the cursor, for workflow triggers.
+    what: "labels": label-added events (key = event id); "issues": issues and pull requests by creation (key = number).
+    since_id None: only the baseline (newest key), no items. Otherwise items newer than the cursor, plus those up to
+    5 minutes older than since_time (central command skips the ones it has seen). Pages newest first; complete is False
+    when POLL_PAGES pages didn't reach the cursor.
+    Returns {status: ok|unchanged|auth|rate|error, etag, top, top_time, items, complete, error, reset_at}."""
+    if what not in POLL_WHAT:
+        return {"status": "error", "error": "what must be labels or issues"}
+    if not (etag is None or (isinstance(etag, str) and len(etag) < 200)) or not all(
+            v is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 0) for v in (since_id, since_time)):
+        return {"status": "error", "error": "bad cursor"}
+    try:
+        tok = _poll_token(repo)
+    except GitHubError as e:
+        return _token_failure(e)
+    base = f"/repos/{repo}{POLL_WHAT[what]}"
+    items, top, top_time, new_etag, complete = [], None, None, None, False
+    floor = (since_time or 0) - POLL_OVERLAP_S
+    try:
+        for page in range(1, POLL_PAGES + 1):
+            code, data, h = _get(f"{base}&page={page}", tok, etag if page == 1 else None)
+            if code == 304:
+                return {"status": "unchanged", "etag": etag}
+            if code != 200 or not isinstance(data, list):
+                return _failure(code, data, h)
+            if page == 1:
+                new_etag = h.get("etag")
+                if data:
+                    top = data[0]["id"] if what == "labels" else data[0]["number"]
+                    top_time = _ts(data[0].get("created_at"))
+            if since_id is None:
+                complete = True
+                break
+            for x in data:
+                key = x["id"] if what == "labels" else x["number"]
+                if key <= since_id and _ts(x.get("created_at")) < floor:
+                    complete = True
+                    break
+                if what == "issues":
+                    items.append({"key": key, "issue": _issue_view(x)})
+                elif x.get("event") == "labeled" and isinstance(x.get("issue"), dict):
+                    items.append({"key": key, "label": (x.get("label") or {}).get("name"), "created_at": x.get("created_at"),
+                                  "actor": (x.get("actor") or {}).get("login"), "actor_type": (x.get("actor") or {}).get("type"),
+                                  "issue": _issue_view(x["issue"])})
+            if complete or len(data) < 100:
+                complete = True
+                break
+    except GitHubError as e:
+        return _token_failure(e)
+    return {"status": "ok", "etag": new_etag, "top": top if top is not None else since_id, "top_time": top_time,
+            "items": items, "complete": complete}
+
+
+def issue(repo, number):
+    """One issue as it is now (the check when an automatic run reaches the front of the line).
+    Returns {status: ok|gone|auth|rate|error, issue}."""
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        return {"status": "error", "error": "bad issue number"}
+    try:
+        tok = _poll_token(repo)
+        code, data, h = _get(f"/repos/{repo}/issues/{number}", tok)
+    except GitHubError as e:
+        return _token_failure(e)
+    if code in (404, 410):
+        return {"status": "gone"}
+    if code != 200 or not isinstance(data, dict):
+        return _failure(code, data, h)
+    return {"status": "ok", "issue": _issue_view(data)}
 
 
 def identity():
