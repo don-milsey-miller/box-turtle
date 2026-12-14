@@ -8,6 +8,9 @@ you press Import, and nothing starts by itself.
 On the dashboard: **Workflows → Draft with a coding agent…** writes a request for your agent (your objective, this
 format and your current profiles). **Import…** reads a file. **Export** on a workflow writes one.
 
+Triggers (a workflow starting on its own from a GitHub issue or label) are not part of this format: they belong to
+this installation's repositories and are set up on the dashboard, in the workflow's editor.
+
 Example: [templates/workflow/plan-build-test.json](../templates/workflow/plan-build-test.json) (uses the example
 profiles Planner, Developer and Tester).
 

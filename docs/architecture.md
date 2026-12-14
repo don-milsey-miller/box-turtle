@@ -126,6 +126,25 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   Turtle runs no AI for this and has no chat. Import shows a review first; it uses the same checks as the editor, in
   one transaction, refuses fields the format doesn't define, and any new GitHub access needs your approval. Export
   writes a file. Current.
+- **Triggers** (#25): a workflow can start on its own when an issue on GitHub gets a label, or when a new issue is
+  opened. A trigger watches one repository that the workflow's turtles can already reach (it never adds access).
+  The host supervisor polls GitHub once a minute with a short-lived, read-only token for that repository (`issues:
+  read`); the token never leaves the host, and unchanged answers are free against GitHub's rate limit. Turning a
+  trigger on records where GitHub is now: nothing that already happened starts a run. Each event counts once, also
+  across restarts. **Only people start runs:** labels added by apps (`…[bot]`, including Box Turtle's own and
+  automations such as GitHub Actions) are ignored, and a new issue counts only when its author is the owner, a member
+  or a collaborator of the repository. The issue goes into the run's goal after the trigger's own goal, its text
+  marked as written by someone else and capped at 8,000 characters; the steps' instructions still set the job and
+  limits, and a turtle asks you if the issue asks for anything else. Current.
+- **Automatic runs** (#25): runs started by triggers wait in **one line** for all workflows and go **one at a time**,
+  first in, first out. The next one starts only when the previous automatic run has ended: a run waiting for your
+  approval, or paused for you, holds the line. Anything you start yourself (a terminal, Assign a task, Run…) goes
+  first, also in the launch queue, and nothing running is ever stopped to make room. When a run reaches the front,
+  Box Turtle checks the issue again and skips the run if the issue was closed or deleted, or the label was removed.
+  While a run for an issue is in line or going, the same issue doesn't queue another. At most 25 wait in line; past
+  that the trigger turns itself off and asks you. **Pause automatic runs** holds the line (triggers still queue).
+  Problems reading GitHub show on the trigger (**Action required**, retried every 15 minutes; **Retrying**; **Waiting
+  for GitHub** at a rate limit; **May have missed events** if more happened than one check reads). Current.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist
