@@ -236,6 +236,9 @@ T.setWorkflows(W);
 setInterval(() => W.collectMessages().catch((e) => console.log(`BT-MGMT: messages: ${e.message}`)), 3000);
 setInterval(() => W.tick().catch((e) => console.log(`BT-MGMT: workflow runs: ${e.message}`)), 5000);
 setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
+// Triggers (#25, ADR 0030): GitHub issues and labels start workflow runs; automatic runs go one at a time (workflows.js)
+const TR = require('./triggers.js')({ db, sup, P, q, T, W, ev: E.ev });
+setInterval(() => TR.tick().catch((e) => console.log(`BT-MGMT: triggers: ${e.message}`)), 15000);
 // ---------- opt-in backups (#14, ADR 0025) ----------
 const B = require('./backup.js')({ db, sup, P, q, T, W, ev: E.ev, setting, dataDir: DATA });
 const IMP = require('./importer.js')({ db, P, q, T, W, E, uniqueName, insertProfile, insertFiles, refuseBackupRepo });
@@ -628,6 +631,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = url.pathname.match(/^\/api\/workflows\/(w-[0-9a-f]{8})(\/[a-z]+)?$/))) {
       const id = m[1], sub = m[2] || '';
       if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, workflow: W.get(id) });
+      if (req.method === 'GET' && sub === '/triggers') return send(res, 200, { ok: true, triggers: TR.ofWorkflow(id), repos: TR.allowedRepos(id) });
       if (req.method === 'GET' && sub === '/export') {
         const body = JSON.stringify(IMP.exportFile(id), null, 2);
         res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${id}.box-turtle-workflow.json"`, 'cache-control': 'no-store' });
@@ -636,8 +640,24 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
       const b = await readJson(req);
       if (sub === '') return send(res, 200, { ok: true, id: W.save(b, id) });
-      if (sub === '/delete') return send(res, 200, W.remove(id));
+      if (sub === '/delete') { const r = W.remove(id); TR.removeOfWorkflow(id); return send(res, 200, r); }
       if (sub === '/run') return send(res, 200, await W.startRun(id, b.goal));
+      if (sub === '/triggers') return send(res, 200, { ok: true, id: TR.create(id, b) });
+      return send(res, 404, { ok: false, error: 'not found' });
+    }
+    // Triggers and automatic runs (#25, ADR 0030)
+    if (req.method === 'GET' && url.pathname === '/api/automation') return send(res, 200, { ok: true, ...W.automation(), triggers: TR.all() });
+    if (req.method === 'POST' && url.pathname === '/api/automation/pause') return send(res, 200, W.pauseAuto(true));
+    if (req.method === 'POST' && url.pathname === '/api/automation/resume') return send(res, 200, W.pauseAuto(false));
+    if ((m = url.pathname.match(/^\/api\/triggers\/(g-[0-9a-f]{8})(\/[a-z]+)?$/))) {
+      const id = m[1], sub = m[2] || '';
+      if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
+      const b = await readJson(req);
+      if (sub === '') return send(res, 200, await TR.update(id, b));
+      if (sub === '/enable') return send(res, 200, await TR.enable(id));
+      if (sub === '/disable') return send(res, 200, TR.disable(id));
+      if (sub === '/delete') return send(res, 200, TR.remove(id));
+      if (sub === '/dismiss') return send(res, 200, TR.dismissMissed(id));
       return send(res, 404, { ok: false, error: 'not found' });
     }
     if ((m = url.pathname.match(/^\/api\/wf-runs\/(r-[0-9a-f]{8})(\/[a-z-]+)?$/))) {
