@@ -272,6 +272,37 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     s.pollOk.run(r.etag || null, Math.max(r.top || 0, p.since_id || 0), r.top_time || p.since_time, now + POLL_MS, now, p.repo, p.what);
   }
 
+  // ---------- backup (ADR 0025, 0030): settings only; a restored trigger comes back turned off ----------
+  const docOf = (workflowId) => s.ofWf.all(workflowId).map((t) => ({ id: t.id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal }));
+  // The shape of a backup's trigger list, checked before anything is applied (null: an older backup without triggers)
+  function parseDoc(list, where) {
+    if (list === undefined) return null;
+    if (!Array.isArray(list) || list.length > MAX_PER_WORKFLOW) throw new TriggerError(`${where}: triggers must be a list of at most ${MAX_PER_WORKFLOW}.`);
+    return list.map((x, i) => {
+      if (!x || typeof x !== 'object' || !/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !KINDS[x.kind] || !REPO_RE.test(String(x.repo || ''))
+        || typeof x.goal !== 'string' || (x.label != null && typeof x.label !== 'string')) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
+      return { id: x.id, repo: x.repo, kind: x.kind, label: x.label == null ? null : x.label, goal: x.goal };
+    });
+  }
+  // Replace a workflow's triggers with a backup's (the caller holds the transaction). Same as here: left as it is.
+  function restoreFor(workflowId, list) {
+    const out = { added: 0, changed: 0, removed: 0 };
+    const keep = new Set();
+    for (const x of list) {
+      const c = check(x, workflowId);
+      let id = x.id, local = s.get.get(id);
+      if (local && local.workflow_id !== workflowId) { id = rid(); local = null; }   // that id belongs to another workflow here
+      keep.add(id);
+      if (local && local.repo === c.repo && local.kind === c.kind && (local.label || null) === c.label && local.goal === c.goal) continue;
+      if (local) { s.update.run(c.repo, c.kind, c.label, c.goal, Date.now(), id); s.off.run(null, id); s.seenDelTrigger.run(id); out.changed++; }
+      else { s.insert.run(id, workflowId, c.repo, c.kind, c.label, c.goal, Date.now(), Date.now()); out.added++; }
+    }
+    for (const t of s.ofWf.all(workflowId)) if (!keep.has(t.id)) { s.del.run(t.id); s.seenDelTrigger.run(t.id); out.removed++; }
+    if (s.all.all().length > MAX_TRIGGERS) throw new TriggerError(`Box Turtle has at most ${MAX_TRIGGERS} triggers.`);
+    dropUnusedPolls();
+    return out;
+  }
+
   // ---------- views ----------
   function view(t) {
     const p = t.enabled ? s.pollGet.get(t.repo, KINDS[t.kind]) : null;
@@ -285,5 +316,6 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const get = (id) => s.get.get(id);
 
   return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, ofWorkflow, all, get, tick,
+    docOf, parseDoc, restoreFor,
     reject, KINDS, POLL_MS };
 };

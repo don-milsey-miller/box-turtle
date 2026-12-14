@@ -240,7 +240,7 @@ setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
 const TR = require('./triggers.js')({ db, sup, P, q, T, W, ev: E.ev });
 setInterval(() => TR.tick().catch((e) => console.log(`BT-MGMT: triggers: ${e.message}`)), 15000);
 // ---------- opt-in backups (#14, ADR 0025) ----------
-const B = require('./backup.js')({ db, sup, P, q, T, W, ev: E.ev, setting, dataDir: DATA });
+const B = require('./backup.js')({ db, sup, P, q, T, W, TR, ev: E.ev, setting, dataDir: DATA });
 const IMP = require('./importer.js')({ db, P, q, T, W, E, uniqueName, insertProfile, insertFiles, refuseBackupRepo });
 setInterval(() => B.tick().catch((e) => console.log(`BT-MGMT: backup: ${e.message}`)), 3600 * 1000);
 setTimeout(() => B.tick().catch(() => {}), 5 * 60 * 1000);

@@ -1280,7 +1280,9 @@ function planHtml(p) {
   const rows = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li><span class="badge ${x.change === 'unchanged' ? '' : 'warn'}">${CHANGE[x.change]}</span> ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
   const gh = (x) => x.github.repos.length ? `<br><span class="hint">GitHub: ${esc(x.github.access)} access to ${esc(x.github.repos.join(', '))}</span>` : '';
   const changed = [...p.profiles, ...p.turtles, ...p.workflows].filter((x) => x.change !== 'unchanged').length + p.settings.length + p.removed.length;
-  return `<h3>Profiles</h3>${rows(p.profiles, gh)}<h3>Turtles</h3>${rows(p.turtles)}<h3>Workflows</h3>${rows(p.workflows)}
+  const trig = (x) => x.triggers ? `<br><span class="hint">Triggers: ${[x.triggers.added && `${x.triggers.added} added`, x.triggers.changed && `${x.triggers.changed} changed`,
+    x.triggers.removed && `${x.triggers.removed} removed`].filter(Boolean).join(', ')}${x.triggers.added || x.triggers.changed ? ' (they come back turned off)' : ''}</span>` : '';
+  return `<h3>Profiles</h3>${rows(p.profiles, gh)}<h3>Turtles</h3>${rows(p.turtles)}<h3>Workflows</h3>${rows(p.workflows, trig)}
     <h3>Settings</h3>${p.settings.length ? `<ul>${p.settings.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="hint">No change.</p>'}
     ${p.removed.length ? `<h3>Removed</h3><ul>${p.removed.map((x) => `<li>${esc(x.type)} ${esc(x.name)}</li>`).join('')}</ul>` : ''}
     ${p.kept.length ? `<p class="hint">Kept (not in this backup): ${p.kept.map((x) => `${esc(x.type)} ${esc(x.name)}${x.why ? ` (${esc(x.why)})` : ''}`).join(', ')}</p>` : ''}
