@@ -164,8 +164,10 @@ ln -sfn "vmlinux-$KERNEL_VERSION" "$BT_HOME/runtime/kernel/vmlinux"
 # ---------------------------------------------------------------- 4. images
 step "4/7 Images"
 bash "$ROOT/scripts/build-image.sh" pi-base $REBUILD
-# The model ids Pi knows for OpenAI, for the profile editor's suggestions (read from the image, so they always match)
-MODELS=$BT_HOME/turtles/pi-base/models.json
+# The model ids Pi knows for OpenAI, for the profile editor's suggestions (read from the image, so they always match).
+# Not Pi's own models.json: that is written per turtle for an OpenAI-compatible connection (ADR 0033).
+MODELS=$BT_HOME/turtles/pi-base/openai-models.json
+rm -f "$BT_HOME/turtles/pi-base/models.json"   # its name before #44
 if [ ! -s "$MODELS" ] || [ "$BT_HOME/turtles/pi-base/rootfs.ext4" -nt "$MODELS" ]; then
   podman run --rm --network none localhost/bt-turtle-pi-base:latest node -e '
     const m = require("/opt/turtle/node_modules/@earendil-works/pi-ai/dist/models.generated.js");
@@ -182,7 +184,7 @@ bash "$ROOT/scripts/build-image.sh" central $REBUILD
 step "5/7 Host supervisor service"
 mkdir -p "$BT_HOME/host" "$UNIT_DIR"
 changed=
-for f in bt-supervisor.py bt-cred.py bt-github.py; do
+for f in bt-supervisor.py bt-cred.py bt-github.py bt-inference.py; do
   cmp -s "$ROOT/host/$f" "$BT_HOME/host/$f" || { install -m 600 "$ROOT/host/$f" "$BT_HOME/host/$f"; changed=1; }
 done
 install -m 644 "$ROOT/images/central/app/public/favicon-64.png" "$BT_HOME/host/icon.png"   # desktop notifications

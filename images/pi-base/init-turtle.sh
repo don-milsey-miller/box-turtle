@@ -3,10 +3,12 @@
 # Kernel arguments (set by the host supervisor):
 #   bt_mode=interactive|job|measure  bt_cred=inject|login  bt_tokens=1  bt_dns=<ip>  bt_rows/bt_cols
 #   bt_netcheck=<ip:port,...>  (self-test only) report whether each target accepts a TCP connection
+#   bt_model=1  the turtle's model uses an OpenAI-compatible connection: 127.0.0.1:11400 is bridged to vsock 1031
 # Disks (found by ext4 label): bt-work (/work: an instance's durable workspace, or a job's scratch disk),
 # bt-secrets (read-only seed: access token, prompts, GitHub token, inputs/). /agent and /tmp are RAM.
 # Host channels over vsock (CID 2): 1025 model token, 1026 GitHub token, 1027 shared files (bt-artifact),
-# 1028 task reports (bt-task), 1029 sign-in hand-back (sign-in VMs only), 1030 workflow messages (bt-message). The host answers only the ports it opened for this VM.
+# 1028 task reports (bt-task), 1029 sign-in hand-back (sign-in VMs only), 1030 workflow messages (bt-message),
+# 1031 the model connection (the host's proxy; ADR 0033). The host answers only the ports it opened for this VM.
 # Clean stop: the host sends Ctrl+Alt+Del; this script stops Pi, unmounts /work and powers off.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /tmp
@@ -45,7 +47,7 @@ if [ -n "$SECRETS_DEV" ]; then
   fi
   umount /tmp/secrets
   chmod 600 /agent/auth.json /agent/github-token 2>/dev/null
-  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -d /work/inputs ] && echo ', inputs')"
+  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -f /agent/models.json ] && echo ', model connection')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -d /work/inputs ] && echo ', inputs')"
 fi
 [ "$(arg bt_cred)" = login ] && echo "BT: sign-in mode (the new sign-in is handed back to the host when Pi exits)"
 
@@ -72,6 +74,12 @@ if [ "$(arg bt_tokens)" = 1 ]; then
       fi
     done
   ) &
+fi
+
+# The model connection (ADR 0033): Pi's models.json points at 127.0.0.1:11400; the host forwards to the one server
+# this turtle may use and adds its API key there. Loopback is up: the kernel's ip= configuration raises it.
+if [ "$(arg bt_model)" = 1 ]; then
+  socat TCP-LISTEN:11400,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:2:1031 2>/dev/null &
 fi
 
 # Home and Pi sessions live on /work, so tool caches (npm, git) are writable and an interrupted task can be resumed

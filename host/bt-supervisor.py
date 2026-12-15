@@ -41,6 +41,7 @@ CONTROL = MGMT_VSOCK + "_1024"
 RELAY = ("127.0.0.1", int(os.environ.get("BT_PORT", "8770")))
 BT_CRED = os.environ.get("BT_CRED") or os.path.join(HERE, "bt-cred.py")
 BT_GITHUB = os.environ.get("BT_GITHUB") or os.path.join(HERE, "bt-github.py")
+BT_INFERENCE = os.environ.get("BT_INFERENCE") or os.path.join(HERE, "bt-inference.py")
 
 MB, GB = 1024 * 1024, 1024 * 1024 * 1024
 MGMT_MEM_MB, MGMT_VCPUS = 384, 2
@@ -62,7 +63,7 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")
 ID_RE = re.compile(r"^[a-z0-9-]{1,40}$")
 INST_RE = re.compile(r"^i-[0-9a-f]{8}$")
-MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")   # ChatGPT model ids (Pi's openai provider)
 THINKING = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 PI_TOOLS = ("read", "bash", "edit", "write", "grep", "find", "ls")   # Pi's built-in tools a profile may choose
 TASK_RE = re.compile(r"^t-[0-9a-f]{12}$")
@@ -98,7 +99,7 @@ def versions():
     except OSError:
         pass
     try:
-        with open(os.path.join(TURTLES, "pi-base", "models.json")) as fh:
+        with open(os.path.join(TURTLES, "pi-base", "openai-models.json")) as fh:
             out["pi"] = json.load(fh).get("pi")
     except (OSError, ValueError):
         pass
@@ -148,6 +149,7 @@ def host_secrets():
                     out += [str(c[k]).encode() for k in ("access", "refresh", "key") if isinstance(c.get(k), str) and len(c[k]) >= 16]
     except (OSError, ValueError):
         pass
+    out += [k.encode() for k in btinf.keys() if len(k) >= 16]   # model connection API keys (ADR 0033)
     for name in ("github-app.pem", "github-merger.pem", "github-backup.pem"):
         try:
             with open(os.path.join(cred_dir, name), "rb") as f:
@@ -187,6 +189,7 @@ def load_module(name, path):
 
 btcred = load_module("btcred", BT_CRED)
 btgithub = load_module("btgithub", BT_GITHUB)
+btinf = load_module("btinf", BT_INFERENCE)
 
 
 class Refused(Exception):
@@ -248,7 +251,7 @@ def turtle_names():
 def turtle_models(turtle="pi-base"):
     """Model ids Pi knows for OpenAI in this image (written by onboard.sh), for the profile editor's suggestions."""
     try:
-        with open(os.path.join(TURTLES, turtle, "models.json")) as fh:
+        with open(os.path.join(TURTLES, turtle, "openai-models.json")) as fh:
             ids = json.load(fh).get("models", [])
         return [m for m in ids if isinstance(m, str) and MODEL_RE.match(m)][:200]
     except (OSError, ValueError, AttributeError):
@@ -256,17 +259,36 @@ def turtle_models(turtle="pi-base"):
 
 
 def pi_settings(raw):
-    """Validate a profile's Pi settings; returns the settings.json content (None when there's nothing to set)."""
+    """Validate a profile's Pi settings; returns (settings.json content or None, model connection or None).
+    connection: "openai" (or absent) is the ChatGPT sign-in; any other id is a connection from bt-inference, which
+    then needs a model, and model_meta (contextWindow, maxTokens, reasoning, compat) goes into Pi's models.json."""
     if raw is None:
-        return None
+        return None, None
     if not isinstance(raw, dict):
         raise ValueError("settings must be an object")
-    out = {"defaultProvider": "openai"}
     model, thinking, tools = raw.get("model"), raw.get("thinking"), raw.get("tools")
-    if model:
-        if not isinstance(model, str) or not MODEL_RE.match(model):
-            raise ValueError("model: letters, digits, . _ - (up to 80)")
-        out["defaultModel"] = model
+    conn_id = raw.get("connection") or btinf.BUILTIN
+    conn = None
+    if conn_id == btinf.BUILTIN:
+        out = {"defaultProvider": "openai"}
+        if model:
+            if not isinstance(model, str) or not MODEL_RE.match(model):
+                raise ValueError("model: letters, digits, . _ - (up to 80)")
+            out["defaultModel"] = model
+    else:
+        if not isinstance(conn_id, str) or not btinf.CONN_ID_RE.match(conn_id):
+            raise ValueError("bad model connection")
+        c = btinf.get(conn_id)
+        if c is None:
+            raise ValueError("model connection: it no longer exists on this computer. Choose another model for this turtle")
+        if not isinstance(model, str) or not btinf.MODEL_ID_RE.match(model):
+            raise ValueError(f"model: {c['name']} needs a model id")
+        try:
+            models_json = btinf.pi_models_json(c, model, raw.get("model_meta"))
+        except btinf.InferenceError as e:
+            raise ValueError(f"model {model}: {e}")
+        out = {"defaultProvider": btinf.provider_id(conn_id), "defaultModel": model}
+        conn = {"conn": c, "model": model, "models_json": models_json}
     if thinking:
         if thinking not in THINKING:
             raise ValueError(f"thinking must be one of {', '.join(THINKING)}")
@@ -275,7 +297,7 @@ def pi_settings(raw):
         if not isinstance(tools, list) or any(t not in PI_TOOLS for t in tools) or len(set(tools)) != len(tools):
             raise ValueError(f"tools must be a list of {', '.join(PI_TOOLS)}")
         out["defaultTools"] = [t for t in PI_TOOLS if t in tools]
-    return out
+    return out, conn
 
 
 def host_memory():
@@ -518,6 +540,7 @@ class Turtle:
         self.task_id, self.peers, self.run = None, [], False
         self.inbox, self.handed, self.msg_times = [], set(), []   # messages for this turtle (workflow runs)
         self.gh_token, self.gh_tokens = None, []   # this VM's own GitHub tokens, revoked when it stops
+        self.model_conn, self.model = None, None    # an OpenAI-compatible connection id and model (ADR 0033)
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -559,6 +582,7 @@ class Supervisor:
         self.msg_events = []        # messages sent and acknowledged by turtles (bt-message), drained by central command
         self.notify_times = []      # recent desktop notifications (rate limit)
         self.cred_problem = None    # last rejected renewal: the sign-in needs the owner's attention
+        self.streams = btinf.Streams()   # model streams at once, per connection (ADR 0033)
 
     def cred_issue(self, out, minutes):
         """Issue a turtle auth.json; remember a rejected sign-in (code 4) so the dashboard can say so."""
@@ -795,10 +819,10 @@ class Supervisor:
                 except btgithub.GitHubError as e:
                     return {"ok": False, "error": f"GitHub: {e}"}
             try:
-                settings = pi_settings(profile.get("settings"))
+                settings, model_conn = pi_settings(profile.get("settings"))
             except ValueError as e:
-                return {"ok": False, "error": f"profile {e}"}
-            profile = {**profile, "github": gh or None, "pi_settings": settings}
+                return {"ok": False, "reason": "model" if "connection" in str(e) else None, "error": f"profile {e}"}
+            profile = {**profile, "github": gh or None, "pi_settings": settings, "model_conn": model_conn}
         assignment = req.get("assignment")
         if assignment is not None:
             if inst is None or not isinstance(assignment, dict):
@@ -856,7 +880,8 @@ class Supervisor:
         try:
             sdir, wdir = os.path.join(stage, "secrets"), os.path.join(stage, "work")
             os.makedirs(sdir), os.makedirs(wdir)
-            if mode != "login":
+            model_conn = (profile or {}).get("model_conn")
+            if mode != "login" and not model_conn:   # a turtle on another model connection gets no ChatGPT token
                 try:
                     await asyncio.to_thread(self.cred_issue, os.path.join(sdir, "auth.json"), 45)
                 except btcred.CredError as e:
@@ -885,6 +910,10 @@ class Supervisor:
                 if profile.get("pi_settings"):
                     with open(os.path.join(sdir, "settings.json"), "w") as fh:
                         json.dump(profile["pi_settings"], fh)
+                if model_conn:   # Pi's custom provider: this connection, through the proxy (ADR 0033)
+                    with open(os.path.join(sdir, "models.json"), "w") as fh:
+                        json.dump(model_conn["models_json"], fh)
+                    t.model_conn, t.model = model_conn["conn"]["id"], model_conn["model"]
                 if profile.get("github"):   # a token of this VM's own, for exactly these repositories (revoked at stop)
                     gh = profile["github"]
                     try:
@@ -911,7 +940,7 @@ class Supervisor:
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031)]
             seed_mb = 8 + 2 * sum(len(d) for _, d in decoded) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -936,7 +965,7 @@ class Supervisor:
         cfg = {
             "boot-source": {"kernel_image_path": KERNEL, "boot_args":
                 f"console=ttyS0 reboot=k panic=1 pci=off quiet ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off "
-                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode != 'login')} "
+                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode != 'login')} bt_model={int(bool(t.model_conn))} "
                 f"bt_rows={rows} bt_cols={cols} init=/init-turtle.sh"
                 + (f" bt_netcheck={','.join(netcheck)}" if netcheck else "")},
             "drives": [
@@ -954,7 +983,10 @@ class Supervisor:
         if mode == "login":
             handlers.append((1029, self.handle_signin))           # sign-in VMs: hand the new sign-in back, nothing else
         else:
-            handlers.append((1025, self.handle_token))            # fresh model access token
+            if t.model_conn:
+                handlers.append((1031, self.handle_model))        # its one model connection, through the proxy
+            else:
+                handlers.append((1025, self.handle_token))        # fresh ChatGPT access token
             if t.github:
                 handlers.append((1026, self.handle_gh_token))     # GitHub token for this turtle's repositories
             if t.group:
@@ -1029,6 +1061,16 @@ class Supervisor:
             log(f"token channel error ({t.id}): {e!r}")
         finally:
             writer.close()
+
+    async def handle_model(self, t, reader, writer):
+        """A turtle's request to its model connection (ADR 0033). The connection is read fresh from the host's
+        store: a deleted connection stops working at once, and a changed key applies to the next request."""
+        c = btinf.get(t.model_conn) if t.ended is None else None
+        if c is None:
+            btinf._reply(writer, 503, "this turtle's model connection was removed")
+            writer.close()
+            return
+        await btinf.proxy(c, t.model, self.streams, reader, writer, log, t.id)
 
     async def handle_gh_token(self, t, reader, writer):
         """Answer a turtle's GitHub token request: a token limited to the turtle's own repositories and access."""
@@ -1708,6 +1750,37 @@ class Supervisor:
         log(f"desktop notification: {title}")
         return {"ok": True}
 
+    async def connections(self, op, req):
+        """OpenAI-compatible model connections. Central command never gets a key back, only key_set."""
+        try:
+            if op == "conn_list":
+                conns = btinf.list_public()
+                for c in conns:
+                    c["streams_active"], c["streams_waiting"] = self.streams.busy(c["id"])
+                    c["turtles"] = sum(1 for t in self.turtles.values() if t.ended is None and t.model_conn == c["id"])
+                return {"ok": True, "connections": conns}
+            if op == "conn_put":
+                body = {k: req.get(k) for k in ("id", "name", "base_url", "max_streams")}
+                if "key" in req:
+                    body["key"] = req["key"]
+                if body["id"] is not None and not (isinstance(body["id"], str) and btinf.CONN_ID_RE.match(body["id"])):
+                    return {"ok": False, "error": "bad connection id"}
+                c = await asyncio.to_thread(btinf.put, body)
+                log(f"model connection {c['name']} ({c['id']}) saved: {c['base_url']}, key {'set' if c['key_set'] else 'none'}")
+                return {"ok": True, "connection": c}
+            cid = req.get("id")
+            if not isinstance(cid, str) or not btinf.CONN_ID_RE.match(cid):
+                return {"ok": False, "error": "bad connection id"}
+            if op == "conn_delete":
+                removed = await asyncio.to_thread(btinf.delete, cid)
+                if removed:
+                    log(f"model connection {cid} removed")
+                return {"ok": True, "removed": removed}
+            models = await asyncio.to_thread(btinf.discover, cid)
+            return {"ok": True, "models": models}
+        except btinf.InferenceError as e:
+            return {"ok": False, "kind": e.kind, "error": str(e)}
+
     async def handle_control(self, reader, writer):
         try:
             line = await asyncio.wait_for(reader.readline(), 30)
@@ -1814,6 +1887,8 @@ class Supervisor:
                     resp = {"ok": True, **(await asyncio.to_thread(btgithub.status_info))}
                 except btgithub.GitHubError as e:
                     resp = {"ok": False, "error": str(e)}
+            elif op in ("conn_list", "conn_put", "conn_delete", "conn_discover"):   # model connections (ADR 0033)
+                resp = await self.connections(op, req)
             elif op == "cred_status":
                 try:
                     resp = {"ok": True, **btcred.status_info(), "needs_attention": self.cred_problem}
