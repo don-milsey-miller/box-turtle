@@ -123,10 +123,23 @@ ${wf ? `- This workflow run is one conversation: your step, any work sent back t
 ${wf ? workflowSection(wf) : ''}`;
 }
 
+// A line reads "1. Plan → 2. Build"; with branches (ADR 0031) each step says what it comes after, and the turtle
+// is told who works before it, at the same time as it, and after it
+function stepsLine(wf) {
+  const line = wf.steps.every((x) => !x.after || (x.n === 1 ? !x.after.length : x.after.length === 1 && x.after[0] === x.n - 1));
+  if (line) return `Steps: ${wf.steps.map((x) => `${x.n}. ${x.title} (${x.turtle})`).join(' → ')}. You are step ${wf.me}.`;
+  const list = (xs) => (xs && xs.length ? xs.join('; ') : 'none');
+  return `Steps: ${wf.steps.map((x) => `${x.n}. ${x.title} (${x.turtle})${x.after.length ? `, after ${x.after.join(' and ')}` : ', a first step'}`).join('; ')}. ` +
+    `You are step ${wf.me}. A step starts when every step it comes after is done; steps that don't wait for each other work at the same time.
+- Before you: ${list(wf.before)}. At the same time as you: ${list(wf.same)}. After you: ${list(wf.after)}.` +
+    (wf.same && wf.same.length ? `
+- Push only your own branch, never one a step working at the same time uses.` : '');
+}
+
 function workflowSection(wf) {
   return `
 ## Your workflow: ${wf.name}
-Steps: ${wf.steps.map((x) => `${x.n}. ${x.title} (${x.turtle})`).join(' → ')}. You are step ${wf.me}.
+${stepsLine(wf)}
 - Message another turtle in this run directly, in any direction, at any time, when it can answer something faster
   than guessing: \`bt-message send NAME "message"\`. Its reply arrives in this conversation; keep working meanwhile if
   you can. You can message: ${wf.peers.length ? wf.peers.join(', ') : 'nobody'}. Messages from them arrive here,

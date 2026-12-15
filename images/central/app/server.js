@@ -283,6 +283,9 @@ a{color:#2f6f4f}.btn{display:inline-block;padding:10px 16px;border-radius:8px;ba
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/graph.js': ['graph.js', 'text/javascript'],
+  '/canvas.js': ['canvas.js', 'text/javascript'],
+  '/workflows-ui.js': ['workflows-ui.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
   '/logo.png': ['logo.png', 'image/png'],
   '/favicon-32.png': ['favicon-32.png', 'image/png'],
@@ -641,6 +644,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readJson(req);
       if (sub === '') return send(res, 200, { ok: true, id: W.save(b, id) });
       if (sub === '/delete') { const r = W.remove(id); TR.removeOfWorkflow(id); return send(res, 200, r); }
+      if (sub === '/duplicate') return send(res, 200, { ok: true, id: W.duplicate(id) });
       if (sub === '/run') return send(res, 200, await W.startRun(id, b.goal));
       if (sub === '/triggers') return send(res, 200, { ok: true, id: TR.create(id, b) });
       return send(res, 404, { ok: false, error: 'not found' });
@@ -669,9 +673,9 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/delete') return send(res, 200, await W.removeRun(id));
       if (sub === '/resume') { const r = await W.resume(id, b.note); return send(res, 200, { ok: true, ...r }); }
       if (sub === '/pause') return send(res, 200, await W.pauseByOwner(id));
-      if (sub === '/approve') return send(res, 200, await W.approve(id, b.note));
-      if (sub === '/send-back') return send(res, 200, await W.sendBack(id, b.note));
-      if (sub === '/reject') return send(res, 200, await W.reject(id, b.note));
+      if (sub === '/approve') return send(res, 200, await W.approve(id, b.note, b.step));
+      if (sub === '/send-back') return send(res, 200, await W.sendBack(id, b.note, b.step, b.target));
+      if (sub === '/reject') return send(res, 200, await W.reject(id, b.note, b.step));
       return send(res, 404, { ok: false, error: 'not found' });
     }
     if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/runs\/([\w-]{1,64})$/))) {

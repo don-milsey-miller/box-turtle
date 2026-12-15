@@ -1,14 +1,18 @@
 // Workflows and workflow runs (#10, dev ADR 0022).
 //
-// A workflow is an ordered list of steps, each done by one turtle. Starting it with a goal creates a run:
+// A workflow is a set of steps, each done by one turtle or by you (an approval). A step waits for the steps it comes
+// after (`after`); steps that don't wait for each other can work at the same time (ADR 0031: fan-out and join, at
+// most 4 at once). Starting a workflow with a goal creates a run:
 // - The run reserves all its turtles at once, or waits in line until they are all free (all or nothing, so two runs
 //   can never hold each other's turtles). Nothing already running is interrupted.
 // - Each turtle in the run gets a fresh workspace of its own for this run (deleted 7 days after the run ends), the
 //   run's own shared files, one Pi conversation for the whole run, and only the access its profile allows, narrowed
 //   by the step. Its GitHub tokens are its own and are revoked when its VM stops.
-// - A step ends with the turtle's report (bt-task). "done" hands off to the next step with a typed hand-off (code as
-//   repository + branch + exact commit, checked on GitHub; shared files pinned to a version). "rework" sends the work
-//   back to the step the workflow names, at most N rounds; then the run pauses for the person. "failed" pauses too.
+// - A step ends with the turtle's report (bt-task). "done" hands off to every step after it with a typed hand-off (code
+//   as repository + branch + exact commit, checked on GitHub; shared files pinned to a version); a step that waits for
+//   several steps starts when all are done, with all their hand-offs. "rework" sends the work back to the step the
+//   workflow names (that step and the steps between it and the sender run again), at most N rounds; then the run
+//   pauses for the person. "failed" pauses too: steps already working finish, nothing new starts.
 // - Turtles in the run can message each other (bt-message), in any direction, at any time. Central command checks
 //   membership, delivers the message into the recipient's conversation (starting it if needed), and records it.
 //   A run's messages are capped; past the cap the run pauses, so turtles can't go round in circles unnoticed.
@@ -17,6 +21,7 @@
 //   starts goes first; nothing running is stopped to make room. Runs from Run… don't use this line.
 'use strict';
 const crypto = require('node:crypto');
+const G = require('./public/graph.js');   // graph rules shared with the browser (ADR 0031)
 
 const MAX_STEPS = 8;
 const MAX_ROUNDS = 5;
@@ -31,7 +36,8 @@ const AUTO_MAX = 25;                             // automatic runs waiting in li
 const AUTO_CHECK_MS = 60 * 1000;                 // the front-of-line check on GitHub is retried this often when it fails
 const ISSUE_TEXT_MAX = 8000;
 
-module.exports = function workflows({ db, sup, P, q, T, ev = () => {} }) {
+// The host merges at most once every 10 s (ADR 0023), so one Approve with several pull requests waits between them
+module.exports = function workflows({ db, sup, P, q, T, ev = () => {}, mergeGapMs = 10500 }) {
   const I = T.internals;
   const tt = I.t;
   const ACTIVE = T.ACTIVE;
@@ -50,8 +56,9 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   // #11 (ADR 0023): the approval gate a run is waiting at, and what was decided there
   if (!db.prepare('PRAGMA table_info(wf_runs)').all().some((c) => c.name === 'gate')) db.exec('ALTER TABLE wf_runs ADD COLUMN gate TEXT');
   // #25 (ADR 0030): automatic runs. source 'trigger' or 'manual'; issue: what started it (repo, number, title, url, label)
+  // ADR 0031: progress per step (waiting, active, approval, done, failed) and what each finished step handed on
   const runCols = db.prepare('PRAGMA table_info(wf_runs)').all().map((c) => c.name);
-  for (const col of ["source TEXT DEFAULT 'manual'", 'trigger_id TEXT', 'event_key TEXT', 'issue TEXT']) {
+  for (const col of ["source TEXT DEFAULT 'manual'", 'trigger_id TEXT', 'event_key TEXT', 'issue TEXT', 'progress TEXT']) {
     if (!runCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE wf_runs ADD COLUMN ${col}`);
   }
 
@@ -82,6 +89,9 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     runStart: db.prepare("UPDATE wf_runs SET state = 'running', started = ?, note = NULL WHERE id = ?"),
     runFinish: db.prepare('UPDATE wf_runs SET state = ?, finished = ?, note = ?, pause_reason = NULL WHERE id = ?'),
     runCurrent: db.prepare('UPDATE wf_runs SET current = ? WHERE id = ?'),
+    runProgress: db.prepare('UPDATE wf_runs SET progress = ?, current = ? WHERE id = ?'),
+    runSetState: db.prepare('UPDATE wf_runs SET state = ? WHERE id = ?'),
+    runSetGate: db.prepare('UPDATE wf_runs SET gate = ? WHERE id = ?'),
     runRounds: db.prepare('UPDATE wf_runs SET rounds = ? WHERE id = ?'),
     runMsgN: db.prepare('UPDATE wf_runs SET messages_n = messages_n + 1 WHERE id = ?'),
     runBudget: db.prepare('UPDATE wf_runs SET msg_budget = msg_budget + ? WHERE id = ?'),
@@ -110,6 +120,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     msgDropRun: db.prepare("UPDATE wf_messages SET state = 'failed', note = 'the run ended' WHERE run_id = ? AND state IN ('queued', 'handed')"),
     msgPrune: db.prepare('DELETE FROM wf_messages WHERE run_id IN (SELECT id FROM wf_runs WHERE finished < ?)'),
     tasksOfRun: db.prepare('SELECT * FROM tasks WHERE run_id = ? ORDER BY created'),
+    runAsks: db.prepare("SELECT 1 FROM tasks WHERE run_id = ? AND state = 'blocked' LIMIT 1"),
     taskInsert: db.prepare(`INSERT INTO tasks (id, turtle_id, title, message, state, created, run_id, step_key, session)
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)`),
     taskHandoff: db.prepare('UPDATE tasks SET handoff = ? WHERE id = ?'),
@@ -120,7 +131,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   class WorkflowError extends T.TurtleError {}
   const rid = (p, n) => p + crypto.randomBytes(n).toString('hex');
   const turtleName = (id) => (id ? (tt.get.get(id) || {}).name || 'a deleted turtle' : 'you');
-  const stepsOf = (row) => JSON.parse(row.steps).map((x) => ({ kind: 'turtle', talk_to: [], ...x }));
+  // Steps as stored, with `after` and a place filled in (a missing `after` means "after the step before it": ADR 0031)
+  const stepsOf = (row) => G.place(G.normalize(JSON.parse(row.steps).map((x) => ({ kind: 'turtle', talk_to: [], ...x }))));
   const turtleSteps = (steps) => steps.filter((x) => x.kind !== 'approval');
   const prio = (run) => (run && run.source === 'trigger' ? 1 : 0);   // launch queue: the person's work goes first
 
@@ -134,18 +146,30 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     const description = String(b.description || '').slice(0, 2000);
     const raw = Array.isArray(b.steps) ? b.steps : [];
     if (!raw.length || raw.length > MAX_STEPS) throw new WorkflowError(`A workflow has 1 to ${MAX_STEPS} steps.`);
-    const keys = new Set(), turtles = new Set();
-    const steps = raw.map((x, i) => {
-      const n = i + 1;
+    if (raw.some((x) => !x || typeof x !== 'object')) throw new WorkflowError('Each step is an object.');
+    // Keys: a missing, malformed or repeated key gets a new one; what other steps say about it follows it
+    const keys = new Set(), rename = new Map(), turtles = new Set();
+    const given = raw.map((x, i) => {
       let key = String(x.key || '');
-      if (!KEY_RE.test(key) || keys.has(key)) { key = `s${n}`; for (let k = n; keys.has(key); k++) key = `s${k + 100}`; }
+      if (!KEY_RE.test(key) || keys.has(key)) { key = `s${i + 1}`; for (let k = i + 1; keys.has(key); k++) key = `s${k + 100}`; }
       keys.add(key);
+      if (x.key != null && !rename.has(String(x.key))) rename.set(String(x.key), key);
+      return key;
+    });
+    const ref = (k) => (rename.has(String(k)) ? rename.get(String(k)) : String(k));
+    // A missing `after` means "after the step before it" (ADR 0031), so a plain list is a line
+    const afterOf = (x, i) => (Array.isArray(x.after) ? x.after.map(ref) : x.after == null ? (i ? [given[i - 1]] : []) : null);
+    const label = (key) => { const i = given.indexOf(key); return `Step ${i + 1}`; };
+    let steps = raw.map((x, i) => {
+      const n = i + 1, key = given[i];
+      const after = afterOf(x, i);
+      if (!after) throw new WorkflowError(`Step ${n}: "after" is a list of step keys.`);
+      const place = G.hasPos(x) ? { x: G.snap(x.x), y: G.snap(x.y) } : {};
       if (x.kind === 'approval') {   // you approve before the run goes on (at the end: approve and merge)
-        if (i === 0) throw new WorkflowError('Step 1: an approval needs something to approve; put it after a turtle step.');
         const title = String(x.title || '').trim() || 'Your approval';
         if (title.length > 80) throw new WorkflowError(`Step ${n}: the step name is up to 80 characters.`);
         return { key, kind: 'approval', turtle_id: null, title, instructions: String(x.instructions || '').slice(0, 2000),
-          repos: [], read_only: false, tools: [], rework_to: null, max_rounds: DEFAULT_ROUNDS, talk_to: [] };
+          repos: [], read_only: false, tools: [], rework_to: null, max_rounds: DEFAULT_ROUNDS, talk_to: [], after, ...place };
       }
       const tu = tt.get.get(String(x.turtle_id || ''));
       if (!tu) throw new WorkflowError(`Step ${n}: choose a turtle.`);
@@ -166,20 +190,25 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new WorkflowError(`Step ${n}: rounds 1 to ${MAX_ROUNDS}.`);
       return { key, kind: 'turtle', turtle_id: tu.id, title, instructions, repos, read_only: x.read_only === true, tools,
         rework_to: x.rework_to ? String(x.rework_to) : null, max_rounds: maxRounds,
-        talk_to: [...new Set((Array.isArray(x.talk_to) ? x.talk_to : []).map(String))] };
+        talk_to: [...new Set((Array.isArray(x.talk_to) ? x.talk_to : []).map(String))], after, ...place };
     });
     if (!turtleSteps(steps).length) throw new WorkflowError('A workflow needs at least one turtle step.');
-    // Work can only be sent back to an earlier step (keys are matched after all keys are known)
-    steps.forEach((st, i) => {
-      // "Can message" narrows who this turtle may message (empty: every turtle in the run)
-      st.talk_to = st.talk_to.map((k) => steps.find((x) => x.key === k || (x.turtle_id && x.turtle_id === k)))
+    steps.forEach((st) => {
+      // "Can message" narrows who this turtle may message (empty: every turtle in the run); a key or a turtle id
+      st.talk_to = st.talk_to.map((k) => steps.find((x) => x.key === ref(k) || (x.turtle_id && x.turtle_id === k)))
         .filter((x) => x && x.kind === 'turtle' && x.key !== st.key).map((x) => x.key);
       if (!st.rework_to) return;
-      const j = steps.findIndex((x) => x.key === st.rework_to || x.turtle_id === st.rework_to);
-      if (j < 0 || j >= i) throw new WorkflowError(`Step ${i + 1}: work can only be sent back to an earlier step.`);
-      if (steps[j].kind === 'approval') throw new WorkflowError(`Step ${i + 1}: work can only be sent back to a turtle step.`);
-      st.rework_to = steps[j].key;
+      const t = steps.find((x) => x.key === ref(st.rework_to) || (x.turtle_id && x.turtle_id === st.rework_to));
+      if (!t) throw new WorkflowError(`${label(st.key)}: work can only be sent back to an earlier step.`);
+      if (t.kind === 'approval') throw new WorkflowError(`${label(st.key)}: work can only be sent back to a turtle step.`);
+      st.rework_to = t.key;
     });
+    // The shape: no loops, approvals after something, send back only upstream, at most 4 working at once
+    const named = (k) => { const st = steps.find((x) => x.key === k); return st ? `${label(k)} (${st.title})` : k; };
+    const bad = G.problems(steps, named);
+    if (bad.length) throw new WorkflowError(bad[0].key ? `${named(bad[0].key)}: ${bad[0].text}.` : `${bad[0].text[0].toUpperCase()}${bad[0].text.slice(1)}.`);
+    const order = G.order(steps);
+    steps = G.place(order.map((k) => steps.find((x) => x.key === k)));   // saved in run order, each with a place
     return { name, description, steps };
   }
 
@@ -194,8 +223,18 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
     const nid = rid('w-', 4);
     s.wfInsert.run(nid, w.name, w.description, JSON.stringify(w.steps), now, now);
-    ev('workflow', `Created the workflow ${w.name} (${w.steps.map((x) => x.kind === 'approval' ? 'your approval' : turtleName(x.turtle_id)).join(' → ')})`);
+    ev('workflow', `Created the workflow ${w.name} (${w.steps.map((x) => x.kind === 'approval' ? 'your approval' : turtleName(x.turtle_id)).join(', ')})`);
     return nid;
+  }
+
+  // A copy, "Name (copy)". Its turtles stay the same (a turtle can be in several workflows; one run at a time).
+  function duplicate(id) {
+    const w = s.wfGet.get(id);
+    if (!w) throw new WorkflowError('No such workflow.', 404);
+    const base = `${w.name.slice(0, 52)} (copy)`;
+    let name = base;
+    for (let i = 2; s.wfByName.get(name); i++) name = `${w.name.slice(0, 48)} (copy ${i})`;
+    return save({ name, description: w.description, steps: stepsOf(w) });
   }
 
   function remove(id) {
@@ -277,6 +316,146 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
 
   // ---------- runs ----------
+  // A run's changes go one at a time (ADR 0031): two reports arriving together can't overwrite each other's progress.
+  // Only the entry points below take this turn; what they call must never take it again.
+  const locks = new Map();
+  function withRun(id, fn) {
+    const prev = locks.get(id) || Promise.resolve();
+    const next = prev.then(() => fn());
+    const tail = next.catch(() => {});
+    locks.set(id, tail);
+    tail.then(() => { if (locks.get(id) === tail) locks.delete(id); });
+    return next;
+  }
+
+  // Progress per step: { key: { state: waiting|active|approval|done|failed, out?, redo?, gate?, why? } }
+  // - out: what a finished step hands on ({ key, from, report, handoff }, or for an approval { …, inputs })
+  // - redo: a step sent back (or retried) starts with this instead of the hand-offs before it
+  // - gate: an approval step waiting for you ({ title, inputs, opened })
+  function progressOf(run) {
+    const steps = stepsOf(run);
+    const p = run.progress ? JSON.parse(run.progress) : legacyProgress(run, steps);
+    for (const st of steps) if (!p[st.key]) p[st.key] = { state: 'waiting' };
+    return p;
+  }
+  // A run started before ADR 0031 kept only its current step: the rest is read from that and its tasks
+  function legacyProgress(run, steps) {
+    const p = {}, tasks = s.tasksOfRun.all(run.id);
+    const gate = run.gate ? JSON.parse(run.gate) : null;
+    const stepGate = gate && gate.kind === 'step' && run.state === 'approval';
+    const outOf = (st) => {
+      const k = tasks.filter((x) => x.step_key === st.key && x.state === 'done').pop();
+      if (k) return { key: st.key, from: turtleName(k.turtle_id), report: k.report || '', handoff: k.handoff ? JSON.parse(k.handoff) : null };
+      return st.kind === 'approval' ? { key: st.key, from: 'the person', report: 'Approved.', inputs: [] } : null;
+    };
+    const cur = stepGate ? gate.idx : run.current || 0;
+    const allDone = run.state === 'done' || (gate && gate.kind === 'final');
+    steps.forEach((st, i) => {
+      if (allDone || i < cur) p[st.key] = { state: 'done', out: outOf(st) };
+      else if (i > cur) p[st.key] = { state: 'waiting' };
+      else if (stepGate) p[st.key] = { state: 'approval', gate: { title: gate.title, opened: gate.opened,
+        inputs: [{ key: gate.code ? gate.code.step_key : i ? steps[i - 1].key : null, from: gate.from, report: gate.report || '',
+          handoff: gate.handoff || (gate.code ? { repo: gate.code.repo, branch: gate.code.branch, commit: gate.code.commit } : null) }] } };
+      else if (tasks.some((k) => k.step_key === st.key && ACTIVE.includes(k.state))) p[st.key] = { state: 'active' };
+      else if (run.state === 'paused') p[st.key] = { state: 'failed', why: run.pause_reason === 'rounds' ? 'rounds' : 'failed' };
+      else p[st.key] = { state: ['cancelled', 'waiting', 'queued'].includes(run.state) ? 'waiting' : 'active' };
+    });
+    return p;
+  }
+  function saveProgress(runId, p) {
+    const run = s.runGet.get(runId), steps = stepsOf(run);
+    let cur = steps.findIndex((st) => ['active', 'approval', 'failed'].includes(p[st.key].state));
+    if (cur < 0) cur = Math.max(0, steps.map((st) => p[st.key].state).lastIndexOf('done'));
+    s.runProgress.run(JSON.stringify(p), cur, runId);
+    const g = run.gate ? JSON.parse(run.gate) : null;
+    if (g && g.kind === 'step') s.runSetGate.run(null, runId);   // an old step gate now lives in the progress
+  }
+  // Change a run's progress in one go: nothing can slip in between reading and writing it
+  function mutate(runId, fn) {
+    const run = s.runGet.get(runId);
+    const p = progressOf(run);
+    const r = fn(p, run, stepsOf(run));
+    saveProgress(runId, p);
+    return r;
+  }
+  // The final gate (approve and merge), or null. A step's gate lives in its progress.
+  function finalGate(run) {
+    const g = run.gate ? JSON.parse(run.gate) : null;
+    if (!g || g.kind === 'step') return null;
+    if (g.code && !Array.isArray(g.code)) g.code = [{ ...g.code, merged: g.merged || null }];   // a gate from before ADR 0031
+    return { ...g, code: g.code || [] };
+  }
+  // Running while a turtle step works; "waiting for your approval" when only your approvals are left
+  function settle(runId) {
+    const run = s.runGet.get(runId);
+    if (!run || !['running', 'approval'].includes(run.state)) return;
+    const p = progressOf(run), steps = stepsOf(run);
+    const working = steps.some((st) => p[st.key].state === 'active');
+    const asking = steps.some((st) => p[st.key].state === 'approval') || !!finalGate(run);
+    const want = working ? 'running' : asking ? 'approval' : run.state;
+    if (want !== run.state) s.runSetState.run(want, runId);
+  }
+
+  // What a finished step hands on: its report and hand-off; an approval passes on what it approved, with your note
+  const inputsOf = (out) => (!out ? [] : out.inputs ? [{ key: out.key, from: out.from, report: out.report, handoff: null }, ...out.inputs] : [out]);
+
+  // Steps that can start now: waiting with every step before them done (or sent back to), and room for one more turtle
+  // (at most 4 working at once). Marks them started; the caller then starts them.
+  function claimReady(p, steps) {
+    let room = G.MAX_PARALLEL - steps.filter((st) => st.kind === 'turtle' && p[st.key].state === 'active').length;
+    const out = [];
+    for (const st of steps) {
+      const e = p[st.key];
+      if (e.state !== 'waiting') continue;
+      if (!e.redo && !st.after.every((k) => p[k] && p[k].state === 'done')) continue;
+      if (st.kind === 'turtle') { if (room <= 0) continue; room--; }
+      const intro = e.redo || { kind: st.after.length ? 'handoff' : 'start', inputs: st.after.flatMap((k) => inputsOf(p[k].out)) };
+      p[st.key] = st.kind === 'approval' ? { state: 'approval', gate: { title: st.title, inputs: intro.inputs || [], opened: Date.now() } } : { state: 'active' };
+      out.push({ key: st.key, intro });
+    }
+    return out;
+  }
+  async function startMany(runId, starts) {
+    for (const x of starts) await startStep(s.runGet.get(runId), x.key, x.intro);
+    settle(runId);
+  }
+  // A step is done (or nothing is, on Continue): start whatever is ready now, then end the run if everything is done
+  async function advance(runId, key, out) {
+    const starts = mutate(runId, (p, run, steps) => {
+      if (key) p[key] = { state: 'done', out };
+      return run.state === 'paused' ? [] : claimReady(p, steps);
+    });
+    await startMany(runId, starts);
+    await maybeFinish(runId);
+  }
+  // Send work back: the target and the steps between it and `upto` (or, without `upto`, everything after the target)
+  // wait again; the target gets the work back first. Other branches are left alone (owner, 2026-12-14).
+  async function sendWorkBack(runId, target, upto, intro) {
+    const starts = mutate(runId, (p, run, steps) => {
+      const reset = upto ? G.between(steps, target, upto) : new Set([target, ...G.descendants(steps, target)]);
+      for (const k of reset) p[k] = { state: 'waiting' };
+      p[target] = { state: 'waiting', redo: intro };
+      return run.state === 'paused' ? [] : claimReady(p, steps);
+    });
+    await startMany(runId, starts);
+  }
+  async function maybeFinish(runId) {
+    const run = s.runGet.get(runId);
+    if (!run || !['running', 'approval'].includes(run.state) || finalGate(run)) return;
+    const p = progressOf(run), steps = stepsOf(run);
+    if (!steps.every((st) => p[st.key].state === 'done')) return;
+    const ends = steps.filter((st) => !steps.some((x) => x.after.includes(st.key))).map((st) => p[st.key].out).filter(Boolean);
+    const report = ends.map((o) => (ends.length > 1 ? `${o.from}: ${o.report}` : o.report)).join(' · ');
+    const from = ends.map((o) => o.from).join(', ');
+    const code = codeToMerge(run);
+    if (code.length) return openFinalGate(run, { from, report, code });
+    await finish(run, 'done', ends.length === 1 ? `${from}: ${report}` : report || 'All steps done');
+  }
+  async function failStep(runId, key, text, why = 'failed', extra = {}) {
+    mutate(runId, (p) => { p[key] = { state: 'failed', why, ...extra }; });
+    await pause(s.runGet.get(runId), why === 'rounds' ? 'rounds' : 'failed', text);
+  }
+
   async function startRun(workflowId, goal) {
     const w = s.wfGet.get(workflowId);
     if (!w) throw new WorkflowError('No such workflow.', 404);
@@ -291,7 +470,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
 
   // All of a run's turtles at once, or none: free means no task, no other run, and not running a session of its own
-  async function tryStart(run) {
+  function tryStart(run) { return withRun(run.id, () => tryStartNow(run)); }
+  async function tryStartNow(run) {
     const steps = stepsOf(run);
     const l = await sup({ op: 'list' });
     const busy = [];
@@ -313,7 +493,9 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
     s.runStart.run(Date.now(), run.id);
     for (const st of turtleSteps(steps)) s.memInsert.run(run.id, st.turtle_id, st.key, I.newTaskId());
-    await startStep(s.runGet.get(run.id), 0, { kind: 'start' });
+    // Every start step begins (ADR 0031)
+    const starts = mutate(run.id, (p, r, all) => { for (const st of all) p[st.key] = { state: 'waiting' }; return claimReady(p, all); });
+    await startMany(run.id, starts);
     return { waiting: [] };
   }
 
@@ -331,19 +513,36 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return out.join('\n');
   }
 
-  function stepMessage(run, idx, intro) {
-    const steps = stepsOf(run), st = steps[idx];
+  // Who works before a step, at the same time as it, and after it
+  function neighbours(steps, key) {
+    const before = G.ancestors(steps, key), after = G.descendants(steps, key);
+    const who = (st) => `step ${steps.indexOf(st) + 1} "${st.title}" (${st.kind === 'approval' ? 'the person approves' : turtleName(st.turtle_id)})`;
+    const pick = (f) => steps.filter((st) => st.key !== key && f(st)).map(who);
+    return { before: pick((x) => before.has(x.key)), after: pick((x) => after.has(x.key)),
+      same: pick((x) => x.kind === 'turtle' && !before.has(x.key) && !after.has(x.key)),
+      next: steps.filter((x) => x.after.includes(key)) };
+  }
+
+  function stepMessage(run, key, intro) {
+    const steps = stepsOf(run), idx = steps.findIndex((x) => x.key === key), st = steps[idx], nb = neighbours(steps, key);
     const lines = [`Workflow "${run.name}", step ${idx + 1} of ${steps.length}: ${st.title}`, '', `Goal of this run: ${run.goal}`];
     if (st.instructions.trim()) lines.push('', 'What to do in this step:', st.instructions.trim(),
       '', 'If the goal and these instructions conflict, ask the person first (bt-task blocked); don\'t choose one yourself.');
     if (intro.kind === 'handoff') {
-      const from = steps[intro.fromIdx];
-      lines.push('', `Hand-off from ${intro.from} (step ${intro.fromIdx + 1}: ${from.title}): ${intro.report}`);
-      // #40: so a later step can check the work kept to the earlier step's instructions, not only to the goal
-      if (from.instructions && from.instructions.trim()) {
-        const t = from.instructions.trim();
-        lines.push(`What step ${intro.fromIdx + 1} was asked to do: ${t.length > 1500 ? t.slice(0, 1500) + '…' : t}`);
+      const ins = intro.inputs || [];
+      for (const x of ins) {
+        const from = steps.find((y) => y.key === x.key), n = from ? steps.indexOf(from) + 1 : 0;
+        lines.push('', `Hand-off from ${x.from}${from ? ` (step ${n}: ${from.title})` : ''}: ${x.report}`);
+        // #40: so a later step can check the work kept to the earlier step's instructions, not only to the goal
+        if (from && from.kind === 'turtle' && from.instructions && from.instructions.trim()) {
+          const t = from.instructions.trim();
+          lines.push(`What step ${n} was asked to do: ${t.length > 1500 ? t.slice(0, 1500) + '…' : t}`);
+        }
+        const ho = handoffText(x.handoff);
+        if (ho) lines.push(ho);
       }
+      if (ins.filter((x) => x.handoff && x.handoff.repo).length > 1) lines.push('', 'You received code from more than one step. ' +
+        'If the goal needs one result, combining it is your job: merge their branches into a new branch of your own, check it, push it and hand that off.');
     }
     if (intro.kind === 'rework') lines.push('', `${intro.from} sent the work back (round ${intro.round} of ${intro.max}): ${intro.report}`,
       'Fix it, then hand off again with bt-task done (with the new commit, if it is code).');
@@ -351,30 +550,35 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       'Fix it, then hand off again with bt-task done (with the new commit, if it is code).');
     if (intro.kind === 'retry') lines.push('', `The person asked you to do this step again.${intro.note ? ` Their note: ${intro.note}` : ''}`);
     if (intro.kind === 'retry' && intro.previous) lines.push('', 'What you were given before:', intro.previous);
-    const ho = handoffText(intro.handoff);
-    if (ho) lines.push(ho);
-    const next = steps[idx + 1];
-    lines.push('', !next ? 'When this step is done: bt-task done "<summary>". This is the last step; if you hand off code, the person approves and merges its pull request.'
-      : next.kind === 'approval' ? 'When this step is done: bt-task done "<summary>" with your hand-off; the person looks at it and approves before the run goes on.'
-      : `When this step is done: bt-task done "<summary>" with a hand-off for ${turtleName(next.turtle_id)} (--repo/--branch/--commit for code you pushed, --file NAME for shared files).`);
+    if (intro.kind !== 'handoff') { const ho = handoffText(intro.handoff); if (ho) lines.push(ho); }
+    if (nb.same.length) lines.push('', `Working at the same time as you: ${nb.same.join('; ')}. Push only your own branch, never one they use.`);
+    const next = nb.next;
+    lines.push('', !next.length ? 'When this step is done: bt-task done "<summary>". This is the last step; if you hand off code, the person approves and merges its pull request.'
+      : next.every((x) => x.kind === 'approval') ? 'When this step is done: bt-task done "<summary>" with your hand-off; the person looks at it and approves before the run goes on.'
+      : `When this step is done: bt-task done "<summary>" with a hand-off for ${next.map((x) => (x.kind === 'approval' ? 'the person' : turtleName(x.turtle_id))).join(' and ')} (--repo/--branch/--commit for code you pushed, --file NAME for shared files).`);
     if (st.rework_to) {
-      const j = steps.findIndex((x) => x.key === st.rework_to);
-      lines.push(`If the work you received isn't right: bt-task rework "<exactly what must change>" sends it back to ${turtleName(steps[j].turtle_id)} (at most ${st.max_rounds} rounds; then the person decides).`);
+      const t = steps.find((x) => x.key === st.rework_to);
+      lines.push(`If the work you received isn't right: bt-task rework "<exactly what must change>" sends it back to ${turtleName(t.turtle_id)} (at most ${st.max_rounds} rounds; then the person decides).`);
     }
     lines.push('If you need the person: bt-task blocked "<what you need>". If it can\'t be done: bt-task failed "<why>".');
     return lines.join('\n');
   }
 
-  async function startStep(run, idx, intro) {
-    const st = stepsOf(run)[idx];
-    if (st.kind === 'approval') return openGate(run, { kind: 'step', idx, step_key: st.key, title: st.title, from: intro.from,
-      report: intro.report || '', handoff: intro.handoff || null });
+  // Start a step already marked active (or, for an approval, waiting for you) in the progress
+  async function startStep(run, key, intro) {
+    const steps = stepsOf(run), idx = steps.findIndex((x) => x.key === key), st = steps[idx];
+    if (st.kind === 'approval') {
+      const gate = progressOf(run)[key].gate || {};
+      const code = (gate.inputs || []).map((x) => x.handoff).filter((h) => h && h.repo);
+      ev('workflow', `${run.name} needs your approval at "${st.title}"${code.length ? `: ${code.map((c) => `${c.repo} ${c.branch} (${c.commit.slice(0, 10)})`).join(', ')}` : ''}`,
+        { level: 'attention' });
+      return { ok: true, gate: true };
+    }
     const mem = s.memGet.get(run.id, st.turtle_id);
     const taskId = I.newTaskId();
     const title = `${run.name}: ${st.title}`.slice(0, 120);
-    s.taskInsert.run(taskId, st.turtle_id, title, stepMessage(run, idx, intro), Date.now(), run.id, st.key, mem.session);
-    s.runCurrent.run(idx, run.id);
-    ev('workflow', `${run.name}: step ${idx + 1} "${st.title}" ${intro.kind === 'rework' ? 'goes back' : 'goes'} to ${turtleName(st.turtle_id)}`,
+    s.taskInsert.run(taskId, st.turtle_id, title, stepMessage(run, key, intro), Date.now(), run.id, st.key, mem.session);
+    ev('workflow', `${run.name}: step ${idx + 1} "${st.title}" ${['rework', 'owner'].includes(intro.kind) ? 'goes back' : 'goes'} to ${turtleName(st.turtle_id)}`,
       { turtle_id: st.turtle_id, task_id: taskId });
     return deliverStep(tt.taskGet.get(taskId));
   }
@@ -395,15 +599,16 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       s.memSetInstance.run(iid, run.id, tu.id);
     }
     const steps = stepsOf(run);
-    const me = steps.findIndex((x) => x.turtle_id === tu.id), st = steps[me];
+    const me = steps.findIndex((x) => x.turtle_id === tu.id), st = steps[me], nb = neighbours(steps, st.key);
     const back = steps.filter((x) => x.rework_to === st.key).map((x) => turtleName(x.turtle_id));
     const rework = [
       st.rework_to ? `If the work you received isn't right, send it back: bt-task rework "<exactly what must change>" (to ${turtleName(steps.find((x) => x.key === st.rework_to).turtle_id)}).` : '',
       back.length ? `${back.join(' and ')} may send your work back with what must change; it arrives here as your next task.` : '',
     ].filter(Boolean).join(' ');
+    const num = (k) => steps.findIndex((y) => y.key === k) + 1;
     return { instance: iid, repos: st.repos, read_only: st.read_only, tools: st.tools,
-      workflow: { name: run.name, me: me + 1, peers: peersOf(run.id, tu.id), rework,
-        steps: steps.map((x, i) => ({ n: i + 1, title: x.title, turtle: x.kind === 'approval' ? 'the person approves' : turtleName(x.turtle_id) })) } };
+      workflow: { name: run.name, me: me + 1, peers: peersOf(run.id, tu.id), rework, before: nb.before, same: nb.same, after: nb.after,
+        steps: steps.map((x, i) => ({ n: i + 1, title: x.title, turtle: x.kind === 'approval' ? 'the person approves' : turtleName(x.turtle_id), after: x.after.map(num) })) } };
   }
 
   const resumeNote = (run, task) => `Box Turtle: your turtle was restarted while you were working on "${task.title}" in the workflow "${run.name}". ` +
@@ -438,7 +643,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
     let ctx;
     try { ctx = await launchCtx(run, tu, mem); } catch (e) {
-      await pause(run, 'failed', `${tu.name} couldn't start "${task.title}": ${e.message}`);
+      await failStep(run.id, task.step_key, `${tu.name} couldn't start "${task.title}": ${e.message}`);
       return { ok: false, error: e.message };
     }
     tt.taskState.run('starting', null, task.id);
@@ -459,7 +664,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       return { ok: true, queued: true, reason: r.reason, message: r.error };
     }
     tt.taskState.run(task.delivered ? 'interrupted' : 'queued', `Couldn't start: ${r.error}`, task.id);
-    await pause(run, 'failed', `${tu.name} couldn't start "${task.title}": ${r.error}`);
+    await failStep(run.id, task.step_key, `${tu.name} couldn't start "${task.title}": ${r.error}`);
     return r;
   }
 
@@ -491,10 +696,12 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
 
   // A report from a step (bt-task), already matched to its task by turtles.js
-  async function onReport(task, e) {
+  function onReport(task, e) { return withRun(task.run_id, () => reportNow(task, e)); }
+  async function reportNow(task, e) {
     const run = s.runGet.get(task.run_id);
     if (!run || !LIVE.includes(run.state)) return;
     const steps = stepsOf(run), idx = steps.findIndex((x) => x.key === task.step_key), st = steps[idx];
+    if (!st) return;
     const name = turtleName(task.turtle_id);
     if (e.handoff) s.taskHandoff.run(JSON.stringify(e.handoff), task.id);
     if (e.state === 'blocked') {
@@ -507,129 +714,218 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     tt.setDone.run(Date.now(), task.turtle_id);
     if (e.state === 'done') {
       ev('task', `${name} finished step ${idx + 1} "${st.title}": ${e.message}`, { turtle_id: task.turtle_id, task_id: task.id });
-      if (idx + 1 < steps.length) await startStep(run, idx + 1, { kind: 'handoff', from: name, fromIdx: idx, report: e.message, handoff: e.handoff });
-      else if (latestCode(run.id)) await openGate(run, { kind: 'final', idx: steps.length, title: 'Approve and merge', from: name, report: e.message, handoff: e.handoff || null });
-      else await finish(run, 'done', `${name}: ${e.message}`);
-    } else if (e.state === 'rework') {
-      const target = st.rework_to ? steps.findIndex((x) => x.key === st.rework_to) : -1;
+      return advance(run.id, st.key, { key: st.key, from: name, report: e.message, handoff: e.handoff || null });
+    }
+    if (e.state === 'rework') {
       const rounds = JSON.parse(run.rounds || '{}');
       const n = (rounds[st.key] || 0) + 1;
-      if (target < 0) return pause(run, 'failed', `${name} sent the work back, but step ${idx + 1} has no step to send it to: ${e.message}`);
-      if (n > st.max_rounds) return pause(run, 'rounds', `${name} sent the work back again after ${st.max_rounds} round${st.max_rounds === 1 ? '' : 's'}: ${e.message}`);
+      const target = st.rework_to ? steps.find((x) => x.key === st.rework_to) : null;
+      const out = { key: st.key, from: name, report: e.message, handoff: e.handoff || null };
+      if (!target) return failStep(run.id, st.key, `${name} sent the work back, but step ${idx + 1} has no step to send it to: ${e.message}`);
+      if (n > st.max_rounds) return failStep(run.id, st.key, `${name} sent the work back again after ${st.max_rounds} round${st.max_rounds === 1 ? '' : 's'}: ${e.message}`, 'rounds', { out });
       rounds[st.key] = n;
       s.runRounds.run(JSON.stringify(rounds), run.id);
-      ev('workflow', `${name} sent the work back to ${turtleName(steps[target].turtle_id)} (round ${n} of ${st.max_rounds}): ${e.message}`,
+      ev('workflow', `${name} sent the work back to ${turtleName(target.turtle_id)} (round ${n} of ${st.max_rounds}): ${e.message}`,
         { turtle_id: task.turtle_id, task_id: task.id });
-      await startStep(s.runGet.get(run.id), target, { kind: 'rework', from: name, report: e.message, handoff: e.handoff, round: n, max: st.max_rounds });
-    } else {
-      ev('task', `${name} couldn't do "${task.title}": ${e.message}`, { level: 'problem', turtle_id: task.turtle_id, task_id: task.id });
-      await pause(run, 'failed', `${name} couldn't do step ${idx + 1} "${st.title}": ${e.message}`);
+      return sendWorkBack(run.id, target.key, st.key, { kind: 'rework', from: name, report: e.message, handoff: e.handoff, round: n, max: st.max_rounds });
     }
+    ev('task', `${name} couldn't do "${task.title}": ${e.message}`, { level: 'problem', turtle_id: task.turtle_id, task_id: task.id });
+    return failStep(run.id, st.key, `${name} couldn't do step ${idx + 1} "${st.title}": ${e.message}`);
   }
 
-  // ---------- the approval gate (#11, D6) ----------
-  // The newest code hand-off in a run: what a merge would put into main, and the commit the turtles tested
-  function latestCode(runId) {
-    const withCode = s.tasksOfRun.all(runId).filter((k) => k.handoff && JSON.parse(k.handoff).repo);
-    if (!withCode.length) return null;
-    const k = withCode[withCode.length - 1], h = JSON.parse(k.handoff);
-    return { repo: h.repo, branch: h.branch, commit: h.commit, step_key: k.step_key, by: turtleName(k.turtle_id) };
+  // ---------- approvals (#11, D6; ADR 0031: one gate per approval step, and a final gate) ----------
+  // The code a final Approve would merge: each step's newest code hand-off, unless a step after it handed off code too
+  // (it carries it on: a tester handing on the same commit, or a step that combined branches). One per repo + branch.
+  function codeToMerge(run) {
+    const steps = stepsOf(run), newest = new Map();
+    for (const k of s.tasksOfRun.all(run.id)) if (k.handoff && JSON.parse(k.handoff).repo) newest.set(k.step_key, k);   // oldest first
+    const byBranch = new Map();
+    for (const [key, k] of newest) {
+      if (!steps.some((x) => x.key === key) || [...G.descendants(steps, key)].some((d) => newest.has(d))) continue;
+      const h = JSON.parse(k.handoff), id = `${h.repo}#${h.branch}`;
+      if (!byBranch.has(id) || byBranch.get(id).k.created <= k.created) byBranch.set(id, { k, h });
+    }
+    return [...byBranch.values()].sort((a, b) => a.k.created - b.k.created)
+      .map(({ k, h }) => ({ repo: h.repo, branch: h.branch, commit: h.commit, step_key: k.step_key, by: turtleName(k.turtle_id), merged: null }));
   }
-  async function openGate(run, g) {
-    const gate = { ...g, code: latestCode(run.id), opened: Date.now() };
+  async function openFinalGate(run, g) {
+    const gate = { kind: 'final', title: 'Approve and merge', from: g.from, report: g.report || '', code: g.code, opened: Date.now() };
     s.runGate.run('approval', JSON.stringify(gate), null, run.id);
     let url = null;   // the pull request, so Activity can open it (best effort: the gate works without it)
-    if (gate.code) try { const pr = await sup({ op: 'github_pr', repo: gate.code.repo, branch: gate.code.branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
-    ev('workflow', `${run.name} needs your approval${gate.code ? `: merge ${gate.code.repo} ${gate.code.branch} (tested at ${gate.code.commit.slice(0, 10)})` : ''}`,
+    if (gate.code.length === 1) try { const pr = await sup({ op: 'github_pr', repo: gate.code[0].repo, branch: gate.code[0].branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
+    ev('workflow', `${run.name} needs your approval: merge ${gate.code.map((c) => `${c.repo} ${c.branch} (tested at ${c.commit.slice(0, 10)})`).join(', ')}`,
       { level: 'attention', url });
     return { ok: true, gate: true };
   }
-  function gateOf(run) {
-    if (run.state !== 'approval' || !run.gate) throw new WorkflowError('This run is not waiting for your approval.');
-    return JSON.parse(run.gate);
+  // The gate you're answering: a step's (by key, or the only one open), else the final gate
+  function openGate(run, stepKey) {
+    if (!run || !LIVE.includes(run.state)) throw new WorkflowError('This run is not waiting for your approval.');
+    const p = progressOf(run), steps = stepsOf(run);
+    const open = steps.filter((st) => p[st.key].state === 'approval');
+    if (stepKey) {
+      const st = open.find((x) => x.key === stepKey);
+      if (!st) throw new WorkflowError('That step is not waiting for your approval.');
+      return { step: st, gate: p[st.key].gate || {} };
+    }
+    const fin = finalGate(run);
+    if (fin && run.state === 'approval') return { gate: fin };
+    if (open.length === 1) return { step: open[0], gate: p[open[0].key].gate || {} };
+    if (open.length > 1) throw new WorkflowError('More than one step is waiting for your approval: say which.');
+    throw new WorkflowError('This run is not waiting for your approval.');
   }
-  // Approve: mid-run, the run goes on; at the end, merge the tested commit's pull request (if there is code), then done
-  async function approve(runId, note) {
-    const run = s.runGet.get(runId), gate = gateOf(run || {}), steps = stepsOf(run);
+  // Approve: at a step, that branch goes on; at the end, merge the tested pull requests (if there is code), then done
+  function approve(runId, note, stepKey) { return withRun(runId, () => approveNow(runId, note, stepKey)); }
+  async function approveNow(runId, note, stepKey) {
+    const run = s.runGet.get(runId), g = openGate(run, stepKey);
     const n = String(note || '').trim().slice(0, 4000);
-    const last = gate.kind === 'final' || gate.idx >= steps.length - 1;
-    if (!last) {
-      s.runGate.run('running', null, null, run.id);
-      ev('workflow', `You approved ${run.name} at "${gate.title}"${n ? `: ${n}` : ''}`);
-      await startStep(s.runGet.get(run.id), gate.idx + 1, { kind: 'handoff', from: 'the person', fromIdx: gate.idx,
-        report: n ? `Approved. ${n}` : `Approved. ${gate.report}`, handoff: gate.handoff });
-      return { ok: true };
+    if (g.step) {
+      ev('workflow', `You approved ${run.name} at "${g.step.title}"${n ? `: ${n}` : ''}`);
+      const out = { key: g.step.key, from: 'the person', report: n ? `Approved. ${n}` : 'Approved.', inputs: g.gate.inputs || [] };
+      // The approval that ends the run, with code: it is the final gate too, so one Approve merges (as before ADR 0031)
+      const steps = stepsOf(run), p = progressOf(run);
+      const last = steps.every((st) => st.key === g.step.key || p[st.key].state === 'done');
+      const code = last ? codeToMerge(run) : [];
+      if (last && !code.length) for (const x of g.gate.inputs || []) {
+        if (x.handoff && x.handoff.repo) code.push({ repo: x.handoff.repo, branch: x.handoff.branch, commit: x.handoff.commit, step_key: x.key, by: x.from, merged: null });
+      }
+      if (!code.length) { await advance(run.id, g.step.key, out); return { ok: true }; }
+      mutate(run.id, (pp) => { pp[g.step.key] = { state: 'done', out }; });
+      const gate = { kind: 'final', title: 'Approve and merge', from: (g.gate.inputs || []).map((x) => x.from).join(', '),
+        report: (g.gate.inputs || []).map((x) => x.report).join(' · '), code, opened: Date.now() };
+      s.runGate.run('approval', JSON.stringify(gate), null, run.id);
+      return mergeAll(s.runGet.get(run.id), gate, n);
     }
-    if (!gate.code) {
-      await finish(run, 'done', `Approved by you${n ? `: ${n}` : ''}`);
-      return { ok: true };
-    }
-    const c = gate.code;
-    // A refused merge is recorded in Activity (D12) as well as shown to you; the run keeps waiting for your approval
-    let pr, m;
-    const refuse = (msg, code) => {
-      ev('workflow', `You approved ${run.name}, but it was not merged: ${msg}`, { level: 'problem', url: pr && pr.pr ? pr.pr.url : null });
-      return new WorkflowError(msg, code);
-    };
-    try { pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch }); } catch (e) { throw refuse(`GitHub couldn't be reached: ${e.message || e}`, 502); }
-    if (!pr.ok) throw refuse(`GitHub: ${pr.error}`, 502);
-    // Already merged on GitHub (for example by you, as an admin of a locked repository): approving closes the run as
-    // done, but only if what was merged is exactly the tested commit. Nothing more is merged.
-    if (pr.pr && pr.pr.state === 'merged') {
-      if (pr.pr.head_sha !== c.commit) throw refuse(`Pull request #${pr.pr.number} was merged on GitHub at ${pr.pr.head_sha.slice(0, 10)}, which wasn't tested (tested ${c.commit.slice(0, 10)}). Check main yourself, then Reject to close this run.`, 409);
-      s.runGate.run('approval', JSON.stringify({ ...gate, merged: { number: pr.pr.number, url: pr.pr.url, sha: c.commit, method: 'outside', outside: true, time: Date.now() } }), null, run.id);
-      await finish(s.runGet.get(run.id), 'done', `You approved; pull request #${pr.pr.number} was already merged on GitHub at the tested commit (${c.commit.slice(0, 10)})${n ? `. ${n}` : ''}`, pr.pr.url);
-      return { ok: true, already_merged: pr.pr.number, url: pr.pr.url };
-    }
-    if (!pr.pr || pr.pr.state !== 'open') throw refuse(`There is no open pull request from ${c.branch} in ${c.repo}. Send it back asking for one, or reject the run.`, 409);
-    if (pr.pr.head_sha !== c.commit) throw refuse(`The pull request changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
-    try { m = await sup({ op: 'github_merge', repo: c.repo, number: pr.pr.number, commit: c.commit }); } catch (e) { throw refuse(`GitHub couldn't be reached: ${e.message || e}`, 502); }
-    if (!m.ok) throw refuse(`GitHub didn't merge it: ${m.error}`, 409);
-    s.runGate.run('approval', JSON.stringify({ ...gate, merged: { number: m.number, url: m.url, sha: m.sha, method: m.method, time: Date.now() } }), null, run.id);
-    await finish(s.runGet.get(run.id), 'done', `You approved; merged pull request #${m.number} into ${pr.pr.base} (${c.commit.slice(0, 10)})${n ? `. ${n}` : ''}`, m.url);
-    return { ok: true, merged: m.number, url: m.url };
+    return mergeAll(run, g.gate, n);
   }
-  // Send back: to the step that made the code (or the turtle step before the gate), with your note; no round counted
-  async function sendBack(runId, note) {
-    const run = s.runGet.get(runId), gate = gateOf(run || {}), steps = stepsOf(run);
+  // Every pull request is checked before any is merged; then they are merged one by one. If GitHub refuses one, what
+  // merged stays merged (and shown), and the run keeps waiting: Approve again merges the rest.
+  async function mergeAll(run, gate, n) {
+    const code = gate.code;
+    if (!code.length) { await finish(run, 'done', `Approved by you${n ? `: ${n}` : ''}`); return { ok: true }; }
+    let link = null;
+    // A refused merge is recorded in Activity (D12) as well as shown to you
+    const refuse = (msg, status) => {
+      ev('workflow', `You approved ${run.name}, but it was not merged: ${msg}`, { level: 'problem', url: link });
+      return new WorkflowError(msg, status);
+    };
+    const save = () => s.runGate.run('approval', JSON.stringify({ ...gate, code }), null, run.id);
+    const where = (c) => (code.length > 1 ? `${c.repo} ${c.branch}: ` : '');
+    const todo = [];
+    for (const c of code) {
+      if (c.merged) continue;
+      let pr;
+      try { pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch }); } catch (e) { throw refuse(`${where(c)}GitHub couldn't be reached: ${e.message || e}`, 502); }
+      if (!pr.ok) throw refuse(`${where(c)}GitHub: ${pr.error}`, 502);
+      link = pr.pr ? pr.pr.url : link;
+      // Already merged on GitHub (for example by you, as an admin of a locked repository): it counts, but only if what
+      // was merged is exactly the tested commit. Nothing more is merged for it.
+      if (pr.pr && pr.pr.state === 'merged') {
+        if (pr.pr.head_sha !== c.commit) throw refuse(`${where(c)}Pull request #${pr.pr.number} was merged on GitHub at ${pr.pr.head_sha.slice(0, 10)}, which wasn't tested (tested ${c.commit.slice(0, 10)}). Check main yourself, then Reject to close this run.`, 409);
+        c.merged = { number: pr.pr.number, url: pr.pr.url, sha: c.commit, method: 'outside', outside: true, base: pr.pr.base, time: Date.now() };
+        continue;
+      }
+      if (!pr.pr || pr.pr.state !== 'open') throw refuse(`${where(c)}There is no open pull request from ${c.branch} in ${c.repo}. Send it back asking for one, or reject the run.`, 409);
+      if (pr.pr.head_sha !== c.commit) throw refuse(`${where(c)}The pull request changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
+      todo.push({ c, pr: pr.pr });
+    }
+    save();
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const busy = (m) => !m.ok && /one merge at a time/.test(m.error || '');
+    for (const [i, { c, pr }] of todo.entries()) {
+      if (i > 0) await pause(mergeGapMs);
+      const sofar = code.filter((x) => x.merged).map((x) => `#${x.merged.number}`);
+      const partly = sofar.length ? ` Merged so far: ${sofar.join(', ')}. Approve again to merge the rest.` : '';
+      let m;
+      try {
+        m = await sup({ op: 'github_merge', repo: c.repo, number: pr.number, commit: c.commit });
+        // Something else merged a moment ago (another run): wait once and try again
+        if (busy(m)) { await pause(mergeGapMs); m = await sup({ op: 'github_merge', repo: c.repo, number: pr.number, commit: c.commit }); }
+      } catch (e) { throw refuse(`${where(c)}GitHub couldn't be reached: ${e.message || e}.${partly}`, 502); }
+      if (!m.ok) throw refuse(`${where(c)}GitHub didn't merge it: ${m.error}${partly}`, 409);
+      c.merged = { number: m.number, url: m.url, sha: m.sha, method: m.method, base: pr.base, time: Date.now() };
+      save();
+    }
+    const fresh = s.runGet.get(run.id), extra = n ? `. ${n}` : '';
+    if (code.length === 1) {
+      const c = code[0], mm = c.merged;
+      if (mm.outside) {
+        await finish(fresh, 'done', `You approved; pull request #${mm.number} was already merged on GitHub at the tested commit (${c.commit.slice(0, 10)})${extra}`, mm.url);
+        return { ok: true, already_merged: mm.number, url: mm.url };
+      }
+      await finish(fresh, 'done', `You approved; merged pull request #${mm.number} into ${mm.base} (${c.commit.slice(0, 10)})${extra}`, mm.url);
+      return { ok: true, merged: mm.number, url: mm.url };
+    }
+    await finish(fresh, 'done', `You approved; ${code.map((c) => `pull request #${c.merged.number} (${c.repo} ${c.branch}, ${c.commit.slice(0, 10)}) ${c.merged.outside ? 'was already merged' : 'merged'}`).join('; ')}${extra}`, code[0].merged.url);
+    return { ok: true, merged: code.map((c) => c.merged.number) };
+  }
+  // Send back: to a turtle step before the gate, with your note; no round counted. At a step, by default the step whose
+  // code (else hand-off) it is; at the end, the step that handed off the code (choose one when there are several).
+  function sendBack(runId, note, stepKey, targetKey) { return withRun(runId, () => sendBackNow(runId, note, stepKey, targetKey)); }
+  async function sendBackNow(runId, note, stepKey, targetKey) {
+    const run = s.runGet.get(runId), g = openGate(run, stepKey), steps = stepsOf(run), p = progressOf(run);
     const n = String(note || '').trim().slice(0, 4000);
     if (!n) throw new WorkflowError('Say what must change, so the turtle knows what to fix.');
-    let target = gate.code ? steps.findIndex((x) => x.key === gate.code.step_key) : -1;
-    if (target < 0) for (let i = Math.min(gate.idx, steps.length) - 1; i >= 0; i--) if (steps[i].kind === 'turtle') { target = i; break; }
-    if (target < 0) throw new WorkflowError('There is no turtle step to send it back to.');
-    s.runGate.run('running', null, null, run.id);
-    ev('workflow', `You sent ${run.name} back to ${turtleName(steps[target].turtle_id)}: ${n}`, { turtle_id: steps[target].turtle_id });
-    await startStep(s.runGet.get(run.id), target, { kind: 'owner', report: n,
-      handoff: gate.code ? { repo: gate.code.repo, branch: gate.code.branch, commit: gate.code.commit } : gate.handoff });
+    const turtleKeys = steps.filter((x) => x.kind === 'turtle').map((x) => x.key);
+    let target = null, handoff = null;
+    if (g.step) {
+      const options = turtleKeys.filter((k) => G.descendants(steps, k).has(g.step.key));
+      const ins = (g.gate.inputs || []).filter((x) => x.key && options.includes(x.key));
+      const inp = ins.filter((x) => x.handoff && x.handoff.repo).pop() || ins[ins.length - 1];
+      target = targetKey ? options.find((k) => k === targetKey) : (inp ? inp.key : options[options.length - 1]);
+      if (targetKey && !target) throw new WorkflowError('Work can only be sent back to a turtle step before this approval.');
+      if (!target) throw new WorkflowError('There is no turtle step to send it back to.');
+      handoff = (ins.find((x) => x.key === target) || {}).handoff || (p[target].out || {}).handoff || (inp || {}).handoff || null;
+    } else {
+      const code = g.gate.code, open = code.filter((c) => !c.merged);
+      if (targetKey) {
+        target = turtleKeys.find((k) => k === targetKey);
+        if (!target) throw new WorkflowError('Work can only be sent back to a turtle step.');
+      } else {
+        if (open.length > 1) throw new WorkflowError('This run has more than one pull request: choose which step to send it back to.');
+        target = (open[0] || code[0] || {}).step_key || turtleKeys[turtleKeys.length - 1];
+      }
+      const c = code.find((x) => x.step_key === target) || (code.length === 1 ? code[0] : null);
+      handoff = c ? { repo: c.repo, branch: c.branch, commit: c.commit } : (p[target].out || {}).handoff || null;
+      s.runGate.run('running', null, null, run.id);
+    }
+    const tu = steps.find((x) => x.key === target).turtle_id;
+    ev('workflow', `You sent ${run.name} back to ${turtleName(tu)}: ${n}`, { turtle_id: tu });
+    await sendWorkBack(run.id, target, g.step ? g.step.key : null, { kind: 'owner', report: n, handoff });
     return { ok: true };
   }
-  async function reject(runId, note) {
-    const run = s.runGet.get(runId);
-    gateOf(run || {});
-    const n = String(note || '').trim().slice(0, 4000);
-    await finish(run, 'cancelled', `Rejected by you${n ? `: ${n}` : ''}`);
-    return { ok: true };
+  function reject(runId, note, stepKey) {
+    return withRun(runId, async () => {
+      const run = s.runGet.get(runId);
+      openGate(run, stepKey);
+      const n = String(note || '').trim().slice(0, 4000);
+      await finish(run, 'cancelled', `Rejected by you${n ? `: ${n}` : ''}`);
+      return { ok: true };
+    });
   }
   // You pause a run: its turtles stop (their steps resume where they were when you continue)
-  async function pauseByOwner(runId) {
-    const run = s.runGet.get(runId);
-    if (!run || run.state !== 'running') throw new WorkflowError('Only a running run can be paused.');
-    s.runState.run('paused', 'owner', 'Paused by you. Continue picks the work up where it was.', run.id);
-    ev('workflow', `You paused ${run.name}`);
-    const l = await sup({ op: 'list' });
-    for (const m of s.memOfRun.all(run.id)) {
-      const vm = (l.vms || []).find((v) => m.instance_id && v.instance === m.instance_id);
-      if (vm) await sup({ op: 'stop', id: vm.id });
-    }
-    return { ok: true };
+  function pauseByOwner(runId) {
+    return withRun(runId, async () => {
+      const run = s.runGet.get(runId);
+      if (!run || run.state !== 'running') throw new WorkflowError('Only a running run can be paused.');
+      s.runState.run('paused', 'owner', 'Paused by you. Continue picks the work up where it was.', run.id);
+      ev('workflow', `You paused ${run.name}`);
+      const l = await sup({ op: 'list' });
+      for (const m of s.memOfRun.all(run.id)) {
+        const vm = (l.vms || []).find((v) => m.instance_id && v.instance === m.instance_id);
+        if (vm) await sup({ op: 'stop', id: vm.id });
+      }
+      return { ok: true };
+    });
   }
 
   // A step's turtle stopped before reporting (stopped by you, the idle rule, or a crash): the run waits for you rather
-  // than restarting it on its own. Continue resumes the step in the same conversation.
+  // than restarting it on its own. Continue resumes the step in the same conversation. Other steps keep working.
   function onStepInterrupted(task, note) {
-    const run = s.runGet.get(task.run_id);
-    if (!run || run.state !== 'running') return;
-    pause(run, 'failed', `${turtleName(task.turtle_id)} stopped before finishing "${task.title}"${note ? ` (${note})` : ''}. Continue resumes it.`);
+    return withRun(task.run_id, async () => {
+      const run = s.runGet.get(task.run_id);
+      if (!run || run.state !== 'running') return;
+      await failStep(run.id, task.step_key, `${turtleName(task.turtle_id)} stopped before finishing "${task.title}"${note ? ` (${note})` : ''}. Continue resumes it.`, 'interrupted');
+    });
   }
 
   async function pause(run, reason, text) {
@@ -637,28 +933,36 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     ev('workflow', `${run.name} is paused for you: ${text}`, { level: 'attention' });
   }
 
-  // The person continues a paused run: retry the step, allow one more round, or allow more messages
-  async function resume(runId, note) {
+  // The person continues a paused run: steps that were working resume, failed steps go again (a send-back past its
+  // rounds gets one more round), more messages are allowed; then whatever is ready starts
+  function resume(runId, note) { return withRun(runId, () => resumeNow(runId, note)); }
+  async function resumeNow(runId, note) {
     const run = s.runGet.get(runId);
     if (!run || run.state !== 'paused') throw new WorkflowError('This run is not paused.');
-    const steps = stepsOf(run), tasks = s.tasksOfRun.all(run.id), last = tasks[tasks.length - 1];
+    const steps = stepsOf(run), tasks = s.tasksOfRun.all(run.id);
     const n = String(note || '').trim().slice(0, 4000);
     s.runState.run('running', null, null, run.id);
     ev('workflow', `${run.name} continues${n ? `: ${n}` : ''}`);
-    const fresh = s.runGet.get(run.id);
     if (run.pause_reason === 'messages') { s.runBudget.run(RUN_MESSAGES, run.id); return { ok: true }; }
-    const active = tasks.find((k) => ACTIVE.includes(k.state));
-    if (active) return deliverStep(active);
-    if (run.pause_reason === 'owner') return { ok: true };
-    if (run.pause_reason === 'rounds' && last && last.state === 'returned') {
-      const st = steps.find((x) => x.key === last.step_key);
-      const target = steps.findIndex((x) => x.key === st.rework_to);
-      const rounds = JSON.parse(run.rounds || '{}');
-      return startStep(fresh, target, { kind: 'rework', from: turtleName(last.turtle_id), report: last.report + (n ? `\nThe person adds: ${n}` : ''),
-        handoff: last.handoff ? JSON.parse(last.handoff) : null, round: (rounds[st.key] || 0) + 1, max: (rounds[st.key] || 0) + 1 });
+    const lastOf = (key) => tasks.filter((k) => k.step_key === key).pop();
+    const working = tasks.filter((k) => ACTIVE.includes(k.state) && k.state !== 'blocked');
+    mutate(run.id, (p) => { for (const k of tasks.filter((x) => ACTIVE.includes(x.state))) p[k.step_key] = { state: 'active' }; });
+    for (const k of working) await deliverStep(k);
+    const failed = mutate(run.id, (p) => steps.filter((st) => p[st.key].state === 'failed').map((st) => ({ st, e: p[st.key] })));
+    const rounds = JSON.parse(run.rounds || '{}');
+    for (const { st, e } of failed) {
+      const last = lastOf(st.key);
+      if (e.why === 'rounds' && st.rework_to) {
+        const out = e.out || (last ? { from: turtleName(last.turtle_id), report: last.report || '', handoff: last.handoff ? JSON.parse(last.handoff) : null } : {});
+        const r = (rounds[st.key] || 0) + 1;
+        await sendWorkBack(run.id, st.rework_to, st.key, { kind: 'rework', from: out.from, report: (out.report || '') + (n ? `\nThe person adds: ${n}` : ''),
+          handoff: out.handoff, round: r, max: r });
+      } else {
+        mutate(run.id, (p) => { p[st.key] = { state: 'waiting', redo: { kind: 'retry', note: n, previous: last ? last.message : '' } }; });
+      }
     }
-    const idx = last ? steps.findIndex((x) => x.key === last.step_key) : 0;
-    return startStep(fresh, Math.max(idx, 0), { kind: 'retry', note: n, previous: last ? last.message : '' });
+    await advance(run.id, null, null);
+    return { ok: true };
   }
 
   async function finish(run, state, note, url = null) {
@@ -680,11 +984,13 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       { level: 'info', url });
   }
 
-  async function cancel(runId) {
-    const run = s.runGet.get(runId);
-    if (!run || !['queued', 'waiting', ...LIVE].includes(run.state)) throw new WorkflowError('This run is not active.');
-    await finish(run, 'cancelled', run.state === 'queued' ? 'removed from the line by you' : 'cancelled by you');
-    return { ok: true };
+  function cancel(runId) {
+    return withRun(runId, async () => {
+      const run = s.runGet.get(runId);
+      if (!run || !['queued', 'waiting', ...LIVE].includes(run.state)) throw new WorkflowError('This run is not active.');
+      await finish(run, 'cancelled', run.state === 'queued' ? 'removed from the line by you' : 'cancelled by you');
+      return { ok: true };
+    });
   }
 
   // ---------- messages ----------
@@ -903,17 +1209,28 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   function stepView(w) {
     return stepsOf(w).map((x, i) => ({ ...x, n: i + 1, turtle_name: x.kind === 'approval' ? 'You' : turtleName(x.turtle_id) }));
   }
+  // A live run that needs you: paused, at its final gate, or with an approval step waiting
+  function needsYou(r) {
+    if (r.state === 'paused' || r.state === 'approval') return true;
+    if (r.state !== 'running') return false;
+    // An approval step waiting, or a step whose turtle stopped to ask you (or waits for the model service)
+    if (s.runAsks.get(r.id)) return true;
+    try { const p = progressOf(r); return Object.values(p).some((e) => e.state === 'approval'); } catch { return false; }
+  }
   function list() {
     const runs = s.runsRecent.all();
     return {
-      workflows: s.wfAll.all().map((w) => ({ id: w.id, name: w.name, description: w.description, steps: stepView(w),
-        active_run: (runs.find((r) => r.workflow_id === w.id && ['waiting', ...LIVE].includes(r.state)) || {}).id || null })),
+      workflows: s.wfAll.all().map((w) => {
+        const live = runs.find((r) => r.workflow_id === w.id && ['waiting', ...LIVE].includes(r.state));
+        return { id: w.id, name: w.name, description: w.description, steps: stepView(w), updated: w.updated,
+          active_run: live ? live.id : null, active_state: live ? live.state : null, needs_you: !!live && needsYou(live) };
+      }),
       runs: runs.map(runSummary),
     };
   }
   function runSummary(r) {
     return { id: r.id, workflow_id: r.workflow_id, name: r.name, goal: r.goal, state: r.state, current: r.current,
-      pause_reason: r.pause_reason, note: r.note, created: r.created, started: r.started, finished: r.finished,
+      pause_reason: r.pause_reason, note: r.note, created: r.created, started: r.started, finished: r.finished, needs_you: needsYou(r),
       steps: stepsOf(r).length, source: r.source || 'manual', trigger_id: r.trigger_id || null, issue: r.issue ? JSON.parse(r.issue) : null };
   }
   async function runView(id, redact) {
@@ -923,21 +1240,30 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     const l = await sup({ op: 'list' });
     const members = s.memOfRun.all(id);
     const rounds = JSON.parse(r.rounds || '{}');
-    let gate = r.gate ? JSON.parse(r.gate) : null;
-    if (gate && r.state === 'approval' && gate.code) {   // what you'd approve: the pull request as GitHub has it now
-      try {
-        const pr = await sup({ op: 'github_pr', repo: gate.code.repo, branch: gate.code.branch });
-        gate = { ...gate, pr: pr.ok ? pr.pr : null, pr_error: pr.ok ? null : pr.error };
-      } catch (e) { gate = { ...gate, pr: null, pr_error: String(e.message || e) }; }
+    const p = ['queued', 'waiting'].includes(r.state) && !r.progress ? {} : progressOf(r);
+    let gate = finalGate(r);
+    if (gate && r.state === 'approval') {   // what you'd approve: each pull request as GitHub has it now
+      const code = [];
+      for (const c of gate.code) {
+        if (c.merged) { code.push(c); continue; }
+        try {
+          const pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch });
+          code.push({ ...c, pr: pr.ok ? pr.pr : null, pr_error: pr.ok ? null : pr.error });
+        } catch (e) { code.push({ ...c, pr: null, pr_error: String(e.message || e) }); }
+      }
+      gate = { ...gate, code };
     }
     if (gate) gate = { ...gate, report: redact(gate.report || '') };
+    const redactInputs = (ins) => (ins || []).map((x) => ({ ...x, report: redact(x.report || '') }));
     return { ...runSummary(r), messages_n: r.messages_n, msg_budget: r.msg_budget, ws_deleted: !!r.ws_deleted, gate,
       steps: stepView(r).map((st) => {
         const mine = tasks.filter((k) => k.step_key === st.key);
         const last = mine[mine.length - 1];
         const mem = members.find((m) => m.turtle_id === st.turtle_id);
         const vm = mem && mem.instance_id ? (l.vms || []).find((v) => v.instance === mem.instance_id) : null;
-        return { ...st, rounds: rounds[st.key] || 0, vm: vm ? { id: vm.id, state: vm.state } : null,
+        const e = p[st.key] || { state: 'waiting' };
+        return { ...st, state: e.state, why: e.why || null, rounds: rounds[st.key] || 0, vm: vm ? { id: vm.id, state: vm.state } : null,
+          gate: e.state === 'approval' && e.gate ? { ...e.gate, inputs: redactInputs(e.gate.inputs) } : null,
           task: last ? { id: last.id, state: last.state, report: redact(last.report || ''), wait_kind: last.wait_kind || null, started: last.started, finished: last.finished,
             handoff: last.handoff ? JSON.parse(last.handoff) : null } : null, tasks_n: mine.length };
       }),
@@ -953,8 +1279,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { id: w.id, name: w.name, description: w.description, steps: stepView(w) };
   }
 
-  return { WorkflowError, check, list, get, save, remove, removeRun, addExample, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  return { WorkflowError, check, list, get, save, duplicate, remove, removeRun, addExample, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     enqueueAuto, advanceAuto, pauseAuto, automation, AUTO_MAX,
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
-    collectMessages, tick, cleanup, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS };
+    collectMessages, tick, cleanup, stepsOf, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS, MAX_PARALLEL: G.MAX_PARALLEL };
 };
