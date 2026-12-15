@@ -10,7 +10,7 @@ const QUEUE_REASONS = new Set(['no_slot', 'memory']);
 const DONE_GRACE_MS = 2 * 60 * 1000;   // a finished turtle stays up this long before it may give way to queued work
 const NAME_MAX = 60;
 
-module.exports = function turtles({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev = () => {} }) {
+module.exports = function turtles({ db, sup, P, M, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev = () => {} }) {
   db.exec(`
 CREATE TABLE IF NOT EXISTS turtles (id TEXT PRIMARY KEY, name TEXT NOT NULL, profile_id TEXT NOT NULL, instance_id TEXT,
   grp TEXT, created INTEGER, last_done INTEGER);
@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT', 'wait_kind TEXT']) {
     if (!taskCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`);
   }
+  // The turtle's own model choice (#44, ADR 0033): model_conn null = its profile's, else the default
+  const turtleCols = db.prepare('PRAGMA table_info(turtles)').all().map((c) => c.name);
+  for (const col of ['model_conn TEXT', 'model_id TEXT']) {
+    if (!turtleCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE turtles ADD COLUMN ${col}`);
+  }
   // priority (#25, ADR 0030): 0 = started by the person, 1 = for an automatic run; the person's work starts first
   if (!db.prepare('PRAGMA table_info(launch_queue)').all().some((c) => c.name === 'priority')) db.exec('ALTER TABLE launch_queue ADD COLUMN priority INTEGER DEFAULT 0');
   let W = null;   // workflows.js, set after both exist (runs reserve turtles, use their own workspaces and sessions)
@@ -47,6 +52,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     rename: db.prepare('UPDATE turtles SET name = ? WHERE id = ?'),
     setInstance: db.prepare('UPDATE turtles SET instance_id = ? WHERE id = ?'),
     setDone: db.prepare('UPDATE turtles SET last_done = ? WHERE id = ?'),
+    setModel: db.prepare('UPDATE turtles SET model_conn = ?, model_id = ? WHERE id = ?'),
     del: db.prepare('DELETE FROM turtles WHERE id = ?'),
     taskGet: db.prepare('SELECT * FROM tasks WHERE id = ?'),
     // The task a report is about: a workflow turtle's session can carry several tasks over time (steps, rework)
@@ -127,7 +133,12 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const instance = ctx ? ctx.instance : await ensureInstance(tu, prof);
     const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
     let repos = P.reposOf(prof), access = prof.github_access || 'write';
-    const settings = P.settingsOf(prof);
+    // The model (ADR 0033): a task's session keeps the choice it started with (Resume, recovery, a run's later steps)
+    const sel = M.forLaunch(tu, prof, assignment && assignment.id);
+    const bad = M.problem(sel);
+    if (bad) return { ok: false, reason: 'model', error: bad };
+    const settings = { ...P.settingsOf(prof), ...M.settingsFor(sel) };
+    delete settings.model_conn;
     if (ctx) {
       if (ctx.repos && ctx.repos.length) repos = repos.filter((r) => ctx.repos.includes(r));
       if (ctx.read_only) access = 'read';
@@ -385,7 +396,10 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot } : null,
       vm_state: vmState, queued: qd ? qd.reason : null, run: run ? { id: run.id, name: run.name, state: run.state } : null,
       task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, wait_kind: task.wait_kind || null, created: task.created,
-        started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null } : null };
+        started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null,
+        model: M.describe(M.pinned(task.session || task.id)) } : null,
+      model: M.describe(M.resolve(tu, q.profGet.get(tu.profile_id))),
+      model_own: tu.model_conn ? { conn: tu.model_conn, model: tu.model_id || '' } : null };
   }
   async function list() {
     const l = await sup({ op: 'list' });
@@ -398,7 +412,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const l = await sup({ op: 'list' });
     return { ...view(tu, l.vms || [], t.queued.all()), workspace_gb: (q.profGet.get(tu.profile_id) || {}).workspace_gb,
       tasks: t.history.all(id).map((k) => ({ id: k.id, title: k.title, message: k.message, state: k.state, report: k.report, wait_kind: k.wait_kind || null,
-        created: k.created, started: k.started, finished: k.finished, run_id: k.run_id || null })) };
+        created: k.created, started: k.started, finished: k.finished, run_id: k.run_id || null,
+        model: M.describe(M.pinned(k.session || k.id)) })) };
   }
   const nameForInstance = (instance) => { const tu = turtleByInstance(instance); return tu ? { id: tu.id, name: tu.name } : null; };
 
@@ -416,6 +431,15 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
 
   return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remove, list, detail, collectReports, vmEnded, reconcile, drain,
     setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
+    // The turtle's own model, or null to use its profile's (and the default). Applies from its next task.
+    setModel: (id, b) => {
+      const tu = t.get.get(id);
+      if (!tu) throw new TurtleError('No such turtle.', 404);
+      const sel = M.checkSel(b, true);
+      t.setModel.run(sel ? sel.conn : null, sel ? sel.model : null, id);
+      ev('turtle', sel ? `${tu.name} now uses ${M.label(sel)} (from its next task)` : `${tu.name} uses its profile's model again (from its next task)`, { turtle_id: id });
+      return { ok: true, model: M.describe(M.resolve(t.get.get(id), q.profGet.get(tu.profile_id))) };
+    },
     rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); const n = checkName(name, id); t.rename.run(n, id); ev('turtle', `Renamed ${tu.name} to ${n}`, { turtle_id: id }); return { ok: true }; },
     ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),
     nameForInstance, ACTIVE };

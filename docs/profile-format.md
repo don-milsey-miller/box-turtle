@@ -33,7 +33,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 | `role` | One line, up to 200 characters | First lines of the turtle's instructions |
 | `responsibilities`, `instructions`, `info_sources` | Text, up to 100,000 characters each | Sections of the turtle's instructions |
 | `agents_md` | Text | Pi's `AGENTS.md` (project rules) |
-| `model` | Empty (automatic) or a model id Pi knows, `[A-Za-z0-9._-]`, up to 80 | Pi's `defaultModel` (provider `openai`) |
+| `model` | Empty or a ChatGPT model id Pi knows, `[A-Za-z0-9._-]`, up to 80 | A model id makes it the profile's own choice on ChatGPT (Pi's `defaultModel`, provider `openai`). Empty: the profile uses the default model set in Box Turtle, which may be on another connection (ADR 0033) |
 | `thinking` | Empty or `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | Pi's `defaultThinkingLevel` |
 | `tools` | Any of `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi's `defaultTools` (shapes behaviour; not a security limit) |
 | `mem_mb` | 128–4096; a turtle starts only within the host's limit (2048 by default) | Turtle memory |

@@ -56,8 +56,8 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
     anyLive: db.prepare(`SELECT count(*) AS n FROM wf_runs WHERE state IN (${W.LIVE.map(() => '?').join(',')})`),
     anyTask: db.prepare(`SELECT count(*) AS n FROM tasks WHERE state IN (${T.ACTIVE.map(() => '?').join(',')})`),
     profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
-      agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   };
 
   // ---------- what a backup holds ----------
@@ -241,16 +241,16 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
       if (local) {
         const same = JSON.stringify(P.toExport(local, q.filesData.all(p.id))) === JSON.stringify(P.toExport(
           { ...local, name, role: f.role, responsibilities: f.responsibilities, instructions: f.instructions, info_sources: f.info_sources,
-            agents_md: f.agents_md, mem_mb: f.mem, workspace_gb: f.workspace_gb, model: f.model, thinking: f.thinking, tools: JSON.stringify(f.tools),
+            agents_md: f.agents_md, mem_mb: f.mem, workspace_gb: f.workspace_gb, model: f.model, model_conn: f.model_conn, thinking: f.thinking, tools: JSON.stringify(f.tools),
             github_repos: f.github_repos.join('\n'), github_access: f.github_access }, p.files));
         if (same) { plan.profiles.push({ id: p.id, name, change: 'unchanged', github: access }); continue; }
         q.profUpdate.run(name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
-          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, p.id);
+          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, f.model_conn, p.id);
         q.filesDeleteAll.run(p.id);
         plan.profiles.push({ id: p.id, name, change: 'replaced', github: access, was: { github: { repos: P.reposOf(local), access: local.github_access || '' } } });
       } else {
         s.profInsert.run(p.id, name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
-          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now);
+          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now, f.model_conn);
         plan.profiles.push({ id: p.id, name, change: 'added', github: access });
       }
       for (const file of p.files) q.fileUpsert.run(p.id, file.name, file.data, file.data.length);

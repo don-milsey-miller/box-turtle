@@ -13,7 +13,9 @@ const TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const DEFAULT_TOOLS = ['read', 'bash', 'edit', 'write'];
 const DEFAULT_MEM = 512;
 const DEFAULT_WORKSPACE_GB = 10;
-const MODEL_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const MODEL_RE = /^[A-Za-z0-9._-]{1,80}$/;                       // ChatGPT model ids
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;       // ids on an OpenAI-compatible connection (ADR 0033)
+const CONN_RE = /^c-[0-9a-f]{8}$/;
 const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const FILE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 const EXAMPLES_DIR = path.join(__dirname, 'examples');
@@ -23,9 +25,11 @@ class InputError extends Error {}
 function migrate(db) {
   const cols = () => db.prepare('PRAGMA table_info(profiles)').all().map((c) => c.name);
   for (const col of ['role TEXT', 'responsibilities TEXT', 'instructions TEXT', 'info_sources TEXT', 'model TEXT',
-    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT']) {
+    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT', 'model_conn TEXT']) {
     if (!cols().includes(col.split(' ')[0])) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
   }
+  // #44 (ADR 0033): a profile that named a ChatGPT model keeps it as its own choice; the others use the default
+  db.exec("UPDATE profiles SET model_conn = 'openai' WHERE model_conn IS NULL AND coalesce(model, '') <> ''");
   // Profiles from before #7: description becomes the role, the role prompt becomes the instructions
   db.exec(`UPDATE profiles SET role = coalesce(description, ''), instructions = coalesce(append_system, ''),
            kind = 'custom' WHERE kind IS NULL`);
@@ -46,8 +50,14 @@ function check(b) {
   if (!Number.isInteger(mem) || mem < 128 || mem > 4096) throw new InputError('Memory: 128 to 4096 MB.');
   const ws = b.workspace_gb == null || b.workspace_gb === '' ? DEFAULT_WORKSPACE_GB : Number(b.workspace_gb);
   if (!Number.isInteger(ws) || ws < 1 || ws > 50) throw new InputError('Workspace: 1 to 50 GB.');
-  const model = String(b.model || '').trim();
-  if (model && !MODEL_RE.test(model)) throw new InputError('Model: letters, digits, dots, dashes and underscores only.');
+  // The model (ADR 0033): model_conn null = use the default; "openai" = ChatGPT (empty model: automatic); a
+  // connection id needs a model. Without model_conn (version 1 files, older pages) a model means ChatGPT.
+  let model = String(b.model || '').trim();
+  let model_conn = b.model_conn === undefined ? (model ? 'openai' : null) : (b.model_conn ? String(b.model_conn) : null);
+  if (!model_conn) model = '';
+  else if (model_conn === 'openai') { if (model && !MODEL_RE.test(model)) throw new InputError('Model: letters, digits, dots, dashes and underscores only.'); }
+  else if (!CONN_RE.test(model_conn)) throw new InputError('Model: no such model connection.');
+  else if (!MODEL_ID_RE.test(model)) throw new InputError('Model: choose a model of the connection.');
   const thinking = String(b.thinking || '');
   if (thinking && !THINKING.includes(thinking)) throw new InputError(`Thinking: one of ${THINKING.join(', ')}.`);
   const tools = b.tools == null ? DEFAULT_TOOLS : b.tools;
@@ -57,7 +67,7 @@ function check(b) {
   if (repos.length > 20) throw new InputError('GitHub: at most 20 repositories per profile.');
   for (const r of repos) if (!REPO_RE.test(r)) throw new InputError(`GitHub: "${r}" is not owner/name.`);
   return {
-    name, mem, workspace_gb: ws, model, thinking, tools: TOOLS.filter((t) => tools.includes(t)),
+    name, mem, workspace_gb: ws, model, model_conn, thinking, tools: TOOLS.filter((t) => tools.includes(t)),
     role: text(b.role, MAX_ROLE, 'Role').trim(),
     responsibilities: text(b.responsibilities, MAX_TEXT, 'Responsibilities'),
     instructions: text(b.instructions, MAX_TEXT, 'Instructions'),
@@ -163,7 +173,7 @@ ${stepsLine(wf)}
 
 function settingsOf(row) {
   const tools = row.tools ? JSON.parse(row.tools) : DEFAULT_TOOLS;
-  return { model: row.model || '', thinking: row.thinking || '', tools };
+  return { model: row.model || '', model_conn: row.model_conn || null, thinking: row.thinking || '', tools };
 }
 
 // ---------- examples ----------

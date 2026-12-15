@@ -67,11 +67,11 @@ const q = {
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
   profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
-    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   profUpdate: db.prepare(`UPDATE profiles SET name = ?, description = ?, role = ?, responsibilities = ?, instructions = ?,
     info_sources = ?, agents_md = ?, mem_mb = ?, workspace_gb = ?, model = ?, thinking = ?, tools = ?, github_repos = ?,
-    github_access = ?, updated = ? WHERE id = ?`),
+    github_access = ?, updated = ?, model_conn = ? WHERE id = ?`),
   profByName: db.prepare('SELECT id FROM profiles WHERE lower(name) = lower(?)'),
   profByExample: db.prepare('SELECT id FROM profiles WHERE example_id = ?'),
   metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
@@ -102,7 +102,7 @@ function uniqueName(name) {
 function insertProfile(p, kind = 'custom', exampleId = null) {
   const id = newProfileId(p.name), now = Date.now();
   q.profInsert.run(id, p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
-    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now);
+    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now, p.model_conn);
   return id;
 }
 function insertFiles(id, files) { for (const f of files) q.fileUpsert.run(id, f.name, f.data, f.data.length); }
@@ -194,7 +194,10 @@ function tarNames(buf) {
 
 // ---------- turtles, tasks and the launch queue (turtles.js, ADR 0020) ----------
 const groupOf = (pid) => 'p-' + pid.slice(0, 38);
-const T = require('./turtles.js')({ db, sup, P, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev: E.ev });
+// Model connections and which model each turtle uses (models.js, ADR 0033)
+const M = require('./models.js')({ db, sup, q, ev: E.ev });
+setInterval(() => { try { M.prune(); } catch { /* next hour */ } }, 3600 * 1000);
+const T = require('./turtles.js')({ db, sup, P, M, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev: E.ev });
 
 // ---------- connections: record when their state changes ----------
 const connLast = {};
@@ -489,6 +492,24 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/cred') return send(res, 200, await sup({ op: 'cred_status' }));
     let m;
+    // ----- model connections and the default model (#44, ADR 0033) -----
+    if (req.method === 'GET' && url.pathname === '/api/models') {
+      const [conns, list] = await Promise.all([M.list(), sup({ op: 'list' })]);
+      return send(res, 200, { ok: true, default: M.describe({ ...M.getDefault(), source: 'default' }), connections: conns,
+        openai_models: list.models || [] });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/models/default') return send(res, 200, { ok: true, default: M.describe(M.setDefault(await readJson(req))) });
+    if (req.method === 'POST' && url.pathname === '/api/connections') return send(res, 200, { ok: true, connection: await M.put(await readJson(req)) });
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/connections\/(c-[0-9a-f]{8})(\/[a-z-]+)$/))) {
+      const id = m[1], sub = m[2], b = await readJson(req);
+      if (sub === '/update') return send(res, 200, { ok: true, connection: await M.put({ ...b, id }) });
+      if (sub === '/delete') return send(res, 200, await M.remove(id));
+      if (sub === '/discover') { const r = await M.discover(id); return send(res, r.ok ? 200 : 502, r); }
+      if (sub === '/models') return send(res, 200, { ok: true, model: M.addModel(id, b) });
+      if (sub === '/model-settings') return send(res, 200, { ok: true, model: M.setModelMeta(id, String(b.model || ''), b.meta) });
+      if (sub === '/model-delete') return send(res, 200, M.removeModel(id, String(b.model || '')));
+      return send(res, 404, { ok: false, error: 'not found' });
+    }
     // ----- backups (#14, ADR 0025) -----
     if (req.method === 'GET' && url.pathname === '/api/backup') return send(res, 200, { ok: true, ...(await B.status()) });
     if (req.method === 'POST' && url.pathname === '/api/backup/enable') {
@@ -515,6 +536,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readJson(req);
       const p = P.check(b);
       refuseBackupRepo(p);
+      if (p.model_conn && p.model_conn !== M.BUILTIN) M.checkSel({ conn: p.model_conn, model: p.model }, true);
       const now = Date.now();
       if (b.id) {
         const old = q.profGet.get(b.id);
@@ -524,7 +546,7 @@ const server = http.createServer(async (req, res) => {
         const need = approvalNeeded(old, p, b.approve_access);
         if (need) return send(res, 409, need);
         q.profUpdate.run(p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
-          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, b.id);
+          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, p.model_conn, b.id);
         const e = P.expansion(old, p);
         E.ev('profile', e.any ? `Changed the profile ${p.name}; you approved: ${P.describeExpansion(e, p.github_access).replace(/^This gives turtles from this profile /, '')}` : `Changed the profile ${p.name}`);
         return send(res, 200, { ok: true, id: b.id });
@@ -635,6 +657,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, r.ok ? 200 : 400, r);
       }
       if (sub === '/rename') return send(res, 200, T.rename(id, b.name));
+      if (sub === '/model') return send(res, 200, T.setModel(id, b));   // {conn, model}, or {conn: null} to inherit
       if (sub === '/delete') return send(res, 200, await T.remove(id));
       return send(res, 404, { ok: false, error: 'not found' });
     }
@@ -714,7 +737,7 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
-    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError || e instanceof B.BackupError ? e.status : 502;
+    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError || e instanceof B.BackupError || e instanceof M.ModelError ? e.status : 502;
     return send(res, status, { ok: false, error: String(e.message || e) });
   }
 });
