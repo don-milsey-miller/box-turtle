@@ -93,7 +93,8 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   model, workspace size, export, import, duplicate, delete.
 - **Model** (#44): one list. First "Use the default model (now: X)", then ChatGPT (Automatic and the model ids Pi
   knows), then each model server's models. A choice the connections no longer have shows as "missing" and can't
-  be saved.
+  be saved. A profile imported or restored with a model server this computer doesn't have shows "Not set up here:
+  <model> on <server>"; saving keeps it, and its turtles don't start until a server with that name is added (part 4).
 - Errors appear next to the field, in words that say how to fix them.
 - Save, **Save and start**, Cancel. Changes apply at the next start.
 
@@ -121,7 +122,7 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Workflow files** (built: #12): **Export** (in a workflow card's ⋯ menu) downloads a
   [workflow file](../workflow-format.md) with the profiles it uses. **Import…** checks a file and opens a review:
   the workflow, each step with its effective GitHub access and tools, the profiles and turtles it would add (New or
-  Uses yours), and any new GitHub access, which needs "I approve this access" before Import turns on. Nothing is saved
+  Uses yours), a profile's model server that isn't set up here, and any new GitHub access, which needs "I approve this access" before Import turns on. Nothing is saved
   before Import; nothing starts. **Draft with a coding agent…** takes an objective and writes a request (format,
   rules, your current profiles) to copy into your own coding agent. Box Turtle runs no AI and has no chat (D8).
 - **Design (the canvas)** has three parts. Left, a narrow palette: **Add a step** (**Turtle task**, **Your
@@ -220,7 +221,9 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Model servers** (#44, ADR 0033): a card for OpenAI-compatible servers (Ollama, vLLM, llama.cpp, hosted ones),
   under the OpenAI and GitHub cards. Each server is a sub-card: name, address, number of models, key set or not,
   streams at once, what uses it, and **Manage**. **Add a model server** is in the card and in the catalog (it can be
-  added more than once). Status: Connected (it has models), Action required (no models yet, or refreshing failed).
+  added more than once). Status: Connected (it has models), Action required (no models yet, refreshing failed, or
+  **Enter its API key**: restored from a backup that says it had one). Names are unique (case doesn't matter) and
+  "ChatGPT" is taken: files and backups name servers.
 - **Model server side panel:** name, base URL (the service root, like `http://127.0.0.1:11434`, or an API base
   ending in `/v1`), API key (optional; never shown again: "A key is set" with **Remove the key**), streams at once (0 =
   no limit; 1 suits a single local GPU or CPU). Changing the address needs the key again. Then **Models**:
@@ -270,7 +273,8 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Backups** (#14): Off/On/Needs attention; **Back up automatically** (daily if changed; disabled until the
   repository is ready, then on by default; turning it off is remembered until the backup app is disconnected); repository and last backup; the last failure and why; **Back up now**, **Restore…** (choose a
   version, Show what would change, then Restore this version: the button stays off until the shown preview matches
-  the choices), **Undo last restore**.
+  the choices), **Undo last restore**. The review lists **Model servers** (Added, with how many models and "without
+  a key"; or how many models changed), and the default model and turtles' own models under Settings.
 - **Default model** (#44): the model for every turtle whose profile and turtle have no model of their own. One
   list (ChatGPT, or a model on a model server), **Save**, and a line saying it applies from each turtle's next task.
   Starts as ChatGPT, automatic.

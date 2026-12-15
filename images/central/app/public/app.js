@@ -892,7 +892,7 @@ $('#profile-import-file').addEventListener('change', async (e) => {
       r = await fetch('/api/profiles/import', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data, approve_access: true }) }).then((x) => x.json());
     }
     if (!r.ok) throw new Error(r.error);
-    msg.textContent = `Imported "${r.name}".`;
+    msg.textContent = `Imported "${r.name}".${r.model_missing ? ` Its model is ${r.model_missing}, a model server that isn't set up here: add it on the Connections page, or choose another model for the profile.` : ''}`;
     await refreshProfiles();
     openProfile(r.id);
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
@@ -1312,10 +1312,13 @@ const CHANGE = { added: 'Added', replaced: 'Replaced', unchanged: 'Unchanged' };
 function planHtml(p) {
   const rows = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li><span class="badge ${x.change === 'unchanged' ? '' : 'warn'}">${CHANGE[x.change]}</span> ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
   const gh = (x) => x.github.repos.length ? `<br><span class="hint">GitHub: ${esc(x.github.access)} access to ${esc(x.github.repos.join(', '))}</span>` : '';
-  const changed = [...p.profiles, ...p.turtles, ...p.workflows].filter((x) => x.change !== 'unchanged').length + p.settings.length + p.removed.length;
+  const servers = p.servers || [];   // model servers (#44); older answers have none
+  const changed = [...p.profiles, ...p.turtles, ...p.workflows, ...servers].filter((x) => x.change !== 'unchanged').length + p.settings.length + p.removed.length;
+  const srv = (x) => (x.change === 'unchanged' ? '' : `<br><span class="hint">${x.change === 'added' ? `Added with ${plural(x.models, 'model')}, without a key` : `${plural(x.models, 'model')} added or changed`}${x.key_needed ? '. It had an API key: enter it again on the Connections page (backups never hold keys)' : ''}</span>`);
   const trig = (x) => x.triggers ? `<br><span class="hint">Triggers: ${[x.triggers.added && `${x.triggers.added} added`, x.triggers.changed && `${x.triggers.changed} changed`,
     x.triggers.removed && `${x.triggers.removed} removed`].filter(Boolean).join(', ')}${x.triggers.added || x.triggers.changed ? ' (they come back turned off)' : ''}</span>` : '';
   return `<h3>Profiles</h3>${rows(p.profiles, gh)}<h3>Turtles</h3>${rows(p.turtles)}<h3>Workflows</h3>${rows(p.workflows, trig)}
+    ${servers.length ? `<h3>Model servers</h3>${rows(servers, srv)}` : ''}
     <h3>Settings</h3>${p.settings.length ? `<ul>${p.settings.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="hint">No change.</p>'}
     ${p.removed.length ? `<h3>Removed</h3><ul>${p.removed.map((x) => `<li>${esc(x.type)} ${esc(x.name)}</li>`).join('')}</ul>` : ''}
     ${p.kept.length ? `<p class="hint">Kept (not in this backup): ${p.kept.map((x) => `${esc(x.type)} ${esc(x.name)}${x.why ? ` (${esc(x.why)})` : ''}`).join(', ')}</p>` : ''}

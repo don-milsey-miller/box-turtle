@@ -344,7 +344,8 @@ function importPlanHtml(p) {
   const tag = (x) => `<span class="badge ${x.action === 'create' ? 'warn' : ''}">${x.action === 'create' ? 'New' : 'Uses yours'}</span>`;
   const list = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li>${tag(x)} ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
   const prof = (x) => (x.renamed_from ? ` <span class="hint">(you already have a different "${esc(x.renamed_from)}")</span>` : '')
-    + (x.action === 'create' ? `<br><span class="hint">Tools: ${esc(x.tools.join(', '))}. GitHub: ${esc(ghText(x.repos, x.access))}</span>` : '');
+    + (x.action === 'create' ? `<br><span class="hint">Tools: ${esc(x.tools.join(', '))}. GitHub: ${esc(ghText(x.repos, x.access))}</span>` : '')
+    + (x.model_missing ? `<br><span class="hint">Model: ${esc(x.model_missing)}, a model server that isn't set up here. Its turtles won't start until you add that server (Connections) or choose another model.</span>` : '');
   const w = p.workflow;
   const afterText = (st) => (st.after && st.after.length && !(st.after.length === 1 && st.after[0] === st.n - 1) ? ` (after step ${st.after.join(' and ')})` : '');
   const steps = w.steps.map((st) => st.kind === 'approval'

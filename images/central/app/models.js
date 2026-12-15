@@ -66,9 +66,14 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
   created INTEGER);`);
   // The last refresh of a connection's model list: when, and what went wrong (for its status on the page)
   const connCols = db.prepare('PRAGMA table_info(connections)').all().map((c) => c.name);
-  for (const col of ['refreshed INTEGER', 'refresh_error TEXT']) if (!connCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE connections ADD COLUMN ${col}`);
+  // key_needed: restored from a backup that says it had an API key, which a backup never holds (part 4)
+  for (const col of ['refreshed INTEGER', 'refresh_error TEXT', 'key_needed INTEGER']) if (!connCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE connections ADD COLUMN ${col}`);
   const s = {
-    names: db.prepare('SELECT id, name, refreshed, refresh_error FROM connections'),
+    names: db.prepare('SELECT id, name, refreshed, refresh_error, key_needed FROM connections'),
+    keyNeeded: db.prepare('UPDATE connections SET key_needed = ? WHERE id = ?'),
+    restoreModel: db.prepare(`INSERT INTO conn_models (conn_id, model_id, source, listed, meta, added) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (conn_id, model_id) DO UPDATE SET meta = excluded.meta, status = CASE WHEN coalesce(meta, '') = coalesce(excluded.meta, '') THEN status ELSE 'untested' END`),
+    allModels: db.prepare('SELECT * FROM conn_models ORDER BY conn_id, model_id'),
     refreshed: db.prepare('UPDATE connections SET refreshed = ?, refresh_error = ? WHERE id = ?'),
     nameSet: db.prepare('INSERT INTO connections (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name'),
     nameDel: db.prepare('DELETE FROM connections WHERE id = ?'),
@@ -128,14 +133,40 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     if (!s.model.get(conn, model)) throw new ModelError(`${nameOf(conn)} has no model "${model}": refresh its models or add the model id on the Connections page.`);
     return { conn, model };
   }
-  const label = (sel) => (sel.conn === BUILTIN ? `ChatGPT, ${sel.model || 'automatic'}` : `${sel.model} on ${nameOf(sel.conn)}`);
+  const label = (sel) => (sel.conn === BUILTIN ? `ChatGPT, ${sel.model || 'automatic'}`
+    : !sel.conn && sel.wanted ? `${sel.model} on ${sel.wanted} (not set up here)` : `${sel.model} on ${nameOf(sel.conn)}`);
 
   // ---------- resolution ----------
   function resolve(tu, prof) {
     if (tu && tu.model_conn) return { conn: tu.model_conn, model: tu.model_id || '', source: 'turtle' };
     if (prof && prof.model_conn) return { conn: prof.model_conn, model: prof.model || '', source: 'profile' };
+    // A profile from a file or backup that named a model server this computer didn't have (part 4): it uses that
+    // server as soon as one with that name is added here; until then it can't start (never another model)
+    const w = wantedOf(prof);
+    if (w) {
+      const conn = idByName(w.connection);
+      return conn ? { conn, model: w.id, source: 'profile' } : { conn: null, wanted: w.connection, model: w.id, source: 'profile' };
+    }
     return { ...getDefault(), source: 'default' };
   }
+  // Profiles waiting for a server by name point at it once it exists (then a rename or removal treats them as users)
+  function adoptWanted() {
+    const rows = db.prepare("SELECT id, model_wanted FROM profiles WHERE model_conn IS NULL AND coalesce(model_wanted, '') <> ''").all();
+    for (const p of rows) {
+      const w = wantedOf(p), conn = w && idByName(w.connection);
+      if (conn) db.prepare('UPDATE profiles SET model_conn = ?, model = ?, model_wanted = NULL WHERE id = ?').run(conn, w.id, p.id);
+    }
+  }
+  function wantedOf(prof) {
+    if (!prof || !prof.model_wanted) return null;
+    try { const w = JSON.parse(prof.model_wanted); return w && typeof w.connection === 'string' ? w : null; } catch { return null; }
+  }
+  // Connections are matched across computers by name, as a person would (case doesn't matter)
+  const idByName = (name) => {
+    if (/^chatgpt$/i.test(String(name || '').trim())) return BUILTIN;
+    const x = s.names.all().find((c) => c.name.toLowerCase() === String(name || '').trim().toLowerCase());
+    return x ? x.id : null;
+  };
   // What a launch uses: the session's pinned choice if it has one, else the current one (pinned for a session)
   function forLaunch(tu, prof, session) {
     if (session) {
@@ -150,6 +181,7 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
   // Why this choice can't start a turtle, in words the person can act on (null: it can)
   function problem(sel) {
     if (sel.conn === BUILTIN) return null;
+    if (!sel.conn && sel.wanted) return `Its profile's model is ${sel.model} on a model server called "${sel.wanted}", which isn't set up on this computer. Add it on the Connections page (with that model), or choose another model for the profile.`;
     const where = { turtle: "this turtle's model", profile: "its profile's model", default: 'the default model (Settings)' }[sel.source] || 'its model';
     if (!s.names.all().some((x) => x.id === sel.conn)) return `The model connection of ${where} was removed. Choose another model there.`;
     if (!s.model.get(sel.conn, sel.model)) return `${nameOf(sel.conn)} has no model "${sel.model}" any more (${where}). Add it again on the Connections page or choose another model.`;
@@ -161,7 +193,8 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     const row = s.model.get(sel.conn, sel.model);
     return { connection: sel.conn, model: sel.model, model_meta: row && row.meta ? JSON.parse(row.meta) : {} };
   }
-  const describe = (sel) => (sel ? { conn: sel.conn, conn_name: nameOf(sel.conn), model: sel.model, source: sel.source || null, label: label(sel) } : null);
+  const describe = (sel) => (sel ? { conn: sel.conn, conn_name: sel.conn ? nameOf(sel.conn) : sel.wanted, model: sel.model, source: sel.source || null,
+    label: label(sel), missing: !sel.conn || undefined } : null);
 
   // ---------- connections ----------
   function rowView(r) {
@@ -203,17 +236,25 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     const known = new Set();
     for (const c of r.connections) { s.nameSet.run(c.id, c.name); known.add(c.id); }
     for (const x of s.names.all()) if (!known.has(x.id)) { s.nameDel.run(x.id); s.modelsDel.run(x.id); }   // removed on the host
+    adoptWanted();
     const mine = Object.fromEntries(s.names.all().map((x) => [x.id, x]));
+    for (const c of r.connections) if (c.key_set && mine[c.id].key_needed) { s.keyNeeded.run(0, c.id); mine[c.id].key_needed = 0; }
     return r.connections.map((c) => ({ ...c, models: s.models.all(c.id).map(rowView), used_by: usersOf(c.id),
-      refreshed: mine[c.id].refreshed || null, refresh_error: mine[c.id].refresh_error || null }));
+      refreshed: mine[c.id].refreshed || null, refresh_error: mine[c.id].refresh_error || null, key_needed: !!mine[c.id].key_needed }));
   }
   async function put(b) {
+    // Files and backups name servers, so a name means one server here (case doesn't matter)
+    const nm = String(b.name || '').trim().toLowerCase();
+    if (/^(chatgpt|openai)$/.test(nm)) throw new ModelError('That name is taken by the built-in ChatGPT connection: choose another.');
+    const same = s.names.all().find((x) => x.name.toLowerCase() === nm && x.id !== b.id);
+    if (nm && same) throw new ModelError(`There is already a model server called ${same.name}: choose another name.`);
     const body = { op: 'conn_put', id: b.id || null, name: b.name, base_url: b.base_url,
       max_streams: b.max_streams == null || b.max_streams === '' ? null : Number(b.max_streams) };
     if (typeof b.key === 'string') body.key = b.key;   // absent: keep; "": remove
     const r = await sup(body);
     if (!r.ok) throw new ModelError(r.error);
     s.nameSet.run(r.connection.id, r.connection.name);
+    adoptWanted();
     ev('connection', b.id ? `Changed the model connection ${r.connection.name}` : `Added the model connection ${r.connection.name} (${r.connection.base_url})`);
     return r.connection;
   }
@@ -273,8 +314,120 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     return { ok: true };
   }
 
+  // ---------- backups (part 4): servers by name, never keys ----------
+  const refOf = (conn, model) => ({ connection: nameOf(conn), id: model || '' });
+  async function backupDoc() {
+    const r = await sup({ op: 'conn_list' });
+    if (!r.ok) throw new ModelError("couldn't read the model servers from the host; try again", 502);
+    const byConn = {};
+    for (const m of s.allModels.all()) (byConn[m.conn_id] ||= []).push(m);
+    const servers = r.connections.slice().sort((a, b) => a.name.localeCompare(b.name)).map((c) => ({
+      name: c.name, base_url: c.base_url, max_streams: c.max_streams, key_set: !!c.key_set,
+      models: (byConn[c.id] || []).map((m) => ({ id: m.model_id, source: m.source, listed: !!m.listed, meta: m.meta ? JSON.parse(m.meta) : {} })) }));
+    const d = getDefault();
+    const turtles = db.prepare('SELECT id, model_conn, model_id FROM turtles WHERE model_conn IS NOT NULL ORDER BY id').all()
+      .map((t) => ({ id: t.id, model: refOf(t.model_conn, t.model_id) }));
+    return { servers, default: refOf(d.conn, d.model), turtles };
+  }
+  // Check a backup's models.json (as import checks a file); null: an older backup without one
+  function parseBackupDoc(d, ID_RE) {
+    if (d == null) return null;
+    const bad = (m) => { throw new ModelError(`models.json: ${m}`); };
+    if (typeof d !== 'object' || Array.isArray(d)) bad('expected an object.');
+    const ref = (r, where) => {
+      if (!r || typeof r !== 'object' || typeof r.connection !== 'string' || !r.connection.trim() || r.connection.length > 60 || typeof r.id !== 'string' || r.id.length > 200) bad(`${where}: bad model.`);
+      if (r.id && !(MODEL_ID_RE.test(r.id))) bad(`${where}: bad model id.`);
+      return { connection: r.connection.trim(), id: r.id };
+    };
+    const servers = (Array.isArray(d.servers) ? d.servers : []).slice(0, 50).map((x, i) => {
+      if (!x || typeof x.name !== 'string' || !x.name.trim() || x.name.length > 60 || /^chatgpt$|^openai$/i.test(x.name.trim())) bad(`server ${i + 1}: bad name.`);
+      if (typeof x.base_url !== 'string' || !/^https?:\/\//.test(x.base_url) || x.base_url.length > 500) bad(`${x.name}: bad address.`);
+      const ms = x.max_streams == null ? null : Number(x.max_streams);
+      if (ms != null && !(Number.isInteger(ms) && ms >= 0 && ms <= 16)) bad(`${x.name}: streams at once 0 to 16.`);
+      const models = (Array.isArray(x.models) ? x.models : []).slice(0, 1000).map((m) => {
+        if (!m || !MODEL_ID_RE.test(String(m.id || ''))) bad(`${x.name}: bad model id.`);
+        return { id: m.id, source: m.source === 'manual' ? 'manual' : 'discovered', listed: m.listed !== false, meta: checkMeta(m.meta || {}) };
+      });
+      return { name: x.name.trim(), base_url: x.base_url, max_streams: ms, key_set: x.key_set === true, models };
+    });
+    const turtles = (Array.isArray(d.turtles) ? d.turtles : []).map((t, i) => {
+      if (!t || !ID_RE.test(String(t.id || ''))) bad(`turtle ${i + 1}: bad id.`);
+      return { id: t.id, model: ref(t.model, `turtle ${t.id}`) };
+    });
+    return { servers, default: d.default == null ? null : ref(d.default, 'the default'), turtles };
+  }
+  // Before the database part of a restore: add the servers this computer doesn't have, on the host, without a key
+  async function restoreServers(doc) {
+    const added = [];
+    if (!doc) return added;
+    await list();
+    for (const x of doc.servers) {
+      if (idByName(x.name)) continue;
+      const r = await sup({ op: 'conn_put', id: null, name: x.name, base_url: x.base_url, max_streams: x.max_streams });
+      if (!r.ok) throw new ModelError(`Model server ${x.name}: ${r.error}`);
+      s.nameSet.run(r.connection.id, r.connection.name);
+      if (x.key_set) s.keyNeeded.run(1, r.connection.id);
+      added.push(x.name);
+    }
+    adoptWanted();
+    return added;
+  }
+  // The database part (inside the restore's transaction). Servers missing here (a preview) are reported, not added.
+  function applyBackup(doc, plan, turtleIds, added = []) {
+    if (!doc) return;
+    for (const x of doc.servers) {
+      const id = idByName(x.name);
+      if (!id) { plan.servers.push({ name: x.name, change: 'added', models: x.models.length, key_needed: x.key_set }); continue; }
+      let n = 0;
+      for (const m of x.models) {
+        const had = s.model.get(id, m.id);
+        const meta = JSON.stringify(m.meta);
+        if (had && (had.meta || '{}') === meta) continue;
+        s.restoreModel.run(id, m.id, m.source, m.listed ? 1 : 0, meta, Date.now());
+        n++;
+      }
+      plan.servers.push({ name: x.name, change: added.includes(x.name) ? 'added' : n ? 'replaced' : 'unchanged', models: added.includes(x.name) ? x.models.length : n,
+        key_needed: !!(s.names.all().find((c) => c.id === id) || {}).key_needed });
+    }
+    // A preview: servers the restore will add don't exist yet; what uses them is said as it will be
+    const coming = new Set(doc.servers.filter((x) => !idByName(x.name)).map((x) => x.name.toLowerCase()));
+    const later = (r) => coming.has(r.connection.toLowerCase());
+    const pick = (r) => {
+      const conn = idByName(r.connection);
+      if (!conn) return null;
+      if (conn !== BUILTIN && !s.model.get(conn, r.id)) return null;
+      return { conn, model: r.id };
+    };
+    if (doc.default) {
+      const d = getDefault(), sel = pick(doc.default);
+      if (!sel && later(doc.default)) plan.settings.push(`Default model: ${doc.default.id} on ${doc.default.connection}`);
+      else if (!sel) plan.settings.push(`Default model ${doc.default.id} on ${doc.default.connection}: not restored, that model isn't in the backup`);
+      else if (sel.conn !== d.conn || sel.model !== d.model) {
+        q.metaSet.run('model_default_conn', sel.conn); q.metaSet.run('model_default_model', sel.model);
+        plan.settings.push(`Default model: ${label(sel)}`);
+      }
+    }
+    const own = new Map(doc.turtles.map((t) => [t.id, t.model]));
+    const setTurtle = db.prepare('UPDATE turtles SET model_conn = ?, model_id = ? WHERE id = ?');
+    for (const tid of turtleIds) {
+      const cur = db.prepare('SELECT name, model_conn, model_id FROM turtles WHERE id = ?').get(tid);
+      if (!cur) continue;
+      const r = own.get(tid), sel = r ? pick(r) : null;
+      if (r && !sel) {
+        plan.settings.push(later(r) ? `Turtle ${cur.name}: its own model, ${r.id} on ${r.connection}`
+          : `Turtle ${cur.name}: its own model ${r.id} on ${r.connection} isn't in the backup; it keeps what it has`);
+        continue;
+      }
+      const want = sel || { conn: null, model: null };
+      if ((cur.model_conn || null) === want.conn && (cur.model_id || null) === (want.model || null)) continue;
+      setTurtle.run(want.conn, want.model, tid);
+      plan.settings.push(`Turtle ${cur.name}: ${sel ? `its own model, ${label(sel)}` : "uses its profile's model"}`);
+    }
+  }
+
   return { BUILTIN, ModelError, checkSel, checkMeta, getDefault, setDefault, resolve, forLaunch, pinned, problem, settingsFor, describe, label,
-    list, put, remove, discover, addModel, setModelMeta, removeModel, usersOf, check, nameOf, prune: () => s.pinPrune.run(Date.now() - 7 * 86400000),
+    list, put, remove, discover, addModel, setModelMeta, removeModel, usersOf, check, nameOf, idByName, wantedOf,
+    backupDoc, parseBackupDoc, restoreServers, applyBackup, prune: () => s.pinPrune.run(Date.now() - 7 * 86400000),
     SOURCES };
 };
 module.exports.checkMeta = checkMeta;

@@ -11,8 +11,8 @@
 'use strict';
 
 const FORMAT = 'box-turtle-workflow';
-const FORMAT_VERSION = 2;
-const READS = [1, 2];
+const FORMAT_VERSION = 3;   // 3: a profile's "model" may name a model server (#44); written as 2 when none does
+const READS = [1, 2, 3];
 const MAX_PROFILES = 8;
 const KEY_RE = /^s[0-9]{1,3}$/;
 const TOP_KEYS = ['format', 'version', 'workflow', 'profiles'];
@@ -48,7 +48,7 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
     const rawProfiles = d.profiles == null ? [] : d.profiles;
     if (!Array.isArray(rawProfiles)) throw bad('"profiles": a list of profiles.');
     if (rawProfiles.length > MAX_PROFILES) throw bad(`At most ${MAX_PROFILES} profiles in one file.`);
-    const profiles = rawProfiles.map((p, i) => P.parseProfile(p, `Profile ${i + 1}`));
+    const profiles = rawProfiles.map((p, i) => P.parseProfile(p, `Profile ${i + 1}`, d.version >= 3 ? 2 : 1));
     const seen = new Set();
     for (const p of profiles) {
       if (seen.has(lc(p.fields.name))) throw bad(`Two profiles in the file are called "${p.fields.name}".`);
@@ -129,7 +129,8 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
       const e = P.expansion(null, fields);
       if (e.any) plan.access.push({ profile: fields.name, repos: fields.github_repos, access: fields.github_access, text: P.describeExpansion(e, fields.github_access) });
       plan.profiles.push({ name: fields.name, action: 'create', renamed_from: fields.name !== from ? from : null,
-        repos: fields.github_repos, access: fields.github_access, tools: fields.tools });
+        repos: fields.github_repos, access: fields.github_access, tools: fields.tools,
+        model_missing: (fields.model_wanted ? (() => { const w = JSON.parse(fields.model_wanted); return `${w.id} on ${w.connection}`; })() : null) });   // its model server isn't set up here (#44)
     }
     const usedHere = new Set();
     const steps = f.steps.map((st, i) => {
@@ -217,7 +218,8 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
       return { key: st.key, kind: 'turtle', profile: prof.name, turtle: tu.name, title: st.title, instructions: st.instructions,
         repos: st.repos, read_only: st.read_only, tools: st.tools, rework_to: st.rework_to, max_rounds: st.max_rounds, talk_to: st.talk_to, ...place };
     });
-    return { format: FORMAT, version: FORMAT_VERSION, workflow: { name: w.name, description: w.description || '', steps }, profiles: [...profiles.values()] };
+    const servers = [...profiles.values()].some((p) => p.model && typeof p.model === 'object');
+    return { format: FORMAT, version: servers ? 3 : 2, workflow: { name: w.name, description: w.description || '', steps }, profiles: [...profiles.values()] };
   }
 
   return { parse, preview, importFile, exportFile, FORMAT, FORMAT_VERSION };
