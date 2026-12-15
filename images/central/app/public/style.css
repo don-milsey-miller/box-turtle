@@ -313,6 +313,22 @@ body.studio main, body.studio main:has(#page-workflows.active) { max-width: none
   border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; }
 .new-choice:hover, .new-choice:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--card); }
 .new-choice .wf-thumb { height: 110px; border-radius: 0; }
+/* A run's steps on its row in a Runs list (#60): the shape of the run, each box by its state */
+/* A step dragged from the palette (#60) */
+.we-ghost { position: fixed; z-index: 1000; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: var(--card);
+  border: 2px solid var(--accent); color: var(--fg); font-weight: 600; box-shadow: 0 6px 18px #0003; }
+.we-ghost.approval { border-color: var(--warn); }
+.we-ghost.off { opacity: .55; border-style: dashed; }
+body.palette-dragging, body.palette-dragging * { cursor: grabbing !important; user-select: none; }
+.step-tool { touch-action: none; }
+.run-thumb { display: inline-block; width: 112px; height: 44px; vertical-align: middle; }
+.run-thumb svg { width: 100%; height: 100%; display: block; }
+.run-thumb .rw { fill: none; stroke: var(--muted); stroke-width: 6; opacity: .6; }
+.run-thumb .rb { fill: var(--card); stroke: var(--muted); stroke-width: 6; }
+.run-thumb .rb.done { fill: var(--ok); stroke: var(--ok); }
+.run-thumb .rb.active { fill: var(--card); stroke: var(--ok); stroke-width: 14; }
+.run-thumb .rb.ask { fill: var(--warn); stroke: var(--warn); }
+.run-thumb .rb.bad { fill: var(--bad); stroke: var(--bad); }
 .new-choice .nc-text { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 3px; }
 .new-choice small { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
 .new-choice .blank { display: grid; place-items: center; color: var(--muted); font-size: 34px; }

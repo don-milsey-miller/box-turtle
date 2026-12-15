@@ -327,8 +327,8 @@
           </section>
           <section class="card" aria-labelledby="wf-runs-h">
             <div class="card-head"><h2 id="wf-runs-h">Runs</h2></div>
-            <table class="table"><thead><tr><th>Workflow</th><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
-              <tbody id="wf-run-rows"><tr><td colspan="5" class="hint">Loading…</td></tr></tbody></table>
+            <table class="table"><thead><tr><th>Workflow</th><th>Goal</th><th>Steps</th><th>State</th><th>Started</th><th></th></tr></thead>
+              <tbody id="wf-run-rows"><tr><td colspan="6" class="hint">Loading…</td></tr></tbody></table>
           </section>
       </div>
     </div>
@@ -359,7 +359,7 @@
       <div id="we-design" role="tabpanel" aria-labelledby="tab-design" class="we-layout">
         <aside class="we-palette" aria-label="Add a step">
           <h2>Add a step</h2>
-          <p class="hint">Choose what should happen next. It is placed after the selected step.</p>
+          <p class="hint">Choose what should happen next: press it to add it after the selected step, or drag it onto the canvas.</p>
           <button type="button" id="we-add" class="step-tool"><span class="tile-icon" aria-hidden="true">T</span><span><b>Turtle task</b><small>A turtle does some work</small></span></button>
           <button type="button" id="we-add-approval" class="step-tool"><span class="tile-icon approval" aria-hidden="true">✓</span><span><b>Your approval</b><small>The run waits for your decision</small></span></button>
           <div class="we-fix" id="we-fix" hidden>
@@ -384,7 +384,7 @@
             <button type="button" id="we-keys" aria-expanded="false" aria-controls="we-keyhelp">Keys</button>
           </div>
               <div id="we-keyhelp" class="note" hidden>
-                <b>Mouse:</b> drag a step to move it; drag empty space to move around; the wheel zooms. Drag from a step's
+                <b>Mouse:</b> drag Turtle task or Your approval from the palette onto the canvas (onto a step: it comes after it); drag a step to move it; drag empty space to move around; the wheel zooms. Drag from a step's
                 right-hand dot onto another step to make it come after it. Click a line, then press Delete to remove it.<br>
                 <b>Keyboard:</b> Tab moves between steps; Enter selects one; arrow keys move it (Shift: further); Delete removes it.
                 Or click a step's dot, then the step that comes next. "Comes after" in the step settings connects steps too. Ctrl+Z undo, Ctrl+Shift+Z redo, Ctrl+S save.
@@ -397,7 +397,7 @@
 
       <div class="studio-tabpanel">
           <div id="we-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
-            <table class="table"><thead><tr><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
+            <table class="table"><thead><tr><th>Goal</th><th>Steps</th><th>State</th><th>Started</th><th></th></tr></thead>
               <tbody id="we-run-rows"></tbody></table>
           </div>
 

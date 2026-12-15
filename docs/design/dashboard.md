@@ -108,7 +108,9 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   picture (**Plan, build, test**, **Parallel review**, **Make a change**); a template is made from the example
   profiles, creating turtles where needed, and opens ready to run. **More**: Import a workflow file…, Draft with a
   coding agent…. A second tab, **Runs & automation** (`#runs`), shows every run and the Automatic runs card, with a
-  badge when runs are going or need you.
+  badge when runs are going or need you. Each row of a Runs list (here and on a workflow's Runs tab) has a small
+  picture of the run's steps, each box coloured by its state (complete filled green, working outlined green, needs
+  you amber, stopped red, waiting grey), with the counts in words for screen readers ("2 of 5 steps complete, 1 needs you").
 - **Designer** (`#workflow/<id>`, `#workflow/new`): takes the whole window (the main menu is hidden; **← Workflows**
   leads back). Top bar: the name and description, editable in place, the saved state ("Not saved yet" / "Unsaved
   changes" / "All changes saved"), **Save** and **Run…**. Tabs **Design**, **Runs** (this workflow's runs, with how
@@ -126,7 +128,10 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   before Import; nothing starts. **Draft with a coding agent…** takes an objective and writes a request (format,
   rules, your current profiles) to copy into your own coding agent. Box Turtle runs no AI and has no chat (D8).
 - **Design (the canvas)** has three parts. Left, a narrow palette: **Add a step** (**Turtle task**, **Your
-  approval**; the new step is placed to the right of the selected step and connected after it), the things to fix,
+  approval**; pressed, the new step is placed to the right of the selected step and connected after it; dragged
+  onto the canvas, it follows the pointer and is placed where it is dropped: onto a step, it comes after that step
+  (placed to its right); on empty space, it stays where it was dropped, not connected yet; Escape, or dropping
+  outside the canvas, adds nothing), the things to fix,
   the memory note, and a few lines on how to build a flow. Middle, the canvas, which gets all the remaining room.
   Right, **step settings**, which appear only when a step (or a connection) is selected and close with × or Escape.
   - Steps are boxes on a dotted canvas; solid lines with arrows show what comes after what, dashed orange lines show

@@ -1278,7 +1278,24 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   function runSummary(r) {
     return { id: r.id, workflow_id: r.workflow_id, name: r.name, goal: r.goal, state: r.state, current: r.current,
       pause_reason: r.pause_reason, note: r.note, created: r.created, started: r.started, finished: r.finished, needs_you: needsYou(r),
-      steps: stepsOf(r).length, source: r.source || 'manual', trigger_id: r.trigger_id || null, issue: r.issue ? JSON.parse(r.issue) : null };
+      steps: stepsOf(r).length, source: r.source || 'manual', trigger_id: r.trigger_id || null, issue: r.issue ? JSON.parse(r.issue) : null,
+      picture: runPicture(r) };
+  }
+  // A small picture of a run for the Runs lists (#60): each step's place and state in one word, the same reading as the
+  // run page's boxes (done, active, ask = needs you, bad = stopped, wait).
+  function runPicture(r) {
+    try {
+      const steps = G.place(G.normalize(stepsOf(r)));
+      const p = ['queued', 'waiting'].includes(r.state) && !r.progress ? {} : progressOf(r);
+      const last = new Map(s.tasksOfRun.all(r.id).map((k) => [k.step_key, k.state]));
+      return steps.map((st) => {
+        const e = (p[st.key] || {}).state || 'waiting', k = last.get(st.key);
+        const state = st.kind === 'approval' ? (e === 'done' ? 'done' : e === 'approval' ? 'ask' : 'wait')
+          : e === 'done' ? 'done' : k === 'blocked' ? 'ask'
+            : e === 'failed' ? (k === 'interrupted' ? 'ask' : 'bad') : e === 'active' ? 'active' : 'wait';
+        return { key: st.key, kind: st.kind === 'approval' ? 'approval' : 'turtle', after: st.after || [], x: st.x, y: st.y, state };
+      });
+    } catch { return []; }
   }
   // What GitHub says about a pull request at the gate. Asking takes seconds (several requests per pull request), so
   // the run page never waits for it: it shows what was last seen and the answer is renewed in the background, all pull
