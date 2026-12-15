@@ -513,6 +513,7 @@ let turtles = [];
 const lastSize = { rows: 40, cols: 140 };   // terminal size for turtles started without opening the terminal
 function vmText(tu) {
   if (tu.vm_state === 'queued') return `Queued (${tu.queued === 'memory' ? 'waiting for memory' : 'waiting for a free slot'})`;
+  if (tu.vm && tu.vm.model_wait) return `${VM_LABEL[tu.vm_state] || tu.vm_state}: waiting for ${tu.vm.model_wait} (busy)`;   // #44: its server's streams are in use
   return VM_LABEL[tu.vm_state] || tu.vm_state;
 }
 function taskCell(tu) {

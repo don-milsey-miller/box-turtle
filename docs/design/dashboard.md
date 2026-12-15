@@ -75,6 +75,11 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   default", "its own choice"). **Change model** offers "Use its profile's model (now: X)" first, then every model on
   every connection; it applies from the turtle's next task. The current task shows the model it started with, which
   it keeps until it ends (Resume included).
+- When a turtle's model call waits because its model server's streams are all in use, its Turtle state says
+  "Running: waiting for <server> (busy)" (here and in the Turtles list). After 10 minutes the call fails and the
+  model watch tries again, then asks the person. A model the server doesn't have stops the task at once, naming the
+  server and the model; a task keeps the model it started with, so the fix is to add the model on the server and
+  Continue, or cancel and choose another.
 
 ### Profile editor
 - **Basic:** name, role in one line, responsibilities, instructions (added to Pi's own), connections (ChatGPT always;
@@ -226,6 +231,15 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   compatibility settings as JSON. The panel says that Box Turtle uses Pi's defaults (128,000 / 16,384) unless you
   set them, and never guesses from a model's name. **Remove this server** names what still uses it instead of
   removing it.
+- **Check** (each model; #44 part 3): a short-lived turtle runs Pi once against the model, through the same proxy
+  and settings as a real turtle, and asks it to read a file with a tool and repeat what it says. The table's
+  **With Pi** column: Not checked, Checking…, Works, Doesn't work. Under the model, the four steps with ✓ / ✗ / –
+  (reaches the server and the model; streams its answer; calls a tool the way Pi expects; uses the tool's result),
+  the first failed step's reason in words, and when it was checked. One check at a time (Check is off while one
+  runs); a check that couldn't start (no free slot) says so and keeps the last result. New model settings clear the
+  result. The panel says it uses a turtle slot for up to 3 minutes and a little of a hosted service's quota, and that
+  it tests whether Pi can work with the model, not how good the model is. Model lists elsewhere mark a model that
+  failed its check ("failed Check model"); it can still be chosen.
 - The ChatGPT card's **Used by** counts what uses ChatGPT: the default, profiles, turtles.
 - **Add more connections** and the catalog list only connections Box Turtle supports. No placeholders for services it
   doesn't support.

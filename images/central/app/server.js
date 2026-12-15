@@ -509,6 +509,7 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/models') return send(res, 200, { ok: true, model: M.addModel(id, b) });
       if (sub === '/model-settings') return send(res, 200, { ok: true, model: M.setModelMeta(id, String(b.model || ''), b.meta) });
       if (sub === '/model-delete') return send(res, 200, M.removeModel(id, String(b.model || '')));
+      if (sub === '/check') return send(res, 202, M.check(id, String(b.model || '')));   // Check model: runs in the background
       return send(res, 404, { ok: false, error: 'not found' });
     }
     // ----- backups (#14, ADR 0025) -----

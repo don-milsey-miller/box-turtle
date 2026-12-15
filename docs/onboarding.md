@@ -64,7 +64,10 @@ service. The model must support tool calls: Pi works by calling tools.
    them, **Add a model id** exactly as the server names it, for example `qwen2.5-coder:7b`.
 3. Under a model's **Settings**, set its real context window and maximum output if you know them. Otherwise Pi's
    defaults are used (128,000 and 16,384 tokens), which a small local model may not handle.
-4. Choose where to use it: **Settings** → **Default model** for every turtle, a profile's **Model** (Advanced
+4. **Check** a model before you rely on it: a short-lived turtle asks it to read a file with a tool and repeat what
+   it says. **Works** means Pi can work with it (streaming and tool calls); **Doesn't work** says which step failed
+   and why. It doesn't measure how good the model is at coding.
+5. Choose where to use it: **Settings** → **Default model** for every turtle, a profile's **Model** (Advanced
    options) for that profile's turtles, or **Change model** on one turtle's page. A change applies from the next task.
 
 The host makes the calls, so a server on this computer or your network works even though turtles can't reach those

@@ -735,6 +735,9 @@
         <p id="srv-refresh-msg" class="msg" role="status"></p>
         <p class="hint">Box Turtle uses Pi's defaults (context window 128,000 and max output 16,384 tokens) unless you set a
           model's real values under Settings. It never guesses them from a model's name.</p>
+        <p class="hint"><b>Check</b> tries a model the way a turtle uses it: a short-lived turtle asks it to read a file
+          with a tool and repeat what it says. It needs a free turtle slot for up to 3 minutes, and uses a little of a
+          hosted service's quota. It shows whether Pi can work with the model, not how good the model is at coding.</p>
         <div id="srv-models"></div>
         <form id="srv-add-model" class="inline-form" novalidate>
           <label>Add a model id <input name="model" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. qwen2.5-coder:7b"></label>

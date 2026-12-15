@@ -197,7 +197,9 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   server, adding the key. So a server on this computer or your network works without opening the turtle's firewall.
   Which model a turtle uses: its own choice, else its profile's, else the default (Settings); a task keeps the model
   it started with until it ends, and a missing server or model stops the turtle with a message instead of switching
-  to another model. Current (tested with a stand-in server; live tests with real servers pending).
+  to another model. **Check model** starts a short-lived turtle that runs Pi once against the model, through the
+  same proxy and settings, and reports which of four steps worked: reaching it, streaming, a tool call, using the
+  tool's result. Current (tested with a stand-in server; live tests with real servers pending).
 - **GitHub:** a GitHub App created from the dashboard with GitHub's manifest flow (no webhooks; contents, pull
   requests and issues), installed on only the repositories turtles may use. GitHub returns a one-time code that only
   the host exchanges for the app's private key, which stays on the host. A profile lists repositories and an access

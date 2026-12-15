@@ -35,7 +35,7 @@ function modelOptions(inherit, value) {
   out.push(`<optgroup label="ChatGPT">${opt('openai', '', 'Automatic (Pi chooses)')}${oa.map((m) => opt('openai', m, m)).join('')}</optgroup>`);
   for (const s of models?.connections || []) {
     if (!s.models.length) continue;
-    out.push(`<optgroup label="${esc(s.name)}">${s.models.map((m) => opt(s.id, m.id, m.listed || m.source === 'manual' ? m.id : `${m.id} (no longer listed)`)).join('')}</optgroup>`);
+    out.push(`<optgroup label="${esc(s.name)}">${s.models.map((m) => opt(s.id, m.id, `${m.id}${m.listed || m.source === 'manual' ? '' : ' (no longer listed)'}${m.status === 'incompatible' ? ' (failed Check model)' : ''}`)).join('')}</optgroup>`);
   }
   if (!found) out.push(`<option value="${esc(selValue(value.conn, value.model))}" selected>Missing: ${esc(modelLabel(value.conn, value.model))}</option>`);
   return out.join('');
@@ -105,17 +105,41 @@ function showServerParts(s) {
   if (s) renderServerModels();
 }
 const tokens = (n) => (n ? Number(n).toLocaleString() : '');
+// ---------- Check model (#44): a short-lived turtle tries the model with Pi ----------
+function checkBadge(m) {
+  if (m.checking) return '<span class="badge">Checking…</span>';
+  if (m.status === 'compatible') return '<span class="badge ok">Works</span>';
+  if (m.status === 'incompatible') return '<span class="badge bad">Doesn\'t work</span>';
+  return '<span class="hint">Not checked</span>';
+}
+function checkResult(m) {
+  if (m.checking) return '<p class="hint check-result" role="status">Checking: a short-lived turtle asks the model to read a file with a tool and say what it says (up to 3 minutes).</p>';
+  if (m.check_error) return `<p class="msg bad check-result">The check couldn't run: ${esc(m.check_error)}</p>`;
+  if (!m.check || m.status === 'untested') return '';
+  const when = m.checked_at ? new Date(m.checked_at).toLocaleString() : '';
+  const steps = (m.check.steps || []).map((x) => `<li>${x.pass === true ? '✓' : x.pass === false ? '✗' : '–'} ${esc(x.name)}${x.pass === false ? `: ${esc(x.detail)}` : ''}</li>`).join('');
+  return `<div class="check-result"><p class="hint">${m.status === 'compatible' ? 'Works with Pi' : 'Doesn\'t work with Pi'}${when ? `, checked ${esc(when)}` : ''}:</p><ul class="check-steps">${steps}</ul></div>`;
+}
+let anyChecking = false, checkTimer = null;
+function pollChecks() {
+  clearTimeout(checkTimer);
+  if (anyChecking && $('#server-panel').open) checkTimer = setTimeout(async () => { await refreshModels(); }, 3000);
+}
 function renderServerModels() {
   const s = currentServer();
   if (!s) return;
+  anyChecking = (models?.connections || []).some((c) => c.models.some((m) => m.checking));
+  pollChecks();
   const open = new Set([...document.querySelectorAll('#srv-models details[open]')].map((d) => d.dataset.model));
-  $('#srv-models').innerHTML = s.models.length ? `<table class="model-table"><thead><tr><th>Model</th><th>From</th><th>Context / max output</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
+  $('#srv-models').innerHTML = s.models.length ? `<table class="model-table"><thead><tr><th>Model</th><th>Context / output</th><th>With Pi</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
     ${s.models.map((m) => {
       const from = m.source === 'manual' ? 'Added by you' : m.listed ? 'Listed by the server' : 'No longer listed';
       const sizes = m.meta.contextWindow || m.meta.maxTokens ? `${tokens(m.meta.contextWindow) || 'default'} / ${tokens(m.meta.maxTokens) || 'default'}` : '<span class="hint">Pi\'s defaults</span>';
-      return `<tr><td><code>${esc(m.id)}</code>${m.meta.reasoning ? ' <span class="badge">reasons</span>' : ''}</td><td>${esc(from)}</td><td>${sizes}</td>
-        <td class="row-actions"><button type="button" class="small secondary srv-model-del" data-model="${esc(m.id)}" aria-label="Remove ${esc(m.id)}">Remove</button></td></tr>
-        <tr class="model-settings-row"><td colspan="4"><details data-model="${esc(m.id)}"${open.has(m.id) ? ' open' : ''}><summary>Settings for ${esc(m.id)}</summary>
+      return `<tr><td><code>${esc(m.id)}</code>${m.meta.reasoning ? ' <span class="badge">reasons</span>' : ''}<br><span class="hint model-from">${esc(from)}</span></td><td>${sizes}</td>
+        <td>${checkBadge(m)}</td>
+        <td class="row-actions"><button type="button" class="small secondary srv-model-check" data-model="${esc(m.id)}" aria-label="Check ${esc(m.id)}"${anyChecking ? ' disabled' : ''}>${m.status === 'untested' ? 'Check' : 'Check again'}</button>
+          <button type="button" class="small secondary srv-model-del" data-model="${esc(m.id)}" aria-label="Remove ${esc(m.id)}">Remove</button></td></tr>
+        <tr class="model-settings-row"><td colspan="4">${checkResult(m)}<details data-model="${esc(m.id)}"${open.has(m.id) ? ' open' : ''}><summary>Settings for ${esc(m.id)}</summary>
           <form class="model-meta" data-model="${esc(m.id)}" novalidate>
             <label>Context window (tokens) <input name="contextWindow" type="number" min="1024" step="1" value="${esc(m.meta.contextWindow ?? '')}" placeholder="${m.reported_context ? `${m.reported_context} (server says)` : '128000 (Pi\'s default)'}">
               ${m.reported_context && !m.meta.contextWindow ? `<span class="hint">The server reports ${tokens(m.reported_context)}. <button type="button" class="linkish use-reported" data-v="${esc(m.reported_context)}">Use it</button></span>` : ''}</label>
@@ -169,6 +193,16 @@ $('#srv-add-model').addEventListener('submit', async (e) => {
 $('#srv-models').addEventListener('click', async (e) => {
   const use = e.target.closest('button.use-reported');
   if (use) { use.closest('form').contextWindow.value = use.dataset.v; return; }
+  const chk = e.target.closest('button.srv-model-check');
+  if (chk) {
+    const msg = $('#srv-refresh-msg'); msg.className = 'msg'; msg.textContent = '';
+    try { await api(`/api/connections/${encodeURIComponent(sform.id.value)}/check`, { model: chk.dataset.model }); }
+    catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+    await refreshModels();
+    const again = document.querySelector(`#srv-models button.srv-model-check[data-model="${CSS.escape(chk.dataset.model)}"]`);
+    if (again) again.closest('tr').querySelector('td:first-child code')?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   const del = e.target.closest('button.srv-model-del');
   if (!del) return;
   if (!confirm(`Remove the model ${del.dataset.model} from this server's list in Box Turtle? (Nothing changes on the server.)`)) return;

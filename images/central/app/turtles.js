@@ -261,11 +261,16 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   // The turtle's model-watch extension reports when the model service failed and Pi stopped retrying (after Box
   // Turtle's own retries for a transient failure), and when Pi works again. The task waits for the person; a workflow
   // run is not paused (the same as bt-task blocked). Continue tries again in the same conversation.
+  // The words name the task's own model connection (#44): ChatGPT's sign-in, or a model server by name.
   const MODEL_TEXT = {
-    service: (why, n) => `The model service failed (${why}). Box Turtle tried again ${n === 1 ? 'once' : `${n} times`} over ${n >= 2 ? '7' : '2'} minutes. Continue tries again.`,
-    signin: (why) => `The model sign-in was refused (${why}). Check Connections → OpenAI, then Continue.`,
-    limit: (why) => `The model usage limit was reached (${why}). Continue once it has reset.`,
-    other: (why) => `The model call failed (${why}). Continue tries again.`,
+    service: (why, n, m) => `${m.svc ? `${m.svc} failed` : 'The model service failed'} (${why}). Box Turtle tried again ${n === 1 ? 'once' : `${n} times`} over ${n >= 2 ? '7' : '2'} minutes. Continue tries again.`,
+    signin: (why, n, m) => (m.svc ? `${m.svc} refused the API key (${why}). Check Connections → Model servers → ${m.svc}, then Continue.`
+      : `The model sign-in was refused (${why}). Check Connections → OpenAI, then Continue.`),
+    limit: (why, n, m) => `${m.svc ? `${m.svc}'s` : 'The model'} usage limit was reached (${why}). Continue once it has reset.`,
+    model_missing: (why, n, m) => (m.svc
+      ? `${m.svc} has no model "${m.model}" (${why}). Add it on the server, then Continue; or cancel this task and choose another model (a task keeps the model it started with).`
+      : `ChatGPT has no model "${m.model || 'chosen'}" (${why}). Cancel this task and choose another model in its profile or on the turtle's page.`),
+    other: (why, n, m) => `${m.svc ? `The call to ${m.svc}` : 'The model call'} failed (${why}). Continue tries again.`,
   };
   function onModelReport(task, e) {
     const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
@@ -275,7 +280,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     }
     if (task.state === 'blocked' && task.wait_kind !== 'model') return;   // already waiting for the person on something else
     const why = String(e.message || 'no details').slice(0, 600).replace(/[\s.]+$/, '');
-    const text = (MODEL_TEXT[e.kind] || MODEL_TEXT.other)(why, Number(e.retries) || 0);
+    const sel = M.pinned(task.session || task.id);
+    const m = { svc: sel && sel.conn !== M.BUILTIN ? M.nameOf(sel.conn) : null, model: sel ? sel.model : '' };
+    const text = (MODEL_TEXT[e.kind] || MODEL_TEXT.other)(why, Number(e.retries) || 0, m);
     t.taskModelWait.run(text, task.id);
     ev('task', `${name} can't go on with "${task.title}": ${text}`, { level: 'attention', turtle_id: task.turtle_id, task_id: task.id });
   }
@@ -393,7 +400,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const qd = queue.find((x) => x.turtle_id === tu.id);
     const vmState = vm ? vm.state : qd ? 'queued' : 'stopped';
     return { id: tu.id, name: tu.name, profile_id: tu.profile_id, profile_name: tu.profile_name, role: tu.role,
-      vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot } : null,
+      vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot, model_wait: vm.model_wait ? M.nameOf(vm.model_conn) : null } : null,
       vm_state: vmState, queued: qd ? qd.reason : null, run: run ? { id: run.id, name: run.name, state: run.state } : null,
       task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, wait_kind: task.wait_kind || null, created: task.created,
         started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null,
