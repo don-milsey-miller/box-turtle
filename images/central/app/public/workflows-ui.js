@@ -906,7 +906,8 @@ $('#we-tidy').addEventListener('click', () => {
 $('#we-keys').addEventListener('click', (e) => {
   const h = $('#we-keyhelp'); h.hidden = !h.hidden; e.target.setAttribute('aria-expanded', String(!h.hidden));
 });
-for (const id of ['#we-name', '#we-desc']) $(id).addEventListener('input', () => { updateDirty(); if (editing && !editing.id) renderSidebar(); });
+// The name is one of the things to fix: the status chip and the list follow it as it is typed (#59)
+for (const id of ['#we-name', '#we-desc']) $(id).addEventListener('input', () => { if (editing && id === '#we-name') refreshNodes(); updateDirty(); if (editing && !editing.id) renderSidebar(); });
 // Close the step settings: the canvas gets the room back (the step keeps what was typed)
 function closePanel() {
   if (!editing || (!selectedKey && !selEdge)) return;

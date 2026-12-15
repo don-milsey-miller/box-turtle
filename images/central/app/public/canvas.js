@@ -206,8 +206,12 @@ const GraphView = (() => {
       const p = local(e);
       zoomAt(view.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1), p.x, p.y);
     }, { passive: false });
+    // Escape cancels a clicked dot wherever the focus is: clicking the dot doesn't move focus into the canvas (#59).
+    // Captured first, so it doesn't also close the step settings.
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && armed && el.isConnected) { e.stopPropagation(); e.preventDefault(); arm(null); }
+    }, true);
     el.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && armed) { e.stopPropagation(); arm(null); return; }
       if (o.readOnly) return;
       const body = e.target.closest('.gv-body');
       const key = body ? body.closest('.gv-node').dataset.key : null;
