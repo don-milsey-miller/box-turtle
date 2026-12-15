@@ -399,7 +399,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
         started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null,
         model: M.describe(M.pinned(task.session || task.id)) } : null,
       model: M.describe(M.resolve(tu, q.profGet.get(tu.profile_id))),
-      model_own: tu.model_conn ? { conn: tu.model_conn, model: tu.model_id || '' } : null };
+      model_own: tu.model_conn ? { conn: tu.model_conn, model: tu.model_id || '' } : null,
+      model_inherited: M.describe(M.resolve(null, q.profGet.get(tu.profile_id))) };
   }
   async function list() {
     const l = await sup({ op: 'list' });
