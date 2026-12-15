@@ -71,6 +71,15 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Current task with steps so far; this turtle's activity.
 - Side: role (links to profile), turtle (running time, when it will stop, workspace use), shared files of its
   workflow, access (and that the main-branch rule is a guard), **Advanced** (VM id, memory, CPUs, slot, image, console log).
+- **Model** (#44, ADR 0033), in the side card: the model it uses and where that comes from ("from its profile", "the
+  default", "its own choice"). **Change model** offers "Use its profile's model (now: X)" first, then every model on
+  every connection; it applies from the turtle's next task. The current task shows the model it started with, which
+  it keeps until it ends (Resume included).
+- When a turtle's model call waits because its model server's streams are all in use, its Turtle state says
+  "Running: waiting for <server> (busy)" (here and in the Turtles list). After 10 minutes the call fails and the
+  model watch tries again, then asks the person. A model the server doesn't have stops the task at once, naming the
+  server and the model; a task keeps the model it started with, so the fix is to add the model on the server and
+  Continue, or cancel and choose another.
 
 ### Profile editor
 - **Basic:** name, role in one line, responsibilities, instructions (added to Pi's own), connections (ChatGPT always;
@@ -81,7 +90,10 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   it) and a **Lock main** button; if merging isn't set up, a link to Connections; for a private repository on
   GitHub Free, that GitHub can't lock it.
 - **Advanced:** project rules (`AGENTS.md`), input files (to `/work/inputs`), memory (automatic 512 MB, or more),
-  model (ChatGPT subscription), workspace size, export, import, duplicate, delete.
+  model, workspace size, export, import, duplicate, delete.
+- **Model** (#44): one list. First "Use the default model (now: X)", then ChatGPT (Automatic and the model ids Pi
+  knows), then each model server's models. A choice the connections no longer have shows as "missing" and can't
+  be saved.
 - Errors appear next to the field, in words that say how to fix them.
 - Save, **Save and start**, Cancel. Changes apply at the next start.
 
@@ -205,6 +217,30 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
     covers, and the backup repository ("backups only").
 - **Side panel** per GitHub connection (from Manage, Set up, Fix or the catalog): the full setup steps and settings,
   with Disconnect and its confirmation naming the effect. Disconnecting one GitHub connection leaves the others.
+- **Model servers** (#44, ADR 0033): a card for OpenAI-compatible servers (Ollama, vLLM, llama.cpp, hosted ones),
+  under the OpenAI and GitHub cards. Each server is a sub-card: name, address, number of models, key set or not,
+  streams at once, what uses it, and **Manage**. **Add a model server** is in the card and in the catalog (it can be
+  added more than once). Status: Connected (it has models), Action required (no models yet, or refreshing failed).
+- **Model server side panel:** name, base URL (the service root, like `http://127.0.0.1:11434`, or an API base
+  ending in `/v1`), API key (optional; never shown again: "A key is set" with **Remove the key**), streams at once (0 =
+  no limit; 1 suits a single local GPU or CPU). Changing the address needs the key again. Then **Models**:
+  **Refresh models** (asks the server; says plainly what went wrong), a table of models (id, where it came from:
+  listed by the server, added by you, or no longer listed; context window and max output if set; **Settings**;
+  **Remove**), and **Add a model id** for a server that can't list them. A model's settings: context window and
+  max output in tokens (prefilled with what the server reported, if it did), "It can reason (thinking)", and folded
+  compatibility settings as JSON. The panel says that Box Turtle uses Pi's defaults (128,000 / 16,384) unless you
+  set them, and never guesses from a model's name. **Remove this server** names what still uses it instead of
+  removing it.
+- **Check** (each model; #44 part 3): a short-lived turtle runs Pi once against the model, through the same proxy
+  and settings as a real turtle, and asks it to read a file with a tool and repeat what it says. The table's
+  **With Pi** column: Not checked, Checking…, Works, Doesn't work. Under the model, the four steps with ✓ / ✗ / –
+  (reaches the server and the model; streams its answer; calls a tool the way Pi expects; uses the tool's result),
+  the first failed step's reason in words, and when it was checked. One check at a time (Check is off while one
+  runs); a check that couldn't start (no free slot) says so and keeps the last result. New model settings clear the
+  result. The panel says it uses a turtle slot for up to 3 minutes and a little of a hosted service's quota, and that
+  it tests whether Pi can work with the model, not how good the model is. Model lists elsewhere mark a model that
+  failed its check ("failed Check model"); it can still be chosen.
+- The ChatGPT card's **Used by** counts what uses ChatGPT: the default, profiles, turtles.
 - **Add more connections** and the catalog list only connections Box Turtle supports. No placeholders for services it
   doesn't support.
 - **Status words**, the same everywhere (and on Overview): Connected (green), Not set up (grey), Action required
@@ -235,6 +271,9 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   repository is ready, then on by default; turning it off is remembered until the backup app is disconnected); repository and last backup; the last failure and why; **Back up now**, **Restore…** (choose a
   version, Show what would change, then Restore this version: the button stays off until the shown preview matches
   the choices), **Undo last restore**.
+- **Default model** (#44): the model for every turtle whose profile and turtle have no model of their own. One
+  list (ChatGPT, or a model on a model server), **Save**, and a line saying it applies from each turtle's next task.
+  Starts as ChatGPT, automatic.
 - **Dashboard access**, **About this installation** (versions, self-test, diagnostics).
 
 ## Tasks and hand-offs

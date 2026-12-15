@@ -170,9 +170,8 @@
         <div class="adv-grid">
           <label class="wide">Project rules (AGENTS.md)
             <textarea name="agents_md" rows="5" placeholder="# Conventions&#10;- …"></textarea></label>
-          <label>Model <input name="model" list="model-list" placeholder="Automatic" autocomplete="off">
-            <span class="hint">An id Pi knows; if your plan doesn't include it, Pi says so in the terminal.</span></label>
-          <datalist id="model-list"></datalist>
+          <label class="wide">Model <select name="model_choice" id="pf-model"></select>
+            <span class="hint">The default model is set in <a href="#settings">Settings</a>; model servers are added in <a href="#connections">Connections</a>. Applies from each turtle's next task.</span></label>
           <label>Thinking <select name="thinking">
             <option value="">Automatic (medium)</option><option>off</option><option>minimal</option><option>low</option>
             <option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
@@ -257,6 +256,14 @@
         <section class="card">
           <h2>Turtle</h2>
           <dl class="facts" id="td-facts"></dl>
+          <details id="td-model-box">
+            <summary>Change model</summary>
+            <form id="td-model-form">
+              <label>Model for this turtle <select id="td-model"></select></label>
+              <p class="hint">Applies from its next task. A task that has started keeps its model until it ends.</p>
+              <div class="card-actions"><button type="submit" class="small go">Save model</button><span id="td-model-msg" class="msg" role="status"></span></div>
+            </form>
+          </details>
         </section>
         <details class="card">
           <summary>Advanced</summary>
@@ -552,6 +559,7 @@
       <symbol id="i-off" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/></symbol>
       <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
       <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></symbol>
+      <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
       <symbol id="i-model" viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></symbol>
       <symbol id="i-github" viewBox="0 0 16 16"><path class="fill" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
     </svg>
@@ -601,7 +609,7 @@
             <ul>
               <li>The sign-in is stored on this computer and renewed here. Turtles get only a pass valid about an hour,
                 renewed while they work, never the sign-in itself.</li>
-              <li>Every profile uses it; there is no per-profile choice.</li>
+              <li>Turtles use it unless their profile or the turtle itself chooses a model on a model server.</li>
             </ul>
             <h3>How signing in works</h3>
             <ol>
@@ -665,6 +673,22 @@
       </article>
     </div>
 
+    <div class="providers-wide">
+      <article class="card provider" data-provider="servers" aria-labelledby="servers-h">
+        <div class="prov-head">
+          <span class="logo"><svg class="ic"><use href="#i-server"/></svg></span>
+          <div class="grow"><h2 id="servers-h">Model servers</h2><div class="hint">OpenAI-compatible: Ollama, vLLM, llama.cpp, or a hosted service</div></div>
+          <span id="srv-agg" class="status">Checking…</span>
+        </div>
+        <div class="conn" data-conn="servers" data-search="model server servers openai compatible ollama vllm llama.cpp llama local gpu hosted runpod api key models">
+          <p class="hint">Your own model servers, on this computer, your network or the internet. Turtles reach them through
+            this computer, which adds the API key; a turtle never sees the key or reaches any other address.</p>
+          <div class="conn-list" id="srv-list"></div>
+          <div class="card-actions"><button type="button" class="secondary" id="srv-add"><svg class="ic"><use href="#i-plus"/></svg> Add a model server</button></div>
+        </div>
+      </article>
+    </div>
+
     <section class="conn-more" aria-labelledby="more-h">
       <div class="card-head"><div><h2 id="more-h">Add more connections</h2>
         <p class="hint">Connections Box Turtle supports that you haven't set up yet.</p></div>
@@ -687,6 +711,42 @@
           <a href="#settings">Settings</a>); nothing is uploaded before.</p>
         <div id="bk-detail" aria-live="polite"><p class="hint">Checking…</p></div>
       </div>
+    </dialog>
+
+    <dialog id="server-panel" class="side-panel" aria-labelledby="srv-title">
+      <div class="panel-head"><h2 id="srv-title">Model server</h2>
+        <button type="button" class="icon-btn" id="srv-close" aria-label="Close">✕</button></div>
+      <form id="srv-form" novalidate>
+        <input type="hidden" name="id">
+        <label>Name <input name="name" maxlength="60" required autocomplete="off" placeholder="e.g. Ollama on this computer"></label>
+        <label>Base URL <input name="base_url" maxlength="500" required autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:11434">
+          <span class="hint">The server's address (Box Turtle adds <code>/v1</code>), or its API base ending in a version, like <code>https://…/openai/v1</code>.</span></label>
+        <label>API key <span class="hint">(optional)</span> <input name="key" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
+          <span class="hint" id="srv-key-hint">Kept on this computer only. Never shown again.</span></label>
+        <label class="inline" id="srv-key-remove-box" hidden><input type="checkbox" name="key_remove"> Remove the key</label>
+        <label>Streams at once <input name="max_streams" type="number" min="0" max="16" step="1" placeholder="Automatic">
+          <span class="hint">How many turtles may talk to it at the same time; the others wait their turn. 0 = no limit.
+            Automatic: 1 for an address on this computer or your network, no limit otherwise.</span></label>
+        <div class="card-actions"><button type="submit" id="srv-save">Save</button><span id="srv-msg" class="msg" role="status"></span></div>
+      </form>
+      <section id="srv-models-box" aria-labelledby="srv-models-h" hidden>
+        <div class="card-head"><h3 id="srv-models-h">Models</h3>
+          <button type="button" class="small secondary" id="srv-refresh"><svg class="ic"><use href="#i-refresh"/></svg> Refresh models</button></div>
+        <p id="srv-refresh-msg" class="msg" role="status"></p>
+        <p class="hint">Box Turtle uses Pi's defaults (context window 128,000 and max output 16,384 tokens) unless you set a
+          model's real values under Settings. It never guesses them from a model's name.</p>
+        <p class="hint"><b>Check</b> tries a model the way a turtle uses it: a short-lived turtle asks it to read a file
+          with a tool and repeat what it says. It needs a free turtle slot for up to 3 minutes, and uses a little of a
+          hosted service's quota. It shows whether Pi can work with the model, not how good the model is at coding.</p>
+        <div id="srv-models"></div>
+        <form id="srv-add-model" class="inline-form" novalidate>
+          <label>Add a model id <input name="model" maxlength="200" autocomplete="off" spellcheck="false" placeholder="e.g. qwen2.5-coder:7b"></label>
+          <button type="submit" class="small secondary">Add</button><span id="srv-add-msg" class="msg" role="status"></span>
+        </form>
+      </section>
+      <section id="srv-danger" hidden>
+        <div class="card-actions"><button type="button" class="danger" id="srv-delete">Remove this server…</button><span id="srv-delete-msg" class="msg" role="status"></span></div>
+      </section>
     </dialog>
 
     <dialog id="conn-catalog" aria-labelledby="catalog-title">
@@ -795,6 +855,15 @@
         <span id="bk-msg" class="msg" role="status"></span>
       </div>
     </section>
+    <section class="card" aria-labelledby="set-model-h">
+      <h2 id="set-model-h">Default model</h2>
+      <p class="hint">For every turtle whose profile and turtle have no model of their own. Applies from each turtle's next task.
+        Add model servers in <a href="#connections">Connections</a>.</p>
+      <form id="def-model-form" class="inline-form">
+        <label>Default model <select id="def-model"></select></label>
+        <button type="submit">Save</button><span id="def-model-msg" class="msg" role="status"></span>
+      </form>
+    </section>
     <section class="card">
       <h2>Dashboard access</h2>
       <dl class="facts"><dt>Address</dt><dd>This computer only</dd>
@@ -828,5 +897,6 @@
 <script src="/graph.js"></script>
 <script src="/canvas.js"></script>
 <script src="/workflows-ui.js"></script>
+<script src="/models-ui.js"></script>
 </body>
 </html>

@@ -64,8 +64,12 @@ CREATE TABLE IF NOT EXISTS conn_models (conn_id TEXT NOT NULL, model_id TEXT NOT
   added INTEGER, PRIMARY KEY (conn_id, model_id));
 CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT NULL, model TEXT NOT NULL, source TEXT NOT NULL,
   created INTEGER);`);
+  // The last refresh of a connection's model list: when, and what went wrong (for its status on the page)
+  const connCols = db.prepare('PRAGMA table_info(connections)').all().map((c) => c.name);
+  for (const col of ['refreshed INTEGER', 'refresh_error TEXT']) if (!connCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE connections ADD COLUMN ${col}`);
   const s = {
-    names: db.prepare('SELECT id, name FROM connections'),
+    names: db.prepare('SELECT id, name, refreshed, refresh_error FROM connections'),
+    refreshed: db.prepare('UPDATE connections SET refreshed = ?, refresh_error = ? WHERE id = ?'),
     nameSet: db.prepare('INSERT INTO connections (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name'),
     nameDel: db.prepare('DELETE FROM connections WHERE id = ?'),
     models: db.prepare('SELECT * FROM conn_models WHERE conn_id = ? ORDER BY model_id COLLATE NOCASE'),
@@ -79,6 +83,7 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     setMeta: db.prepare("UPDATE conn_models SET meta = ?, status = 'untested', detail = NULL, checked_at = NULL WHERE conn_id = ? AND model_id = ?"),
     pinGet: db.prepare('SELECT * FROM model_pins WHERE session = ?'),
     pinSet: db.prepare('INSERT OR IGNORE INTO model_pins (session, conn, model, source, created) VALUES (?, ?, ?, ?, ?)'),
+    checked: db.prepare('UPDATE conn_models SET status = ?, detail = ?, checked_at = ? WHERE conn_id = ? AND model_id = ?'),
   };
   // On tables turtles.js creates (after this module, on a fresh install): prepared when first used
   const later = {};
@@ -160,8 +165,37 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
 
   // ---------- connections ----------
   function rowView(r) {
+    let detail = null;
+    try { detail = r.detail ? JSON.parse(r.detail) : null; } catch { detail = null; }
+    const live = checks.get(`${r.conn_id}\n${r.model_id}`);
     return { id: r.model_id, source: r.source, listed: !!r.listed, reported_context: r.reported_context,
-      meta: r.meta ? JSON.parse(r.meta) : {}, status: r.status || 'untested', checked_at: r.checked_at, detail: r.detail };
+      meta: r.meta ? JSON.parse(r.meta) : {}, status: r.status || 'untested', checked_at: r.checked_at, check: detail,
+      checking: !!(live && live.running), check_error: live && !live.running ? live.error : null };
+  }
+
+  // ---------- Check model (ADR 0033): a short-lived turtle runs Pi once against the model ----------
+  // Runs in the background (up to about 4 minutes); the page sees "checking" and then the result. One at a time.
+  const checks = new Map();   // "conn\nmodel" -> {running, error}
+  function check(conn, model) {
+    if (!CONN_RE.test(conn) || !s.names.all().some((x) => x.id === conn)) throw new ModelError('No such model connection.', 404);
+    if (!s.model.get(conn, model)) throw new ModelError('No such model.', 404);
+    if ([...checks.values()].some((c) => c.running)) throw new ModelError('Another model is being checked. Try again when it has finished.', 409);
+    const key = `${conn}\n${model}`;
+    checks.set(key, { running: true, error: null });
+    const sel = { conn, model };
+    (async () => {
+      let r;
+      try { r = await sup({ op: 'conn_probe', settings: settingsFor(sel) }, 300000); } catch (e) { r = { ok: false, error: e.message }; }
+      if (!r.ok) { checks.set(key, { running: false, error: r.error || 'the check could not run' }); return; }
+      checks.delete(key);
+      if (!s.model.get(conn, model)) return;   // removed meanwhile
+      const v = r.result;
+      s.checked.run(v.ok ? 'compatible' : 'incompatible', JSON.stringify(v), Date.now(), conn, model);
+      const failed = (v.steps || []).find((x) => x.pass === false);
+      ev('connection', v.ok ? `Check model: ${label(sel)} works with Pi` : `Check model: ${label(sel)} failed: ${failed ? `${failed.name.toLowerCase()}: ${failed.detail}` : 'no result'}`,
+        v.ok ? {} : { level: 'attention' });
+    })();
+    return { ok: true, checking: true };
   }
   async function list() {
     const r = await sup({ op: 'conn_list' });
@@ -169,7 +203,9 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     const known = new Set();
     for (const c of r.connections) { s.nameSet.run(c.id, c.name); known.add(c.id); }
     for (const x of s.names.all()) if (!known.has(x.id)) { s.nameDel.run(x.id); s.modelsDel.run(x.id); }   // removed on the host
-    return r.connections.map((c) => ({ ...c, models: s.models.all(c.id).map(rowView), used_by: usersOf(c.id) }));
+    const mine = Object.fromEntries(s.names.all().map((x) => [x.id, x]));
+    return r.connections.map((c) => ({ ...c, models: s.models.all(c.id).map(rowView), used_by: usersOf(c.id),
+      refreshed: mine[c.id].refreshed || null, refresh_error: mine[c.id].refresh_error || null }));
   }
   async function put(b) {
     const body = { op: 'conn_put', id: b.id || null, name: b.name, base_url: b.base_url,
@@ -207,8 +243,9 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
   async function discover(conn) {
     if (!CONN_RE.test(conn)) throw new ModelError('No such model connection.', 404);
     const r = await sup({ op: 'conn_discover', id: conn }, 30000);
-    if (!r.ok) return { ok: false, kind: r.kind, error: `${nameOf(conn)}: ${r.error}` };
     const now = Date.now();
+    if (!r.ok) { s.refreshed.run(now, r.error, conn); return { ok: false, kind: r.kind, error: `${nameOf(conn)}: ${r.error}` }; }
+    s.refreshed.run(now, null, conn);
     db.exec('BEGIN');
     try {
       s.unlist.run(conn);
@@ -237,7 +274,7 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
   }
 
   return { BUILTIN, ModelError, checkSel, checkMeta, getDefault, setDefault, resolve, forLaunch, pinned, problem, settingsFor, describe, label,
-    list, put, remove, discover, addModel, setModelMeta, removeModel, usersOf, prune: () => s.pinPrune.run(Date.now() - 7 * 86400000),
+    list, put, remove, discover, addModel, setModelMeta, removeModel, usersOf, check, nameOf, prune: () => s.pinPrune.run(Date.now() - 7 * 86400000),
     SOURCES };
 };
 module.exports.checkMeta = checkMeta;

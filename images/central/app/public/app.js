@@ -45,7 +45,7 @@ function showPage(name, focus = false) {
   if (name === 'run') refreshRun();
   if (name === 'overview') refreshOverview();
   if (name === 'activity') loadActivity(true);
-  if (name === 'settings') { loadSettings(); refreshBackup(); }
+  if (name === 'settings') { loadSettings(); refreshBackup(); loadDefaultModel(); }
   if (name === 'terminal') setTimeout(fitTerm, 0);
   if (name === 'connections') refreshConnections();
 }
@@ -513,6 +513,7 @@ let turtles = [];
 const lastSize = { rows: 40, cols: 140 };   // terminal size for turtles started without opening the terminal
 function vmText(tu) {
   if (tu.vm_state === 'queued') return `Queued (${tu.queued === 'memory' ? 'waiting for memory' : 'waiting for a free slot'})`;
+  if (tu.vm && tu.vm.model_wait) return `${VM_LABEL[tu.vm_state] || tu.vm_state}: waiting for ${tu.vm.model_wait} (busy)`;   // #44: its server's streams are in use
   return VM_LABEL[tu.vm_state] || tu.vm_state;
 }
 function taskCell(tu) {
@@ -578,7 +579,7 @@ async function refreshTurtleDetail() {
        <p class="hint">Answer in the terminal${d.vm ? '' : ' (choose Resume to start it again)'}; the turtle reports again when it can carry on.</p></section>` : '';
   $('#td-task-h').textContent = active || !k ? 'Current task' : 'Last task';
   $('#td-task').innerHTML = k ? `<p><b>${esc(k.title)}</b> · ${esc(TASK_LABEL[k.state] || k.state)}${k.started ? `, started ${esc(when(k.started))}` : ''}${k.finished ? `, finished ${esc(when(k.finished))}` : ''}</p>
-      ${k.report ? `<p class="hint">Last report: ${esc(k.report)}</p>` : ''}
+      ${k.report ? `<p class="hint">Last report: ${esc(k.report)}</p>` : ''}${taskModelLine(k)}
       <details><summary>Task as given</summary><pre>${esc(k.message || '')}</pre></details>`
     : '<p class="hint">No task yet. A task reserves this turtle until it is done or cancelled.</p>';
   $('#td-task-actions').innerHTML = active ? `<button class="small task-cancel" data-task="${esc(active.id)}">Cancel task</button>` : '';
@@ -588,7 +589,7 @@ async function refreshTurtleDetail() {
     : '<tr><td colspan="4" class="hint">No tasks yet.</td></tr>';
   $('#td-facts').innerHTML = `<dt>Status</dt><dd>${esc(vmText(d))}${d.vm ? `, since ${esc(new Date(d.vm.started).toLocaleTimeString())}` : ''}</dd>
     <dt>Stops</dt><dd>After 30 minutes without activity; the workspace is kept</dd>
-    <dt>Workspace</dt><dd>${esc(d.workspace_gb || 10)} GB, kept between tasks</dd>`;
+    <dt>Workspace</dt><dd>${esc(d.workspace_gb || 10)} GB, kept between tasks</dd>${turtleModelFacts(d)}`;
   $('#td-adv').innerHTML = `<dt>Turtle id</dt><dd>${esc(d.id)}</dd>${d.vm ? `<dt>VM</dt><dd>${esc(d.vm.id)}</dd><dt>Memory</dt><dd>${esc(d.vm.mem_mb)} MB</dd><dt>Slot</dt><dd>${esc(d.vm.slot)}</dd>` : ''}`;
 }
 setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement)) refreshTurtleDetail(); }, 4000);
@@ -773,13 +774,13 @@ document.addEventListener('change', (e) => {
 async function openProfile(pid) {
   pform.reset(); $('#profile-msg').textContent = ''; $('#name-err').textContent = ''; pform.name.removeAttribute('aria-invalid');
   $('#profile-advanced').open = false;
-  $('#model-list').innerHTML = (lastStatus?.models || []).map((m) => `<option value="${esc(m)}"></option>`).join('');
   pform.mem_mb.max = lastStatus?.mem_max || 2048;
   $('#mem-hint').textContent = `512 is enough for most work (up to ${pform.mem_mb.max}).`;
   if (!github) await refreshGithub();   // the repository list comes from GitHub's status, which may still be loading
   let prof = { github_repos: [], github_access: 'write', tools: ['read', 'bash', 'edit', 'write'], mem_mb: 512, workspace_gb: 10 };
   if (pid) prof = (await api(`/api/profiles/${encodeURIComponent(pid)}`)).profile;
-  for (const k of ['id', 'name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'model', 'thinking', 'mem_mb', 'workspace_gb']) pform[k].value = prof[k] ?? '';
+  for (const k of ['id', 'name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'thinking', 'mem_mb', 'workspace_gb']) pform[k].value = prof[k] ?? '';
+  await fillProfileModel(pid ? prof : null);   // models-ui.js
   pform.github_access.value = prof.github_access || 'write';
   original = pid ? { repos: prof.github_repos, access: prof.github_access } : { repos: [], access: '' };
   renderRepoPicker(prof.github_repos || []);
@@ -797,7 +798,7 @@ function profileBody() {
   const repos = selectedRepos();
   return { name: pform.name.value, role: pform.role.value, responsibilities: pform.responsibilities.value,
     instructions: pform.instructions.value, info_sources: pform.info_sources.value, agents_md: pform.agents_md.value,
-    model: pform.model.value.trim(), thinking: pform.thinking.value,
+    ...profileModelBody(), thinking: pform.thinking.value,
     tools: [...document.querySelectorAll('#tool-list input:checked')].map((i) => i.value),
     mem_mb: Number(pform.mem_mb.value), workspace_gb: Number(pform.workspace_gb.value),
     github_repos: repos, github_access: repos.length ? pform.github_access.value || 'write' : '',
@@ -938,8 +939,9 @@ const CONNS = {
   turtle: { name: 'Turtle access', provider: 'GitHub', icon: 'i-branch', desc: 'Repository access for turtles, as each profile allows.' },
   merger: { name: 'Approved merges', provider: 'GitHub', icon: 'i-shield', desc: 'Merges only what you approve, and locks main. Turtles never get it.' },
   backup: { name: 'Backups', provider: 'GitHub', icon: 'i-db', desc: 'A private copy of your setup in a repository you own.' },
+  servers: { name: 'Model servers', provider: 'OpenAI-compatible', icon: 'i-server', desc: 'Ollama, vLLM, llama.cpp or a hosted service: your own models for turtles.' },
 };
-const conn = { model: 'checking', turtle: 'checking', merger: 'checking', backup: 'checking' };
+const conn = { model: 'checking', turtle: 'checking', merger: 'checking', backup: 'checking', servers: 'checking' };
 let connChecked = null;
 
 function renderModel(c) {
@@ -960,7 +962,7 @@ function renderModel(c) {
     const left = p.minutes_left > 0 ? `valid ${p.minutes_left} more min, then renewed automatically` : 'renewed at the next start';
     facts.innerHTML = `<dt>Account</dt><dd>${esc(PROVIDERS[p.name] || p.name)}</dd>
       <dt>Pass for turtles</dt><dd>${esc(left)}</dd>
-      <dt>Used by</dt><dd>All profiles</dd>`;
+      <dt>Used by</dt><dd>${typeof models !== 'undefined' && models ? esc(usedText(models.openai_used_by)) : '…'}</dd>`;
     $('#signin-start').textContent = 'Reconnect';
     $('#model-menu').hidden = false;
   } else {
@@ -1091,7 +1093,7 @@ function connMeta(k) {
   }
   return '';
 }
-const actionLabel = (k) => (k === 'model' ? (conn.model === 'connected' ? 'Reconnect' : 'Sign in')
+const actionLabel = (k) => (k === 'servers' ? 'Add a model server' : k === 'model' ? (conn.model === 'connected' ? 'Reconnect' : 'Sign in')
   : conn[k] === 'connected' ? 'Manage' : conn[k] === 'off' ? 'Set up' : conn[k] === 'checking' ? 'Manage' : 'Fix');
 let connFilter = 'all';
 function renderConnections() {
@@ -1131,7 +1133,7 @@ function renderConnections() {
     card.hidden = !any;
   });
   $('#conn-empty').hidden = shown > 0;
-  $('.providers').classList.toggle('single', [...document.querySelectorAll('#page-connections .provider')].filter((c) => !c.hidden).length < 2);
+  $('.providers').classList.toggle('single', [...$('.providers').querySelectorAll('.provider')].filter((c) => !c.hidden).length < 2);
   // repository details
   if (github?.state === 'connected') {
     const m = github.merger?.state === 'connected' ? github.merger.repositories : [];
@@ -1166,6 +1168,7 @@ function connCard(k, row = false) {
 const PANEL_TITLE = { turtle: 'Turtle access', merger: 'Approved merges', backup: 'Backups' };
 function openPanel(k) {
   if (k === 'model') { $('#conn-catalog').close(); $('#signin-start').click(); return; }
+  if (k === 'servers') { openServerPanel(null); return; }   // models-ui.js
   const d = $('#conn-panel');
   $('#panel-title').textContent = `GitHub: ${PANEL_TITLE[k]}`;
   d.querySelectorAll('.panel-body').forEach((b) => { b.hidden = b.dataset.panel !== k; });
@@ -1200,7 +1203,7 @@ for (const id of ['#conn-add', '#conn-all']) $(id).addEventListener('click', () 
 for (const id of ['#conn-panel', '#conn-catalog']) $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 async function refreshConnections() {
   setStatus($('#sum-backup'), 'checking'); $('#sum-checked').textContent = 'Checking…';
-  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup()]);
+  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup(), refreshModels()]);
   connChecked = Date.now();
   renderConnections();
 }

@@ -3,7 +3,8 @@
 // the task would still show "working" and nobody would be told. This extension runs only in a turtle with an assigned
 // task. It watches Pi's events (not the model's words):
 // - a transient failure (overloaded, rate limited, 5xx, network) is tried again after 2 and then 5 minutes;
-// - if it still fails, or the failure won't clear by waiting (sign-in refused, usage limit, other), it reports
+// - if it still fails, or the failure won't clear by waiting (sign-in refused, usage limit, a model the server doesn't
+//   have, other), it reports
 //   "model_failed" to Box Turtle on the task channel (vsock 1028), which asks the person;
 // - when Pi works again (the person typed, or Continue on the dashboard), it reports "resumed" once.
 import { execFile } from "node:child_process";
@@ -17,11 +18,15 @@ const TASK = "/agent/task.json";
 const LIMIT = /usage.?limit|insufficient_quota|quota.?exceeded|out of budget|billing|available balance/i;
 const SIGNIN = /(?<![a-z0-9])(?:401|403)(?![a-z0-9])|unauthori[sz]ed|forbidden|invalid.?(?:api.?key|token|grant)|(?:token|session).{0,20}(?:expired|revoked)|not (?:signed|logged) in|authenticat/i;
 
-export type Kind = "service" | "signin" | "limit" | "other";
+// The server has no such model (Ollama and vLLM answer 404; others say "model … not found"). Waiting won't help (#44).
+const MISSING = /^\s*404\b|model\b.{0,120}\b(?:not found|does not exist|not available)|no such model|unknown model|model_not_found/i;
+
+export type Kind = "service" | "signin" | "limit" | "model_missing" | "other";
 
 export function classify(msg: { stopReason?: string; errorMessage?: string }, retryable = isRetryableAssistantError): Kind {
   const text = msg.errorMessage || "";
   if (LIMIT.test(text)) return "limit";
+  if (MISSING.test(text)) return "model_missing";
   if (SIGNIN.test(text)) return "signin";
   if (retryable(msg as any)) return "service";
   return "other";

@@ -1,7 +1,7 @@
 #!/bin/sh
 # PID 1 inside a Box Turtle turtle microVM.
 # Kernel arguments (set by the host supervisor):
-#   bt_mode=interactive|job|measure  bt_cred=inject|login  bt_tokens=1  bt_dns=<ip>  bt_rows/bt_cols
+#   bt_mode=interactive|job|probe|measure  bt_cred=inject|login  bt_tokens=1  bt_dns=<ip>  bt_rows/bt_cols
 #   bt_netcheck=<ip:port,...>  (self-test only) report whether each target accepts a TCP connection
 #   bt_model=1  the turtle's model uses an OpenAI-compatible connection: 127.0.0.1:11400 is bridged to vsock 1031
 # Disks (found by ext4 label): bt-work (/work: an instance's durable workspace, or a job's scratch disk),
@@ -165,6 +165,38 @@ case "$(arg bt_mode)" in
     tar -C /work --exclude=./.turtle --exclude=./lost+found -cf /tmp/result.tar . 2>/dev/null &&
       bt-artifact publish /tmp/result.tar result.tar >/dev/null 2>&1 || echo "BT: could not publish result.tar"
     echo "BT: job exit=$rc uptime=$(cut -d' ' -f1 /proc/uptime)s"
+    poweroff_now ;;
+  probe)
+    # Check model (ADR 0033): one Pi run with only the read tool, asked to read a random token and repeat it. Pi's
+    # JSON events are boiled down to one line (BT-PROBE) for the host, which decides what worked; never the prompt.
+    echo "BT: probe start"
+    mkdir -p /tmp/probe && cp /agent/probe-token /tmp/probe/token.txt 2>/dev/null
+    PI_OFFLINE=1 timeout 180 pi --mode json -p --no-session --no-extensions --tools read \
+      "Use the read tool to read the file /tmp/probe/token.txt, then reply with exactly the text it contains." </dev/null 2>/dev/null |
+      node -e '
+        const rl = require("readline").createInterface({ input: process.stdin });
+        const s = { deltas: { text: 0, toolcall: 0, thinking: 0 }, assistant: [], tools: [], retries: 0, settled: false };
+        const cut = (x, n) => String(x == null ? "" : x).slice(0, n);
+        rl.on("line", (l) => {
+          let e; try { e = JSON.parse(l); } catch { return; }
+          if (e.type === "message_update") {
+            const k = ((e.assistantMessageEvent || {}).type || "").replace(/_delta$/, "");
+            if (k in s.deltas && /_delta$/.test(e.assistantMessageEvent.type)) s.deltas[k]++;
+          } else if (e.type === "message_end" && e.message && e.message.role === "assistant" && s.assistant.length < 12) {
+            const c = Array.isArray(e.message.content) ? e.message.content : [];
+            s.assistant.push({ stop: e.message.stopReason, error: e.message.errorMessage ? cut(e.message.errorMessage, 600) : null,
+              text: cut(c.filter((x) => x.type === "text").map((x) => x.text).join(""), 600),
+              calls: c.filter((x) => x.type === "toolCall").slice(0, 4).map((x) => ({ name: cut(x.name, 60), argsError: x.argumentsError ? cut(x.argumentsError, 300) : null })) });
+          } else if (e.type === "tool_execution_end" && s.tools.length < 6) {
+            const r = e.result || {};
+            s.tools.push({ name: cut(e.toolName, 60), isError: !!e.isError,
+              text: cut((Array.isArray(r.content) ? r.content : []).map((x) => x.text || "").join(""), 300) });
+          } else if (e.type === "auto_retry_start") s.retries++;
+          else if (e.type === "agent_settled") s.settled = true;
+        });
+        rl.on("close", () => console.log("BT-PROBE: " + JSON.stringify(s)));
+      '
+    echo "BT: probe exit uptime=$(cut -d' ' -f1 /proc/uptime)s"
     poweroff_now ;;
   *)
     # measure: idle Pi plus memory reports every 5 s

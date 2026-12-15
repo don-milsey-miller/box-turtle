@@ -312,6 +312,7 @@ const STATIC = {
   '/graph.js': ['graph.js', 'text/javascript'],
   '/canvas.js': ['canvas.js', 'text/javascript'],
   '/workflows-ui.js': ['workflows-ui.js', 'text/javascript'],
+  '/models-ui.js': ['models-ui.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
   '/logo.png': ['logo.png', 'image/png'],
   '/favicon-32.png': ['favicon-32.png', 'image/png'],
@@ -496,7 +497,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/models') {
       const [conns, list] = await Promise.all([M.list(), sup({ op: 'list' })]);
       return send(res, 200, { ok: true, default: M.describe({ ...M.getDefault(), source: 'default' }), connections: conns,
-        openai_models: list.models || [] });
+        openai_models: list.models || [], openai_used_by: M.usersOf(M.BUILTIN) });
     }
     if (req.method === 'POST' && url.pathname === '/api/models/default') return send(res, 200, { ok: true, default: M.describe(M.setDefault(await readJson(req))) });
     if (req.method === 'POST' && url.pathname === '/api/connections') return send(res, 200, { ok: true, connection: await M.put(await readJson(req)) });
@@ -508,6 +509,7 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/models') return send(res, 200, { ok: true, model: M.addModel(id, b) });
       if (sub === '/model-settings') return send(res, 200, { ok: true, model: M.setModelMeta(id, String(b.model || ''), b.meta) });
       if (sub === '/model-delete') return send(res, 200, M.removeModel(id, String(b.model || '')));
+      if (sub === '/check') return send(res, 202, M.check(id, String(b.model || '')));   // Check model: runs in the background
       return send(res, 404, { ok: false, error: 'not found' });
     }
     // ----- backups (#14, ADR 0025) -----

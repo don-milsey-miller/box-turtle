@@ -50,7 +50,28 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
    then install it on the same repositories. Then, for each repository a profile can write to, choose **Lock main**
    in the profile editor. (Command line: `bt-github.py setup-merger --app-id <ID> --key <file>.pem`.)
 6. Run `./onboard.sh` again to run the self-test.
+   **Your own model server** (optional, instead of or as well as ChatGPT): see [below](#using-your-own-model-server).
 7. **Backups** (optional): on the GitHub card, **Backups** → **Set up**. See [backup.md](backup.md).
+
+## Using your own model server
+Turtles can use models from an OpenAI-compatible server: Ollama, vLLM, llama.cpp's `llama-server`, or a hosted
+service. The model must support tool calls: Pi works by calling tools.
+1. **Connections** → **Model servers** → **Add a model server**. Give it a name and its address, for example
+   `http://127.0.0.1:11434` for Ollama on this computer, `http://192.168.1.50:8000` for vLLM on your network, or a
+   hosted service's `https://…/v1` address. Add an API key if the server needs one. **Streams at once** is how many
+   model calls it gets together (1 suits a server on this computer).
+2. **Save**. Box Turtle asks the server for its models (**Refresh models** asks again). If a server doesn't list
+   them, **Add a model id** exactly as the server names it, for example `qwen2.5-coder:7b`.
+3. Under a model's **Settings**, set its real context window and maximum output if you know them. Otherwise Pi's
+   defaults are used (128,000 and 16,384 tokens), which a small local model may not handle.
+4. **Check** a model before you rely on it: a short-lived turtle asks it to read a file with a tool and repeat what
+   it says. **Works** means Pi can work with it (streaming and tool calls); **Doesn't work** says which step failed
+   and why. It doesn't measure how good the model is at coding.
+5. Choose where to use it: **Settings** → **Default model** for every turtle, a profile's **Model** (Advanced
+   options) for that profile's turtles, or **Change model** on one turtle's page. A change applies from the next task.
+
+The host makes the calls, so a server on this computer or your network works even though turtles can't reach those
+addresses themselves. The key stays on this computer.
 
 ## Options
 | Option | Use |
@@ -69,7 +90,7 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 | `~/.local/share/box-turtle/instances/` | Each turtle's durable workspace (`work.ext4`, 10 GB reserved, sparse) |
 | `~/.local/share/box-turtle/artifacts/` | Files turtles shared with their group |
 | `~/.local/share/box-turtle/limits.json`, `capacity.json` | Adjusted limits; daily peaks and refused launches |
-| `~/.config/box-turtle/credentials/` | Model sign-in and the two GitHub App keys (only readable by you) |
+| `~/.config/box-turtle/credentials/` | Model sign-in, model servers and their keys (`inference.json`), and the two GitHub App keys (only readable by you) |
 | `~/.config/systemd/user/bt-supervisor.service` | The service |
 
 Problems: see [troubleshooting.md](troubleshooting.md).

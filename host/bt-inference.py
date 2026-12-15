@@ -360,8 +360,9 @@ async def _read_head(reader):
 USAGE_RE = re.compile(rb'"usage"\s*:\s*\{[^{}]*?"prompt_tokens"\s*:\s*(\d+)[^{}]*?"completion_tokens"\s*:\s*(\d+)')
 
 
-async def proxy(c, model, streams, reader, writer, log, tag):
-    """Forward one guest request to connection c. Only POST /v1/chat/completions for `model`, and GET /v1/models."""
+async def proxy(c, model, streams, reader, writer, log, tag, on_wait=None):
+    """Forward one guest request to connection c. Only POST /v1/chat/completions for `model`, and GET /v1/models.
+    on_wait(True/False): called when this request has to wait for a free stream, and when it stops waiting."""
     t0, status, usage, sent_model = time.time(), None, None, None
     held = False
     limit = c.get("max_streams") or 0
@@ -404,7 +405,15 @@ async def proxy(c, model, streams, reader, writer, log, tag):
                 status = 403
                 return
             if limit:
-                if not await streams.acquire(c["id"], limit, PROXY["queue_s"]):
+                waits = streams.busy(c["id"])[0] >= limit
+                if waits and on_wait:
+                    on_wait(True)
+                try:
+                    got = await streams.acquire(c["id"], limit, PROXY["queue_s"])
+                finally:
+                    if waits and on_wait:
+                        on_wait(False)
+                if not got:
                     _reply(writer, 503, f"{c['name']} is busy: other turtles are using all of its {limit} stream(s); "
                                         f"waited {PROXY['queue_s'] // 60} minutes")
                     status = 503
@@ -494,6 +503,99 @@ async def _read_upstream_head(ur):
             k, v = l.split(":", 1)
             rest.append((k.strip(), v.strip()))
     return (code, parts[2] if len(parts) > 2 else ""), rest
+
+
+# ---------- Check model (ADR 0033): what a probe turtle's Pi did, step by step ----------
+PROBE_STEPS = ("reach", "stream", "tool_call", "round_trip")
+PROBE_NAMES = {"reach": "Reaches the server and the model", "stream": "Streams its answer",
+               "tool_call": "Calls a tool the way Pi expects", "round_trip": "Uses the tool's result"}
+STATUS_RE = re.compile(r"^\s*(\d{3})\b")
+
+
+def _reach_problem(err, c_name, model):
+    """A model call's error as a reach problem (key, missing model, can't connect), or None for anything else."""
+    m = STATUS_RE.match(err or "")
+    code = int(m.group(1)) if m else None
+    low = (err or "").lower()
+    if code in (401, 403) and "may use only the model" not in low:
+        return f"{c_name} refused the API key ({err[:200]})"
+    if code == 404 or re.search(r"model .{0,120}(not found|does not exist)|no such model|unknown model", low):
+        return f"{c_name} has no model {model!r} ({err[:200]})"
+    if "can't reach" in low or code in (502, 504) or "econnrefused" in low or "fetch failed" in low:
+        return err[:300]
+    return None
+
+
+def probe_verdict(summary, token, c_name, model):
+    """summary: the one line the probe turtle printed (see init-turtle.sh), or None if it never finished.
+    Returns {"ok", "steps": [{"step", "name", "pass": True/False/None, "detail"}], "failed": step or None}."""
+    res = {k: (None, "") for k in PROBE_STEPS}
+
+    def done():
+        steps, failed = [], None
+        for k in PROBE_STEPS:
+            ok, detail = res[k]
+            if failed:
+                ok, detail = None, "not checked: an earlier step failed"
+            elif ok is False:
+                failed = k
+            elif ok is None:
+                failed, ok = k, False
+                detail = detail or "no answer within the time limit"
+            steps.append({"step": k, "name": PROBE_NAMES[k], "pass": ok, "detail": re.sub(r"\s+", " ", detail).strip()})
+        return {"ok": failed is None, "steps": steps, "failed": failed}
+
+    if not isinstance(summary, dict):
+        res["reach"] = (False, "the check didn't finish: no answer from the model within the time limit")
+        return done()
+    msgs = [m for m in summary.get("assistant") or [] if isinstance(m, dict)]
+    errors = [str(m.get("error") or "") for m in msgs if m.get("error")]
+    good = [m for m in msgs if not m.get("error")]
+    deltas = summary.get("deltas") or {}
+    nd = sum(int(deltas.get(k) or 0) for k in ("text", "toolcall", "thinking"))
+    # 1. reach: any answer without an error; otherwise the first error, said in plain words
+    if not good:
+        err = errors[0] if errors else "no answer"
+        why = _reach_problem(err, c_name, model)
+        if why or not errors:
+            res["reach"] = (False, why or "no answer from the model")
+            return done()
+        res["reach"] = (True, "the server answered")
+        res["stream"] = (False, f"the answer didn't arrive as a stream ({err[:300]})")
+        return done()
+    res["reach"] = (True, "the server answered")
+    # 2. streaming: Pi saw the answer arrive in pieces
+    if nd < 2:
+        res["stream"] = (False, "the answer arrived in one piece, not as a stream")
+        return done()
+    res["stream"] = (True, f"{nd} pieces")
+    # 3. a structured tool call to read
+    calls = [c for m in good for c in (m.get("calls") or []) if isinstance(c, dict)]
+    if not calls:
+        text = " ".join(str(m.get("text") or "") for m in good).strip()
+        res["tool_call"] = (False, "it answered without calling a tool" + (f": {text[:200]!r}" if text else ""))
+        return done()
+    bad = next((c for c in calls if c.get("argsError")), None)
+    if bad and not any(c.get("name") == "read" and not c.get("argsError") for c in calls):
+        res["tool_call"] = (False, f"its tool call's arguments weren't valid JSON ({str(bad.get('argsError'))[:200]})")
+        return done()
+    if not any(c.get("name") == "read" for c in calls):
+        res["tool_call"] = (False, f"it called {calls[0].get('name')!r} instead of read")
+        return done()
+    res["tool_call"] = (True, "called read")
+    # 4. the tool's result came back to the model, and it used it
+    tools = [x for x in summary.get("tools") or [] if isinstance(x, dict)]
+    if not any(x.get("name") == "read" and not x.get("isError") for x in tools):
+        res["round_trip"] = (False, "Pi couldn't run the tool call: " + (str(tools[0].get("text"))[:200] if tools else "no tool result"))
+        return done()
+    final = str(good[-1].get("text") or "")
+    if token in final:
+        res["round_trip"] = (True, "repeated what the file says")
+    elif errors and msgs[-1].get("error"):
+        res["round_trip"] = (False, f"the answer after the tool's result failed ({errors[-1][:200]})")
+    else:
+        res["round_trip"] = (False, "it didn't use the tool's result" + (f": {final.strip()[:200]!r}" if final.strip() else ""))
+    return done()
 
 
 def main(argv):

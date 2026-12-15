@@ -534,3 +534,32 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .list .trig-row { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr) 250px; gap: 6px 16px; align-items: start; }
 .trig-row .acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; }
 .run-report { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 8px; }
+
+/* ---------- model servers and model choice (#44, ADR 0033) ---------- */
+.providers-wide { margin-top: 20px; }
+.providers-wide .provider .card-actions { margin-top: 12px; }
+#server-panel form label, #server-panel .inline-form label { display: grid; gap: 4px; margin: 0 0 12px; }
+#server-panel form label.inline { display: flex; gap: 8px; align-items: center; }
+#server-panel input:not([type=checkbox]), #server-panel textarea { width: 100%; }
+#srv-models-box, #srv-danger { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+#srv-models-box h3 { margin: 0; font-size: 16px; }
+.model-table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; }
+.model-table th, .model-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.model-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.model-table code { overflow-wrap: anywhere; }
+.model-table .model-settings-row td { padding-top: 0; }
+.model-table .model-settings-row summary { font-size: 13px; color: var(--muted); }
+.model-table .row-actions { text-align: right; white-space: nowrap; }
+.model-meta { padding: 8px 0 4px; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.inline-form label { display: grid; gap: 4px; min-width: 16rem; }
+.inline-form select { max-width: 32rem; }
+#td-model-form label { display: grid; gap: 4px; }
+#td-model-form select { width: 100%; }
+.check-result { margin: 6px 0 4px; } .check-result p { margin: 0 0 2px; }
+.check-steps { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.check-steps li { margin: 1px 0; overflow-wrap: anywhere; }
+.model-table .row-actions button + button { margin-left: 6px; }
+.model-table code { word-break: normal; overflow-wrap: anywhere; }
+.model-table td:first-child { width: 45%; }
+.model-from { font-size: 12px; }

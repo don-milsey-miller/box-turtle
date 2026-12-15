@@ -13,7 +13,7 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
     ▼
 ┌──────────────────────── Host (Rocky Linux 10, your normal user) ─────────────────────────┐
 │ Host supervisor (systemd user service)                                                   │
-│  • starts and stops all microVMs        • keeps credentials (model sign-in, GitHub key)  │
+│  • starts and stops all microVMs        • keeps credentials (model sign-in, keys)        │
 │  • relays the dashboard to the browser  • accepts only a fixed list of requests          │
 │       │ vsock (no network)                 │ vsock: access tokens only                   │
 │       ▼                                    ▼                                             │
@@ -190,6 +190,16 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   short-lived access token (about 1 hour), renewed by the host over a vsock channel that answers nothing but token
   requests, so turtles can run for hours. A rejected renewal shows as "needs attention". Current.
   OpenAI hasn't published terms for this use by open-source agents; check its current terms if that matters to you.
+- **Model servers** (ADR 0033, #44): your own OpenAI-compatible servers (Ollama, vLLM, llama.cpp or a hosted
+  service), each with an address, an optional API key and a limit on streams at once. The host keeps them; the key
+  never reaches central command or a turtle. A turtle on a server's model talks to `127.0.0.1:11400` inside its VM,
+  which is a vsock channel to the host; the host sends only model calls for that turtle's one model to that one
+  server, adding the key. So a server on this computer or your network works without opening the turtle's firewall.
+  Which model a turtle uses: its own choice, else its profile's, else the default (Settings); a task keeps the model
+  it started with until it ends, and a missing server or model stops the turtle with a message instead of switching
+  to another model. **Check model** starts a short-lived turtle that runs Pi once against the model, through the
+  same proxy and settings, and reports which of four steps worked: reaching it, streaming, a tool call, using the
+  tool's result. Current (tested with a stand-in server; live tests with real servers pending).
 - **GitHub:** a GitHub App created from the dashboard with GitHub's manifest flow (no webhooks; contents, pull
   requests and issues), installed on only the repositories turtles may use. GitHub returns a one-time code that only
   the host exchanges for the app's private key, which stays on the host. A profile lists repositories and an access
@@ -262,4 +272,4 @@ The default is **512 MB**. Memory allows about eight such turtles at once on 8 G
 ## Scope
 - One user, one host. No multiple users or teams, and no turtles across computers.
 - Linux only (Rocky Linux 10 reference). Windows and macOS are not supported.
-- No local models: the model runs in the cloud.
+- Models run on a service: your ChatGPT subscription or a model server you run or rent. Box Turtle doesn't install or run models.

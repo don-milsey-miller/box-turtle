@@ -47,7 +47,8 @@ on Box Turtle for isolation.** Give turtles only tasks, files and repositories y
 ## Scope
 - **One person, one computer.** No shared accounts, multiple users or teams, and turtles on different computers
   don't talk to each other.
-- **Model:** your OpenAI ChatGPT subscription, signed in once. Turtles never receive the long-lived sign-in.
+- **Model:** your OpenAI ChatGPT subscription, signed in once, or your own OpenAI-compatible model servers (Ollama,
+  vLLM, llama.cpp or a hosted service). Turtles never receive the long-lived sign-in or a server's key.
 - **Other services** (GitHub first) are connected once and granted per profile. A profile gets only what it lists.
 - **Profiles:** built-in examples to learn from and copy, plus your own.
 
@@ -59,7 +60,9 @@ on Box Turtle for isolation.** Give turtles only tasks, files and repositories y
 - **KVM** available to your user (`/dev/kvm`). Box Turtle runs directly on the host: it doesn't support running
   inside another virtual machine (nested virtualization).
 - **One `sudo` step during setup** to create the network devices turtles use. Everyday use needs no root.
-- A ChatGPT subscription that Pi can sign in with. Models run in the cloud, not on your computer.
+- A ChatGPT subscription that Pi can sign in with, or an OpenAI-compatible model server whose models can call tools.
+  A model server can run on this computer, your network or the internet; the minimum hardware is too small to run
+  a useful model locally.
 - A GitHub account. Connecting it is part of setup: turtles keep and share their work in repositories you choose.
 
 Windows and macOS are not supported.
@@ -74,6 +77,8 @@ Windows and macOS are not supported.
 | GitHub access per profile (GitHub App, 1-hour repository-scoped tokens) | Works |
 | Lock main: a separate merging app, so only merges you approve can update main | Works |
 | Connections page: providers (OpenAI, GitHub with Turtle access, Approved merges, Backups), summary, filters and search, side panels to set up and manage, one status vocabulary | Works |
+| Model servers (OpenAI-compatible): add, list their models, model settings, Check model (streaming and tool calls with Pi); default model, profile and turtle model choice; a task keeps its model | Works with a stand-in server; live tests with Ollama, vLLM and llama.cpp pending |
+| Model servers in profile files and backups | Planned (#44) |
 | Documentation, standards, profile format | Drafts |
 | Independent security review | Planned |
 | Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works |

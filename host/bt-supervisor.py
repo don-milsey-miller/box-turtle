@@ -71,7 +71,7 @@ TASK_STATES = ("done", "blocked", "failed", "rework")   # what a turtle may repo
 # Reported by the turtle's model-watch extension, not by bt-task (ADR 0028): the model service failed and Pi stopped
 # retrying, or Pi is working again. Like "blocked", they only change this turtle's own task.
 MODEL_STATES = ("model_failed", "resumed")
-MODEL_KINDS = ("service", "signin", "limit", "other")
+MODEL_KINDS = ("service", "signin", "limit", "model_missing", "other")
 MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_max=200, peers_max=12)   # ADR 0022
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -541,6 +541,8 @@ class Turtle:
         self.inbox, self.handed, self.msg_times = [], set(), []   # messages for this turtle (workflow runs)
         self.gh_token, self.gh_tokens = None, []   # this VM's own GitHub tokens, revoked when it stops
         self.model_conn, self.model = None, None    # an OpenAI-compatible connection id and model (ADR 0033)
+        self.model_wait = False                     # a model call is waiting for a free stream of its server
+        self.probe_token = None                     # Check model: what the model must read back
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -565,7 +567,7 @@ class Turtle:
                 "started": self.started, "ended": self.ended, "profile": self.profile, "profile_name": self.profile_name,
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
                 "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
-                "rows": self.rows, "cols": self.cols}
+                "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait}
 
 
 class Supervisor:
@@ -774,7 +776,7 @@ class Supervisor:
         mode = req.get("mode")
         if turtle not in turtle_names():
             return {"ok": False, "error": f"unknown turtle {turtle!r}"}
-        if mode not in ("job", "interactive", "login"):
+        if mode not in ("job", "interactive", "login", "probe"):   # probe: Check model, from probe_model() only
             return {"ok": False, "error": "mode must be job or interactive"}
         mem = req.get("mem_mb") or 512
         if not isinstance(mem, int) or not LIMITS["mem_min"] <= mem <= self.limits["vm_mem_max_mb"]:
@@ -848,6 +850,15 @@ class Supervisor:
                     return {"ok": False, "error": "assignment: first message too long"}
                 clean["first"] = first
             assignment = clean
+        probe = None
+        if mode == "probe":
+            try:
+                settings, conn = pi_settings(req.get("settings"))
+            except ValueError as e:
+                return {"ok": False, "reason": "model", "error": str(e)}
+            if not conn:
+                return {"ok": False, "error": "Check model needs a model server's model"}
+            probe = {"pi_settings": settings, "model_conn": conn, "token": "bt-" + secrets.token_hex(8)}
         if mode == "job" and (not isinstance(task, str) or not task.strip() or len(task) > LIMITS["task_max"]):
             return {"ok": False, "error": f"a job needs a task of 1..{LIMITS['task_max']} characters"}
         if mode == "job" or profile is not None:
@@ -880,7 +891,7 @@ class Supervisor:
         try:
             sdir, wdir = os.path.join(stage, "secrets"), os.path.join(stage, "work")
             os.makedirs(sdir), os.makedirs(wdir)
-            model_conn = (profile or {}).get("model_conn")
+            model_conn = (profile or probe or {}).get("model_conn")
             if mode != "login" and not model_conn:   # a turtle on another model connection gets no ChatGPT token
                 try:
                     await asyncio.to_thread(self.cred_issue, os.path.join(sdir, "auth.json"), 45)
@@ -931,6 +942,14 @@ class Supervisor:
                         fh.write(f"[user]\n\tname = {ident['name']}\n\temail = {ident['email']}\n"
                                  "[credential \"https://github.com\"]\n\thelper = bt\n"
                                  "[init]\n\tdefaultBranch = main\n[push]\n\tautoSetupRemote = true\n")
+            if probe:   # Check model: Pi's settings and models.json as a turtle would get them, and the token to read
+                with open(os.path.join(sdir, "settings.json"), "w") as fh:
+                    json.dump(probe["pi_settings"], fh)
+                with open(os.path.join(sdir, "models.json"), "w") as fh:
+                    json.dump(model_conn["models_json"], fh)
+                with open(os.path.join(sdir, "probe-token"), "w") as fh:
+                    fh.write(probe["token"] + "\n")
+                t.model_conn, t.model, t.probe_token = model_conn["conn"]["id"], model_conn["model"], probe["token"]
             if assignment:   # the guest starts Pi in this assignment's own session
                 t.task, t.task_id = assignment["id"], assignment["task"]
                 t.peers, t.run = assignment["peers"], assignment["run"]
@@ -960,12 +979,12 @@ class Supervisor:
             return {"ok": False, "error": str(e)}
         finally:
             shutil.rmtree(stage, ignore_errors=True)
-        bt_mode = "job" if mode == "job" else "interactive"
+        bt_mode = mode if mode in ("job", "probe") else "interactive"
         bt_cred = "login" if mode == "login" else "inject"
         cfg = {
             "boot-source": {"kernel_image_path": KERNEL, "boot_args":
                 f"console=ttyS0 reboot=k panic=1 pci=off quiet ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off "
-                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode != 'login')} bt_model={int(bool(t.model_conn))} "
+                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} "
                 f"bt_rows={rows} bt_cols={cols} init=/init-turtle.sh"
                 + (f" bt_netcheck={','.join(netcheck)}" if netcheck else "")},
             "drives": [
@@ -1004,7 +1023,7 @@ class Supervisor:
             write_private(t.cfg, json.dumps(cfg))
             t.cgroup = self.cg.create(f"vm-{tid}", mem, t.vcpus) if self.cg else None
             argv = Cgroups.wrap(t.cgroup, [FIRECRACKER, "--api-sock", t.api, "--config-file", t.cfg])
-            if mode == "job":
+            if mode in ("job", "probe"):
                 t.proc = await asyncio.create_subprocess_exec(*argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                                               stderr=subprocess.STDOUT, start_new_session=True)
                 asyncio.create_task(self.pump_pipe(t))
@@ -1070,7 +1089,8 @@ class Supervisor:
             btinf._reply(writer, 503, "this turtle's model connection was removed")
             writer.close()
             return
-        await btinf.proxy(c, t.model, self.streams, reader, writer, log, t.id)
+        await btinf.proxy(c, t.model, self.streams, reader, writer, log, t.id,
+                          on_wait=lambda w: setattr(t, "model_wait", w))
 
     async def handle_gh_token(self, t, reader, writer):
         """Answer a turtle's GitHub token request: a token limited to the turtle's own repositories and access."""
@@ -1151,7 +1171,7 @@ class Supervisor:
                 return
             kind, retries = req.get("kind"), req.get("retries", 0)
             if state == "model_failed" and (kind not in MODEL_KINDS or type(retries) is not int or not 0 <= retries <= 10):
-                writer.write(b'{"ok": false, "error": "model_failed: kind must be service, signin, limit or other"}\n')
+                writer.write(b'{"ok": false, "error": "model_failed: kind must be service, signin, limit, model_missing or other"}\n')
                 return
             if state in MODEL_STATES and req.get("handoff") is not None:
                 writer.write(b'{"ok": false, "error": "no hand-off with a model report"}\n')
@@ -1534,7 +1554,7 @@ class Supervisor:
             for t in list(self.turtles.values()):
                 if t.ended is not None or t.state not in ("running", "starting"):
                     continue
-                if t.mode == "job":
+                if t.mode in ("job", "probe"):   # no terminal; a probe stops itself after 3 minutes
                     if now - t.started / 1000 >= JOB_MAX_S:
                         log(f"{t.id}: job ran for {JOB_MAX_S // 3600} hours; stopping")
                         asyncio.create_task(self.stop(t.id, f"stopped after {JOB_MAX_S // 3600} hours (job time limit)"))
@@ -1750,6 +1770,42 @@ class Supervisor:
         log(f"desktop notification: {title}")
         return {"ok": True}
 
+    async def probe_model(self, req):
+        """Check model (ADR 0033): a short-lived turtle runs Pi once against this model, through the same proxy and
+        models.json as a real turtle, with only the read tool. Uses a slot for up to about 3 minutes."""
+        settings = req.get("settings")
+        if not isinstance(settings, dict) or not isinstance(settings.get("connection"), str) or settings.get("connection") == btinf.BUILTIN:
+            return {"ok": False, "error": "Check model needs a model server's model"}
+        settings = {k: settings.get(k) for k in ("connection", "model", "model_meta")}
+        c = btinf.get(settings["connection"])
+        t0 = time.time()
+        r = await self.launch({"turtle": "pi-base", "mode": "probe", "mem_mb": 512, "settings": settings})
+        if not r.get("ok"):
+            if r.get("reason") == "no_slot":
+                return {"ok": False, "reason": "no_slot", "error": "all turtle slots are in use; check again when one is free"}
+            return {"ok": False, "reason": r.get("reason"), "error": r.get("error")}
+        t = self.turtles[r["id"]]
+        try:
+            await asyncio.wait_for(asyncio.shield(t.proc.wait()), 240)
+        except asyncio.TimeoutError:
+            await self.stop(t.id, "Check model took too long")
+        for _ in range(100):
+            if t.ended is not None and t.lockfd is None:
+                break
+            await asyncio.sleep(0.1)
+        token, model = t.probe_token, t.model
+        res = self.result(t.id)
+        line = next((l for l in reversed((res.get("console") or "").splitlines()) if l.startswith("BT-PROBE: ")), None)
+        try:
+            summary = json.loads(line[len("BT-PROBE: "):]) if line else None
+        except ValueError:
+            summary = None
+        verdict = btinf.probe_verdict(summary, token, c["name"] if c else "the server", model)
+        verdict["seconds"] = round(time.time() - t0)
+        log(f"check model {model} on {c['name'] if c else settings['connection']}: "
+            f"{'works' if verdict['ok'] else 'failed at ' + str(verdict['failed'])} ({verdict['seconds']} s)")
+        return {"ok": True, "result": verdict}
+
     async def connections(self, op, req):
         """OpenAI-compatible model connections. Central command never gets a key back, only key_set."""
         try:
@@ -1887,6 +1943,8 @@ class Supervisor:
                     resp = {"ok": True, **(await asyncio.to_thread(btgithub.status_info))}
                 except btgithub.GitHubError as e:
                     resp = {"ok": False, "error": str(e)}
+            elif op == "conn_probe":   # Check model: a short-lived turtle, only this model, only the read tool
+                resp = await self.probe_model(req)
             elif op in ("conn_list", "conn_put", "conn_delete", "conn_discover"):   # model connections (ADR 0033)
                 resp = await self.connections(op, req)
             elif op == "cred_status":
