@@ -259,6 +259,18 @@ const GraphView = (() => {
       fit, show,
       refit() { fitted = false; requestAnimationFrame(() => fit()); },
       focus(key) { const b = nodeEl(key)?.querySelector('.gv-body'); if (b) { show(key); b.focus(); } },
+      // Where something dragged from outside (the palette, #60) would land: null outside the canvas (or on its zoom
+      // buttons); else the point on the canvas and the step under the pointer, if any
+      dropAt(cx, cy) {
+        const b = el.getBoundingClientRect();
+        if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) return null;
+        const hit = document.elementFromPoint(cx, cy);
+        if (hit && hit.closest('.gv-zoom')) return null;
+        const node = hit && el.contains(hit) ? hit.closest('.gv-node') : null;
+        return { ...toWorld({ x: cx - b.left, y: cy - b.top }), key: node ? node.dataset.key : null };
+      },
+      // Light up the step a drop would connect to (null: none)
+      mark(key) { layer.querySelectorAll('.gv-node.target').forEach((x) => { if (x.dataset.key !== key) x.classList.remove('target'); }); if (key) nodeEl(key)?.classList.add('target'); },
       get selection() { return sel; },
     };
   }

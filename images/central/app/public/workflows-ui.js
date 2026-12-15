@@ -75,16 +75,33 @@ function renderSidebar() {
   if (runsTab) { $('#wf-all').setAttribute('aria-current', 'page'); $('#wf-tab-lib').removeAttribute('aria-current'); }
   else { $('#wf-tab-lib').setAttribute('aria-current', 'page'); $('#wf-all').removeAttribute('aria-current'); }
 }
+// A small picture of a run's steps for the Runs lists (#60): the workflow's shape, each box coloured by its state,
+// and the same in words for screen readers
+const PIC_WORDS = { done: 'complete', active: 'working', ask: 'need you', bad: 'stopped', wait: 'waiting' };
+function runThumb(pic) {
+  if (!pic || !pic.length) return '';
+  const W = 200, H = 96, xs = pic.map((n) => n.x), ys = pic.map((n) => n.y);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs) + W, y1 = Math.max(...ys) + H;
+  const by = new Map(pic.map((n) => [n.key, n]));
+  let svg = `<svg viewBox="${x0 - 20} ${y0 - 20} ${x1 - x0 + 40} ${y1 - y0 + 40}" preserveAspectRatio="xMidYMid meet" aria-hidden="true" focusable="false">`;
+  for (const n of pic) for (const k of n.after || []) { const a = by.get(k); if (a) { const m = Math.max(40, (n.x - a.x - W) / 2);
+    svg += `<path class="rw" d="M${a.x + W} ${a.y + 48} C${a.x + W + m} ${a.y + 48} ${n.x - m} ${n.y + 48} ${n.x} ${n.y + 48}"/>`; } }
+  for (const n of pic) svg += `<rect class="rb ${esc(n.state)}${n.kind === 'approval' ? ' approval' : ''}" x="${n.x}" y="${n.y}" width="${W}" height="${H}" rx="14"/>`;
+  const count = (st) => pic.filter((n) => n.state === st).length;
+  const words = [`${count('done')} of ${pic.length} steps complete`, ...['active', 'ask', 'bad'].filter((st) => count(st)).map((st) => `${count(st)} ${st === 'ask' && count(st) === 1 ? 'needs you' : PIC_WORDS[st]}`)].join(', ');
+  return `<span class="run-thumb" title="${esc(words)}">${svg}</svg><span class="sr-only">${esc(words)}</span></span>`;
+}
 function runRow(x, withName) {
   return `<tr>${withName ? `<td><a href="#run/${enc(x.id)}"><b>${esc(x.name)}</b></a></td>` : ''}
       <td>${esc(x.goal.split('\n')[0].slice(0, 120))}</td>
+      <td>${runThumb(x.picture)}</td>
       <td><span class="badge ${RUN_KIND[x.state] || ''}">${esc(RUN_LABEL[x.state] || x.state)}</span>${x.needs_you && x.state === 'running' ? ' <span class="badge warn">Needs you</span>' : ''}${['waiting', 'queued'].includes(x.state) && x.note ? `<br><span class="hint">${esc(x.note)}</span>` : ''}</td>
       <td>${esc(when(x.started || x.created))}</td><td><a class="small-link" href="#run/${enc(x.id)}">Open</a></td></tr>`;
 }
 function renderRunsTab() {
   const id = editing && editing.id, rows = id ? workflows.runs.filter((x) => x.workflow_id === id) : [];
   $('#we-run-rows').innerHTML = rows.length ? rows.map((x) => runRow(x, false)).join('')
-    : `<tr><td colspan="4" class="hint">${id ? 'No runs yet. Press Run… to start one.' : 'Save the workflow first.'}</td></tr>`;
+    : `<tr><td colspan="5" class="hint">${id ? 'No runs yet. Press Run… to start one.' : 'Save the workflow first.'}</td></tr>`;
   const live = rows.filter((x) => ['waiting', 'running', 'paused', 'approval'].includes(x.state)).length;
   $('#tab-runs-n').textContent = live ? `${live} going` : '';
   $('#tab-runs-n').hidden = !live;
@@ -95,7 +112,7 @@ async function refreshWorkflows() {
   if (!currentWorkflow) {
     showMain(currentWfTab === 'runs' ? 'runs' : 'library');
     const r = workflows.runs;
-    $('#wf-run-rows').innerHTML = r.length ? r.map((x) => runRow(x, true)).join('') : '<tr><td colspan="5" class="hint">No runs yet.</td></tr>';
+    $('#wf-run-rows').innerHTML = r.length ? r.map((x) => runRow(x, true)).join('') : '<tr><td colspan="6" class="hint">No runs yet.</td></tr>';
     refreshAutomation();
   } else {
     renderRunsTab();
@@ -771,21 +788,24 @@ function removeEdge(from, to) {
   say(`${stepName(to)} no longer comes after ${stepName(from)}.`);
   commit(); renderEditor(to);
 }
-// A new step: after the selected one (else after the last), placed to its right in the first free spot
-function addStep(kind) {
+// A new step: after the selected one (else after the last), placed to its right in the first free spot. Dragged from
+// the palette (#60): `after` a step it was dropped onto (placed to its right), or `at` the point where it was dropped
+// on empty space, not connected.
+function addStep(kind, opts = {}) {
   readPanel();
   if (editing.steps.length >= 8) return say('A workflow has at most 8 steps.', true);
   const steps = BTGraph.normalize(editing.steps), nums = numbers();
   const ends = steps.filter((x) => !steps.some((y) => y.after.includes(x.key)));
-  const from = editing.steps.find((x) => x.key === selectedKey) || ends.sort((a, b) => nums.get(b.key) - nums.get(a.key))[0] || null;
-  let x = from ? from.x + 270 : 40, y = from ? from.y : 40;
+  const from = opts.at ? null : editing.steps.find((x) => x.key === (opts.after || selectedKey)) || ends.sort((a, b) => nums.get(b.key) - nums.get(a.key))[0] || null;
+  const clamp = (v) => Math.max(0, Math.min(BTGraph.MAX_POS, v));
+  let x = opts.at ? clamp(opts.at.x - GraphView.NODE_W / 2) : from ? from.x + 270 : 40, y = opts.at ? clamp(opts.at.y - 40) : from ? from.y : 40;
   const taken = (px, py) => editing.steps.some((s) => Math.abs(s.x - px) < 220 && Math.abs(s.y - py) < 150);
-  while (taken(x, y)) y += 180;
+  if (!opts.at) while (taken(x, y)) y += 180;
   const key = newKey(), after = from ? [from.key] : [];
   editing.steps.push(kind === 'approval' ? { key, kind: 'approval', title: 'Your approval', instructions: '', after, x: BTGraph.snap(x), y: BTGraph.snap(y) }
     : newTurtleStep(key, BTGraph.snap(x), BTGraph.snap(y), after));
   selectedKey = key; selEdge = null;
-  say(from ? `Added a step after ${stepName(from.key)}.` : 'Added a step.');
+  say(from ? `Added a step after ${stepName(from.key)}.` : opts.at ? 'Added a step where you dropped it. To connect it, drag from the dot of the step before it onto it.' : 'Added a step.');
   commit(); renderEditor();
   gv.show(key);
   if (kind === 'approval') gv.focus(key); else $('#sp-turtle').focus();
@@ -892,8 +912,48 @@ $('#leave-stay').addEventListener('click', () => $('#leave-dialog').close());
 window.addEventListener('beforeunload', (e) => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
 
 $('#we-save').addEventListener('click', () => saveWorkflow());
-$('#we-add').addEventListener('click', () => addStep('turtle'));
-$('#we-add-approval').addEventListener('click', () => addStep('approval'));
+$('#we-add').addEventListener('click', () => { if (!palJustDropped) addStep('turtle'); });
+$('#we-add-approval').addEventListener('click', () => { if (!palJustDropped) addStep('approval'); });
+// Drag a step from the palette onto the canvas (#60). A plain press still adds after the selected step (and the
+// keyboard does the same); once the pointer moves, a copy of the tile follows it and the step under it lights up.
+let palDrag = null, palGhost = null, palJustDropped = false;
+function palEnd(e, drop) {
+  const d = palDrag; palDrag = null;
+  palGhost?.remove(); palGhost = null;
+  document.body.classList.remove('palette-dragging');
+  if (!d || !d.moved) return;
+  palJustDropped = true; setTimeout(() => { palJustDropped = false; }, 0);   // the press's own click isn't a second add
+  gv.mark(null);
+  const at = drop ? gv.dropAt(e.clientX, e.clientY) : null;
+  if (at) addStep(d.kind, at.key ? { after: at.key } : { at });
+  else say(drop ? 'Dropped outside the canvas: nothing was added.' : 'Nothing was added.');
+}
+for (const [id, kind] of [['#we-add', 'turtle'], ['#we-add-approval', 'approval']]) {
+  $(id).addEventListener('pointerdown', (e) => { if (e.button === 0 && editing) palDrag = { kind, x: e.clientX, y: e.clientY, moved: false }; });
+}
+document.addEventListener('pointermove', (e) => {
+  if (!palDrag) return;
+  if (!palDrag.moved && Math.hypot(e.clientX - palDrag.x, e.clientY - palDrag.y) < 6) return;
+  e.preventDefault();
+  if (!palDrag.moved) {
+    palDrag.moved = true;
+    palGhost = document.createElement('div');
+    palGhost.className = `we-ghost${palDrag.kind === 'approval' ? ' approval' : ''}`;
+    palGhost.setAttribute('aria-hidden', 'true');
+    palGhost.textContent = palDrag.kind === 'approval' ? '✓ Your approval' : 'T Turtle task';
+    document.body.append(palGhost);
+    document.body.classList.add('palette-dragging');
+  }
+  palGhost.style.left = `${e.clientX + 10}px`; palGhost.style.top = `${e.clientY + 10}px`;
+  const at = gv.dropAt(e.clientX, e.clientY);
+  palGhost.classList.toggle('off', !at);
+  gv.mark(at && at.key);
+});
+document.addEventListener('pointerup', (e) => { if (palDrag) palEnd(e, true); });
+document.addEventListener('pointercancel', (e) => { if (palDrag) palEnd(e, false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && palDrag && palDrag.moved) { e.stopPropagation(); e.preventDefault(); palEnd(e, false); }
+}, true);
 $('#we-undo').addEventListener('click', () => undo(true));
 $('#we-redo').addEventListener('click', () => undo(false));
 $('#we-tidy').addEventListener('click', () => {
