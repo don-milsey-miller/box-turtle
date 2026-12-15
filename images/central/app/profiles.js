@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const FORMAT = 'box-turtle-profile';
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;          // 2: "model" may name a model server (#44); a file is written as version 1 when it doesn't
+const READS = [1, 2];
 const MAX_TEXT = 100000;
 const MAX_ROLE = 200;
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -25,7 +26,7 @@ class InputError extends Error {}
 function migrate(db) {
   const cols = () => db.prepare('PRAGMA table_info(profiles)').all().map((c) => c.name);
   for (const col of ['role TEXT', 'responsibilities TEXT', 'instructions TEXT', 'info_sources TEXT', 'model TEXT',
-    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT', 'model_conn TEXT']) {
+    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT', 'model_conn TEXT', 'model_wanted TEXT']) {
     if (!cols().includes(col.split(' ')[0])) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
   }
   // #44 (ADR 0033): a profile that named a ChatGPT model keeps it as its own choice; the others use the default
@@ -42,6 +43,26 @@ const text = (v, max, label) => {
   return v;
 };
 
+// Model servers by name (set by server.js from models.js): files name a server, the database holds its id
+let modelNames = { idByName: () => null, nameOf: () => null };
+function useModelNames(n) { modelNames = n; }
+
+// A model named by server (files, backups, and the editor keeping one that isn't set up here): {connection, id}.
+// Found here: that server's id. Not found: kept as wanted, so the profile can't start until it exists (ADR 0033).
+function modelByRef(r) {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) throw new InputError('Model: expected {"connection": "<model server name>", "id": "<model id>"}.');
+  onlyKeys(r, ['connection', 'id'], 'Model');
+  const name = String(r.connection || '').trim(), id = String(r.id || '').trim();
+  if (!name || name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) throw new InputError('Model: the model server\'s name, 1 to 60 characters.');
+  const conn = modelNames.idByName(name);
+  if (conn === 'openai') {
+    if (id && !MODEL_RE.test(id)) throw new InputError('Model: letters, digits, dots, dashes and underscores only.');
+    return { model_conn: 'openai', model: id, model_wanted: null };
+  }
+  if (!MODEL_ID_RE.test(id)) throw new InputError(`Model: the id of a model on ${name}, as the server names it (up to 200 characters).`);
+  return conn ? { model_conn: conn, model: id, model_wanted: null } : { model_conn: null, model: '', model_wanted: JSON.stringify({ connection: name, id }) };
+}
+
 // Validate a profile as sent by the editor or an import. Returns the clean fields.
 function check(b) {
   const name = String(b.name || '').trim();
@@ -52,8 +73,13 @@ function check(b) {
   if (!Number.isInteger(ws) || ws < 1 || ws > 50) throw new InputError('Workspace: 1 to 50 GB.');
   // The model (ADR 0033): model_conn null = use the default; "openai" = ChatGPT (empty model: automatic); a
   // connection id needs a model. Without model_conn (version 1 files, older pages) a model means ChatGPT.
-  let model = String(b.model || '').trim();
+  let model = typeof b.model === 'string' ? b.model.trim() : '', model_wanted = null;
   let model_conn = b.model_conn === undefined ? (model ? 'openai' : null) : (b.model_conn ? String(b.model_conn) : null);
+  let ref = b.model_ref;
+  if (ref == null && !model_conn && typeof b.model_wanted === 'string' && b.model_wanted) {   // a stored row (duplicate, restore)
+    try { ref = JSON.parse(b.model_wanted); } catch { ref = null; }
+  }
+  if (ref != null) ({ model_conn, model, model_wanted } = modelByRef(ref));
   if (!model_conn) model = '';
   else if (model_conn === 'openai') { if (model && !MODEL_RE.test(model)) throw new InputError('Model: letters, digits, dots, dashes and underscores only.'); }
   else if (!CONN_RE.test(model_conn)) throw new InputError('Model: no such model connection.');
@@ -67,7 +93,7 @@ function check(b) {
   if (repos.length > 20) throw new InputError('GitHub: at most 20 repositories per profile.');
   for (const r of repos) if (!REPO_RE.test(r)) throw new InputError(`GitHub: "${r}" is not owner/name.`);
   return {
-    name, mem, workspace_gb: ws, model, model_conn, thinking, tools: TOOLS.filter((t) => tools.includes(t)),
+    name, mem, workspace_gb: ws, model, model_conn, model_wanted, thinking, tools: TOOLS.filter((t) => tools.includes(t)),
     role: text(b.role, MAX_ROLE, 'Role').trim(),
     responsibilities: text(b.responsibilities, MAX_TEXT, 'Responsibilities'),
     instructions: text(b.instructions, MAX_TEXT, 'Instructions'),
@@ -186,15 +212,23 @@ function loadExamples() {
   });
 }
 
-// ---------- export / import (format box-turtle-profile, version 1) ----------
+// ---------- export / import (format box-turtle-profile, version 1 or 2) ----------
+// The model in a file: "" (the default), a ChatGPT model id, or (version 2) {connection, id} for a model server,
+// by name, so the file means the same on another computer. Never an id of this computer, never a key.
+function modelForFile(row) {
+  if (row.model_conn && row.model_conn !== 'openai') return { connection: modelNames.nameOf(row.model_conn) || 'a removed model server', id: row.model || '' };
+  if (!row.model_conn && row.model_wanted) { try { const w = JSON.parse(row.model_wanted); return { connection: w.connection, id: w.id }; } catch { return ''; } }
+  return row.model_conn === 'openai' ? row.model || '' : '';
+}
 function toExport(row, files) {
   const s = settingsOf(row);
+  const model = modelForFile(row);
   return {
-    format: FORMAT, version: FORMAT_VERSION,
+    format: FORMAT, version: typeof model === 'object' ? 2 : 1,
     profile: {
       name: row.name, role: row.role || '', responsibilities: row.responsibilities || '', instructions: row.instructions || '',
       info_sources: row.info_sources || '', agents_md: row.agents_md || '',
-      model: s.model, thinking: s.thinking, tools: s.tools, mem_mb: row.mem_mb || DEFAULT_MEM, workspace_gb: row.workspace_gb || DEFAULT_WORKSPACE_GB,
+      model, thinking: s.thinking, tools: s.tools, mem_mb: row.mem_mb || DEFAULT_MEM, workspace_gb: row.workspace_gb || DEFAULT_WORKSPACE_GB,
       github: { repos: reposOf(row), access: row.github_access || '' },
       files: files.map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') })),
     },
@@ -213,16 +247,22 @@ function onlyKeys(o, allowed, where) {
 
 function parseExport(d) {
   if (!d || typeof d !== 'object' || d.format !== FORMAT) throw new InputError(`Not a Box Turtle profile (expected "format": "${FORMAT}").`);
-  if (d.version !== FORMAT_VERSION) throw new InputError(`Unsupported profile version ${d.version} (this Box Turtle reads version ${FORMAT_VERSION}).`);
+  if (!READS.includes(d.version)) throw new InputError(`Unsupported profile version ${d.version} (this Box Turtle reads versions ${READS.join(' and ')}).`);
   onlyKeys(d, ['format', 'version', 'profile'], 'Profile file');
-  return parseProfile(d.profile, 'Profile');
+  return parseProfile(d.profile, 'Profile', d.version);
 }
 
 // The "profile" object of the format (also used inside a box-turtle-workflow file)
-function parseProfile(p, where) {
+// version: the profile format version the object follows (2 allows a model server's model)
+function parseProfile(p, where, version = 1) {
   onlyKeys(p, PROFILE_KEYS, where);
   if (p.github != null) onlyKeys(p.github, ['repos', 'access'], `${where} github`);
-  const fields = check({ ...p, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access });
+  let ref;
+  if (p.model != null && typeof p.model === 'object') {
+    if (version < 2) throw new InputError(`${where}: "model" names a model server, which needs profile format version 2.`);
+    ref = p.model;
+  } else if (p.model != null && typeof p.model !== 'string') throw new InputError(`${where}: "model" must be text or {"connection", "id"}.`);
+  const fields = check({ ...p, model: ref ? '' : p.model, model_ref: ref, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access });
   const files = [];
   let total = 0;
   for (const f of Array.isArray(p.files) ? p.files : []) {
@@ -237,5 +277,5 @@ function parseProfile(p, where) {
   return { fields, files };
 }
 
-module.exports = { InputError, migrate, check, parseProfile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
+module.exports = { InputError, migrate, check, parseProfile, useModelNames, modelForFile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
   reposOf, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };

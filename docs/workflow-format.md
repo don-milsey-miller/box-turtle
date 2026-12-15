@@ -1,4 +1,4 @@
-# Workflow file format (`box-turtle-workflow`, version 2)
+# Workflow file format (`box-turtle-workflow`, version 3)
 
 A workflow file holds one workflow and, if needed, the profiles its steps use. It lets your own coding agent
 (for example Claude Code or Codex) draft a whole workflow for you: Box Turtle runs no AI for this. You import the
@@ -9,8 +9,13 @@ On the dashboard: **Workflows → Draft with a coding agent…** writes a reques
 format and your current profiles). **Import…** reads a file. **Export** on a workflow writes one.
 
 Version 2 adds `after` (which steps a step waits for, so steps can work at the same time) and `x`, `y` (where a step
-sits on the canvas). Version 1 files still import: they have no `after`, so their steps are a line. Export writes
-version 2.
+sits on the canvas). Version 1 files still import: they have no `after`, so their steps are a line.
+
+Version 3 lets a profile's `model` name a model server, as in [profile format](profile-format.md#a-model-on-a-model-server-version-2)
+version 2: `{"connection": "<model server name>", "id": "<model id>"}`. Export writes version 3 when a profile in the
+file uses a model server, and version 2 otherwise. A profile whose model server isn't set up on this computer still
+imports; the review says so, and its turtles don't start until you add that server or choose another model. A
+turtle's own model choice is not part of a workflow file.
 
 Triggers (a workflow starting on its own from a GitHub issue or label) are not part of this format: they belong to
 this installation's repositories and are set up on the dashboard, in the workflow's editor.
@@ -50,7 +55,7 @@ profiles Planner, Developer and Tester).
 ## Fields
 | Field | Rules |
 |---|---|
-| `format`, `version` | Exactly `"box-turtle-workflow"`, and `2` (or `1`: the same without `after`, `x`, `y`). Other versions are refused |
+| `format`, `version` | Exactly `"box-turtle-workflow"`, and `3` (or `2`: profiles' `model` is text only; or `1`: also without `after`, `x`, `y`). Other versions are refused |
 | `workflow.name` | Up to 60 characters. If taken, the import adds " (2)" |
 | `workflow.description` | Text, up to 2,000 characters |
 | `workflow.steps` | 1 to 8 steps. Without `after`, in order (a line); with it, in any order |

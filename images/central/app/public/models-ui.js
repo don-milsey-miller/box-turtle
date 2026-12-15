@@ -42,12 +42,13 @@ function modelOptions(inherit, value) {
 }
 function readChoice(select) {
   if (!select.value) return null;
-  const [c, m] = JSON.parse(select.value);
-  return { conn: c, model: m };
+  const v = JSON.parse(select.value);
+  if (v[0] === '@want') return { ref: { connection: v[1], id: v[2] } };
+  return { conn: v[0], model: v[1] };
 }
 
 // ---------- the Connections page: the Model servers card ----------
-function serverState(s) { return s.refresh_error || !s.models.length ? 'action' : 'connected'; }
+function serverState(s) { return s.refresh_error || !s.models.length || (s.key_needed && !s.key_set) ? 'action' : 'connected'; }
 const usedText = (u) => (u && u.length ? u.slice(0, 3).map((x) => (x.kind === 'default' ? 'the default' : `${x.kind} ${x.name}`)).join(', ') + (u.length > 3 ? ` and ${u.length - 3} more` : '') : 'nothing yet');
 function renderServers() {
   const list = models?.connections || [];
@@ -58,6 +59,7 @@ function renderServers() {
     const st = serverState(s);
     const meta = st === 'connected'
       ? `<span>${plural(s.models.length, 'model')}</span>${dot}<span>${s.key_set ? 'Key set' : 'No key'}</span>${dot}<span>${s.max_streams ? `${plural(s.max_streams, 'stream')} at once` : 'No stream limit'}</span>${dot}<span>Used by ${esc(usedText(s.used_by))}</span>`
+      : s.key_needed && !s.key_set ? 'Enter its API key: it had one in the backup you restored, and backups never hold keys.'
       : s.refresh_error ? `Refreshing its models failed: ${esc(s.refresh_error)}` : 'No models yet: refresh its models or add a model id.';
     return `<div class="conn sub" data-search="${esc(s.name)} ${esc(s.base_url)}">
       <span class="conn-ic"><svg class="ic"><use href="#i-server"/></svg></span>
@@ -255,10 +257,18 @@ async function fillProfileModel(prof) {
   await refreshModels();
   const def = models ? models.default.label : 'the default';
   const value = prof && prof.model_conn ? { conn: prof.model_conn, model: prof.model || '' } : null;
-  $('#pf-model').innerHTML = modelOptions(`Use the default model (now: ${def})`, value);
+  let html = modelOptions(`Use the default model (now: ${def})`, value);
+  // A model on a server that isn't set up here (from a file or a backup): kept as it is until you choose another
+  let want = null;
+  try { want = prof && !prof.model_conn && prof.model_wanted ? JSON.parse(prof.model_wanted) : null; } catch { want = null; }
+  if (want) {
+    html = html.replace(' selected', '') + `<option value="${esc(JSON.stringify(['@want', want.connection, want.id]))}" selected>Not set up here: ${esc(want.id)} on ${esc(want.connection)}</option>`;
+  }
+  $('#pf-model').innerHTML = html;
 }
 function profileModelBody() {
   const c = readChoice($('#pf-model'));
+  if (c && c.ref) return { model_conn: null, model: '', model_ref: c.ref };
   return c ? { model_conn: c.conn, model: c.model } : { model_conn: null, model: '' };
 }
 

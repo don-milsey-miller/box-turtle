@@ -104,6 +104,9 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | A label was added but nothing started | Labels added by apps (bots, GitHub Actions) never start runs; nor do issues opened by people outside the repository (new-issue triggers). Events from before the trigger was turned on don't count. Box Turtle checks once a minute; Activity says why an event didn't start a run |
 | An automatic run stays **In line** | One automatic run goes at a time: the run in front may be waiting for your approval or paused for you (Workflows → Automatic runs says which). Work you started yourself that is waiting for room goes first. Automatic runs may also be paused |
 | An automatic run was **Skipped** | When it reached the front of the line, its issue was closed or deleted, or the label was removed. Label the issue again to queue it again |
+| A turtle says its profile's model is on a model server that "isn't set up on this computer" | The profile came from a file or a backup made where that server exists. Add a model server with exactly that name (Connections → Model servers) and the model, or choose another model for the profile. Box Turtle never uses another model instead |
+| A model server says **Enter its API key** after a restore | Backups never hold keys. Open the server (Manage) and enter its key again |
+| Adding a model server says the name is taken | Files and backups name model servers, so each name is used once (case doesn't matter), and "ChatGPT" is the built-in connection. Choose another name |
 | An imported profile is called "… (2)" | You already had a profile with that name but different contents. A file never changes your profiles; compare the two and delete the one you don't want |
 
 ## Notifications and diagnostics

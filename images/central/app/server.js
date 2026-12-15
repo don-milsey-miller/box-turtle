@@ -67,11 +67,11 @@ const q = {
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
   profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
-    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   profUpdate: db.prepare(`UPDATE profiles SET name = ?, description = ?, role = ?, responsibilities = ?, instructions = ?,
     info_sources = ?, agents_md = ?, mem_mb = ?, workspace_gb = ?, model = ?, thinking = ?, tools = ?, github_repos = ?,
-    github_access = ?, updated = ?, model_conn = ? WHERE id = ?`),
+    github_access = ?, updated = ?, model_conn = ?, model_wanted = ? WHERE id = ?`),
   profByName: db.prepare('SELECT id FROM profiles WHERE lower(name) = lower(?)'),
   profByExample: db.prepare('SELECT id FROM profiles WHERE example_id = ?'),
   metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
@@ -102,7 +102,7 @@ function uniqueName(name) {
 function insertProfile(p, kind = 'custom', exampleId = null) {
   const id = newProfileId(p.name), now = Date.now();
   q.profInsert.run(id, p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
-    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now, p.model_conn);
+    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now, p.model_conn, p.model_wanted);
   return id;
 }
 function insertFiles(id, files) { for (const f of files) q.fileUpsert.run(id, f.name, f.data, f.data.length); }
@@ -196,6 +196,7 @@ function tarNames(buf) {
 const groupOf = (pid) => 'p-' + pid.slice(0, 38);
 // Model connections and which model each turtle uses (models.js, ADR 0033)
 const M = require('./models.js')({ db, sup, q, ev: E.ev });
+P.useModelNames({ idByName: (n) => M.idByName(n), nameOf: (id) => M.nameOf(id) });   // files name model servers, not ids
 setInterval(() => { try { M.prune(); } catch { /* next hour */ } }, 3600 * 1000);
 const T = require('./turtles.js')({ db, sup, P, M, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev: E.ev });
 
@@ -266,7 +267,7 @@ E.needs((key) => {
   if (what === 'backup') return (q.metaGet.get('backup_error') || {}).value ? { href: '#connections' } : null;
   return null;
 });
-const B = require('./backup.js')({ db, sup, P, q, T, W, TR, ev: E.ev, setting, dataDir: DATA });
+const B = require('./backup.js')({ db, sup, P, q, T, W, TR, M, ev: E.ev, setting, dataDir: DATA });
 const IMP = require('./importer.js')({ db, P, q, T, W, E, uniqueName, insertProfile, insertFiles, refuseBackupRepo });
 setInterval(() => B.tick().catch((e) => console.log(`BT-MGMT: backup: ${e.message}`)), 3600 * 1000);
 setTimeout(() => B.tick().catch(() => {}), 5 * 60 * 1000);
@@ -548,7 +549,7 @@ const server = http.createServer(async (req, res) => {
         const need = approvalNeeded(old, p, b.approve_access);
         if (need) return send(res, 409, need);
         q.profUpdate.run(p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
-          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, p.model_conn, b.id);
+          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, p.model_conn, p.model_wanted, b.id);
         const e = P.expansion(old, p);
         E.ev('profile', e.any ? `Changed the profile ${p.name}; you approved: ${P.describeExpansion(e, p.github_access).replace(/^This gives turtles from this profile /, '')}` : `Changed the profile ${p.name}`);
         return send(res, 200, { ok: true, id: b.id });
@@ -575,7 +576,7 @@ const server = http.createServer(async (req, res) => {
       const id = insertProfile(fields);
       insertFiles(id, files);
       E.ev('profile', `Imported the profile ${fields.name}${fields.github_repos.length ? ` (you approved ${fields.github_access} access to ${fields.github_repos.join(', ')})` : ''}`);
-      return send(res, 200, { ok: true, id, name: fields.name });
+      return send(res, 200, { ok: true, id, name: fields.name, model_missing: (fields.model_wanted ? (() => { const w = JSON.parse(fields.model_wanted); return `${w.id} on ${w.connection}`; })() : null) });
     }
     if (req.method === 'GET' && url.pathname === '/api/github/protection') {
       const repos = (url.searchParams.get('repos') || '').split(',').filter(Boolean);

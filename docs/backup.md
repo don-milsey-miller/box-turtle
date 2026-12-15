@@ -11,6 +11,7 @@ automatically; you can turn them off in Settings.
 | Turtles: names and which profile they use | Turtles' workspaces (`/work`) and Pi sessions |
 | Workflows, with their triggers' settings (a restored trigger comes back turned off) | Task, run and message history; Activity; triggers' state and the line of automatic runs |
 | Settings: notifications, manual resource limits | Shared files, VM images, caches |
+| Model servers: name, address, streams at once, models and their settings, whether it had an API key; the default model; turtles' own model choices | Model servers' API keys; Check model results |
 
 This is a backup of what you set up in Box Turtle, not of your computer. To keep workspaces and history as well,
 back up `~/.local/share/box-turtle/` on this computer with your usual backup tool.
@@ -62,6 +63,10 @@ What restore does and doesn't do:
   are kept, unless you tick **Also remove profiles and workflows that aren't in this backup** (a profile a turtle
   uses is always kept).
 - It never deletes a turtle or a workspace. Restored turtles get a fresh, empty workspace when they first start.
+- Model servers are matched by name. One this computer doesn't have is added, **without its API key** (a backup
+  never holds keys): the review says which ones had a key, and the Connections page asks you to enter it again.
+  Models and their settings are restored onto servers you already have; nothing is removed from them. Undo last
+  restore doesn't remove a server it added.
 - Nothing starts by itself: no turtle, task or workflow run.
 - It is refused while a turtle runs or a workflow run is in progress. Stop them first.
 - It is all or nothing: if anything in the backup is invalid, nothing changes.
@@ -72,7 +77,8 @@ What restore does and doesn't do:
 2. Connections → GitHub → Backups: set up the backup app again and install it on your **existing** backup
    repository.
 3. Settings → Backups → Restore….
-4. Connect GitHub and set up merging again (Connections). Profiles keep their repository lists. Choose **Lock main**
+4. Enter the API key of each model server that had one (Connections → Model servers: it says **Enter its API key**).
+5. Connect GitHub and set up merging again (Connections). Profiles keep their repository lists. Choose **Lock main**
    again for each repository: GitHub's rule still names the old merging app, and locking again switches it to the
    new one.
 

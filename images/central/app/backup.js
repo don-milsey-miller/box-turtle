@@ -17,7 +17,7 @@ const WF_RE = /^w-[0-9a-f]{8}$/;
 const README = `# Box Turtle backup
 
 This private repository holds backups of a Box Turtle installation: profiles (with their files), turtles (names
-only), workflows (with their triggers' settings) and settings. Each commit is one backup. Box Turtle's backup app writes it; turtles can't reach it.
+only), workflows (with their triggers' settings), model servers (addresses and models, never their keys) and settings. Each commit is one backup. Box Turtle's backup app writes it; turtles can't reach it.
 
 Not in here: sign-ins, tokens or keys; task and run history; turtles' workspaces; shared files. This is a backup of
 what you built in Box Turtle, not of the computer.
@@ -32,7 +32,7 @@ class BackupError extends Error {
   constructor(msg, status = 400) { super(msg); this.status = status; }
 }
 
-module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir }) {
+module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, dataDir }) {
   const UNDO = path.join(dataDir, 'restore-undo.json');
   const meta = (k, d = null) => { const r = q.metaGet.get(k); return r ? r.value : d; };
   const num = (k) => Number(meta(k, 0)) || 0;
@@ -56,8 +56,8 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
     anyLive: db.prepare(`SELECT count(*) AS n FROM wf_runs WHERE state IN (${W.LIVE.map(() => '?').join(',')})`),
     anyTask: db.prepare(`SELECT count(*) AS n FROM tasks WHERE state IN (${T.ACTIVE.map(() => '?').join(',')})`),
     profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
-      agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   };
 
   // ---------- what a backup holds ----------
@@ -84,6 +84,8 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
     for (const w of s.workflows.all()) files[`workflows/${w.id}.json`] = json(workflowDoc(w));
     files['turtles.json'] = json({ turtles: s.turtles.all() });
     files['settings.json'] = json(await settingsDoc());
+    try { files['models.json'] = json(await M.backupDoc()); }   // model servers, the default, turtles' own models (#44)
+    catch (e) { throw new BackupError(e.message, 502); }
     files['README.md'] = Buffer.from(README);
     const listed = Object.keys(files).sort();
     const manifest = {
@@ -214,7 +216,10 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
     const notify = st.notify && typeof st.notify === 'object' ? st.notify : {};
     const settings = { notify: { enabled: notify.enabled !== false, sound: notify.sound !== false },
       limits: st.limits && typeof st.limits === 'object' ? st.limits : null };
-    return { profiles, turtles, workflows, settings };
+    let models = null;
+    try { models = 'models.json' in listed ? M.parseBackupDoc(doc('models.json'), ID_RE) : null; }
+    catch (e) { throw new BackupError(e.message); }
+    return { profiles, turtles, workflows, settings, models };
   }
 
   // ---------- restoring ----------
@@ -227,8 +232,8 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
     }
   };
   // Apply items to the database (the caller holds a transaction). Returns what changed, for review or the event.
-  function applyItems(it, removeMissing) {
-    const plan = { profiles: [], turtles: [], workflows: [], settings: [], kept: [], removed: [] };
+  function applyItems(it, removeMissing, serversAdded = []) {
+    const plan = { profiles: [], turtles: [], workflows: [], servers: [], settings: [], kept: [], removed: [] };
     const now = Date.now();
     const backupRepo = (meta('backup_repo') || '').toLowerCase();
     for (const p of it.profiles) {
@@ -241,16 +246,16 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
       if (local) {
         const same = JSON.stringify(P.toExport(local, q.filesData.all(p.id))) === JSON.stringify(P.toExport(
           { ...local, name, role: f.role, responsibilities: f.responsibilities, instructions: f.instructions, info_sources: f.info_sources,
-            agents_md: f.agents_md, mem_mb: f.mem, workspace_gb: f.workspace_gb, model: f.model, model_conn: f.model_conn, thinking: f.thinking, tools: JSON.stringify(f.tools),
+            agents_md: f.agents_md, mem_mb: f.mem, workspace_gb: f.workspace_gb, model: f.model, model_conn: f.model_conn, model_wanted: f.model_wanted, thinking: f.thinking, tools: JSON.stringify(f.tools),
             github_repos: f.github_repos.join('\n'), github_access: f.github_access }, p.files));
         if (same) { plan.profiles.push({ id: p.id, name, change: 'unchanged', github: access }); continue; }
         q.profUpdate.run(name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
-          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, f.model_conn, p.id);
+          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, f.model_conn, f.model_wanted, p.id);
         q.filesDeleteAll.run(p.id);
         plan.profiles.push({ id: p.id, name, change: 'replaced', github: access, was: { github: { repos: P.reposOf(local), access: local.github_access || '' } } });
       } else {
         s.profInsert.run(p.id, name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
-          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now, f.model_conn);
+          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now, f.model_conn, f.model_wanted);
         plan.profiles.push({ id: p.id, name, change: 'added', github: access });
       }
       for (const file of p.files) q.fileUpsert.run(p.id, file.name, file.data, file.data.length);
@@ -267,6 +272,9 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
         plan.turtles.push({ id: t.id, name, change: 'added' });
       }
     }
+    // Model servers (by name; keys never travel), the default model and turtles' own models (#44). Servers this
+    // computer lacks were added on the host before this transaction; in a preview they are listed as to be added.
+    M.applyBackup(it.models, plan, it.turtles.map((t) => t.id), serversAdded);
     // Steps compared as Box Turtle reads them (ADR 0031 fills in `after` and places for older rows), keys in any order
     const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
       ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
@@ -362,7 +370,10 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
   async function restoreItems(it, removeMissing, label) {
     await idleOrThrow();
     const before = await build();   // what is replaced, kept for Undo last restore
-    const plan = inTransaction(() => applyItems(it, removeMissing === true), true);
+    // Model servers this computer doesn't have: added on the host first, without keys (Undo doesn't remove them)
+    let added;
+    try { added = await M.restoreServers(it.models); } catch (e) { throw new BackupError(e.message, e.status || 502); }
+    const plan = inTransaction(() => applyItems(it, removeMissing === true, added), true);
     fs.writeFileSync(UNDO + '.tmp', JSON.stringify({ time: Date.now(), label,
       files: Object.fromEntries(Object.entries(before.files).map(([k, b]) => [k, b.toString('base64')])) }), { mode: 0o600 });
     fs.renameSync(UNDO + '.tmp', UNDO);
@@ -374,6 +385,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
     const count = (xs, c) => xs.filter((x) => x.change === c).length;
     ev('system', `Restored ${label}: profiles ${count(plan.profiles, 'added')} added, ${count(plan.profiles, 'replaced')} replaced; `
       + `turtles ${count(plan.turtles, 'added')} added; workflows ${count(plan.workflows, 'added')} added, ${count(plan.workflows, 'replaced')} replaced`
+      + (plan.servers.some((x) => x.change === 'added') ? `; model servers ${count(plan.servers, 'added')} added` : '')
       + (plan.removed.length ? `; ${plan.removed.length} removed` : '') + '. Nothing was started.', { detail: plan });
     return plan;
   }

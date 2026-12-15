@@ -78,7 +78,7 @@ Windows and macOS are not supported.
 | Lock main: a separate merging app, so only merges you approve can update main | Works |
 | Connections page: providers (OpenAI, GitHub with Turtle access, Approved merges, Backups), summary, filters and search, side panels to set up and manage, one status vocabulary | Works |
 | Model servers (OpenAI-compatible): add, list their models, model settings, Check model (streaming and tool calls with Pi); default model, profile and turtle model choice; a task keeps its model | Works with a stand-in server; live tests with Ollama, vLLM and llama.cpp pending |
-| Model servers in profile files and backups | Planned (#44) |
+| Model servers in profile files (format 2), workflow files (format 3) and backups, by name and never with keys | Works |
 | Documentation, standards, profile format | Drafts |
 | Independent security review | Planned |
 | Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works |

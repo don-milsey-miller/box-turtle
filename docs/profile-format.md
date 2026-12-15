@@ -1,4 +1,4 @@
-# Profile file format (version 1)
+# Profile file format (versions 1 and 2)
 
 A **profile** describes one turtle role. The dashboard can **export** a profile to a file and **import** one, so an AI
 coding agent (or a person) can draft a profile as a file. Examples: [`images/central/app/examples/`](../images/central/app/examples/)
@@ -28,18 +28,32 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 
 | Field | Rules | Becomes |
 |---|---|---|
-| `format`, `version` | Exactly `"box-turtle-profile"` and `1`. Other versions are refused | |
+| `format`, `version` | Exactly `"box-turtle-profile"` and `1` or `2`. Other versions are refused. Version 2 only adds a `model` that names a model server | |
 | `name` | 1–60 characters, unique (an import gets " (2)" added if taken) | Profile name |
 | `role` | One line, up to 200 characters | First lines of the turtle's instructions |
 | `responsibilities`, `instructions`, `info_sources` | Text, up to 100,000 characters each | Sections of the turtle's instructions |
 | `agents_md` | Text | Pi's `AGENTS.md` (project rules) |
-| `model` | Empty or a ChatGPT model id Pi knows, `[A-Za-z0-9._-]`, up to 80 | A model id makes it the profile's own choice on ChatGPT (Pi's `defaultModel`, provider `openai`). Empty: the profile uses the default model set in Box Turtle, which may be on another connection (ADR 0033) |
+| `model` | Empty, a ChatGPT model id Pi knows (`[A-Za-z0-9._-]`, up to 80), or (version 2) `{"connection": "<model server name>", "id": "<model id>"}` | Empty: the profile uses the default model set in Box Turtle. A text id: the profile's own choice on ChatGPT. An object: a model on a model server, by the server's name (see below) |
 | `thinking` | Empty or `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | Pi's `defaultThinkingLevel` |
 | `tools` | Any of `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi's `defaultTools` (shapes behaviour; not a security limit) |
 | `mem_mb` | 128–4096; a turtle starts only within the host's limit (2048 by default) | Turtle memory |
 | `workspace_gb` | 1–50 | Workspace size when it is first created |
 | `github.repos`, `github.access` | Up to 20 `owner/name` of the connected GitHub account; `read` or `write` | Repositories cloned into `/work`, 1-hour passes |
 | `files` | Up to 50, 10 MB total; names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}` | `/work/inputs` at every start |
+
+## A model on a model server (version 2)
+```json
+"model": { "connection": "Home Ollama", "id": "qwen2.5-coder:7b" }
+```
+- `connection` is the model server's **name** as it appears on the Connections page (case doesn't matter), so the
+  file means the same on another computer. `"ChatGPT"` means the built-in ChatGPT connection.
+- `id` is the model's name as the server reports it, up to 200 characters (`:`, `/`, `@` and `+` allowed).
+- A file never holds the server's address or its API key; those stay on the computer.
+- Box Turtle writes version 2 only when the profile uses a model server, and version 1 otherwise.
+- **The server isn't set up on this computer:** the profile still imports, keeps that choice and says so. Its
+  turtles don't start (Box Turtle never quietly uses another model) until you add a model server with that name and
+  that model on the Connections page, or choose another model for the profile. Once the server exists the profile
+  uses it, even if you later rename the server.
 
 ## What a turtle receives
 Box Turtle assembles the turtle's instructions (added to Pi's own system prompt) from `name`, `role`,
@@ -61,5 +75,6 @@ GitHub access.
 - One job. If it needs two jobs, make two profiles.
 - Say where information lives instead of relying on memory: each task starts fresh.
 - Prefer `read` GitHub access unless the role must push branches and open pull requests.
-- Leave `model` empty unless the role needs a specific one.
+- Leave `model` empty unless the role needs a specific one. If it does, name the model server as the person named
+  it on their Connections page; don't guess one.
 - Never put secrets in a profile or its files.

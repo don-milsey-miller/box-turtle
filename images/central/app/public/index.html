@@ -799,7 +799,7 @@
     <label class="inline"><input type="checkbox" id="restore-remove"> Also remove profiles and workflows that aren't in this backup</label>
     <div class="card-actions"><button type="button" class="secondary" id="restore-preview">Show what would change</button>
       <span id="restore-msg" class="msg" role="status"></span></div>
-    <div id="restore-plan" aria-live="polite"></div>
+    <div id="restore-plan" aria-live="polite" tabindex="0" role="region" aria-label="What would change"></div>
     <div class="card-actions">
       <button type="button" id="restore-go" disabled>Restore this version</button>
       <button type="button" class="secondary" id="restore-cancel">Cancel</button>
