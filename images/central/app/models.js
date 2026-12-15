@@ -64,8 +64,12 @@ CREATE TABLE IF NOT EXISTS conn_models (conn_id TEXT NOT NULL, model_id TEXT NOT
   added INTEGER, PRIMARY KEY (conn_id, model_id));
 CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT NULL, model TEXT NOT NULL, source TEXT NOT NULL,
   created INTEGER);`);
+  // The last refresh of a connection's model list: when, and what went wrong (for its status on the page)
+  const connCols = db.prepare('PRAGMA table_info(connections)').all().map((c) => c.name);
+  for (const col of ['refreshed INTEGER', 'refresh_error TEXT']) if (!connCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE connections ADD COLUMN ${col}`);
   const s = {
-    names: db.prepare('SELECT id, name FROM connections'),
+    names: db.prepare('SELECT id, name, refreshed, refresh_error FROM connections'),
+    refreshed: db.prepare('UPDATE connections SET refreshed = ?, refresh_error = ? WHERE id = ?'),
     nameSet: db.prepare('INSERT INTO connections (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name'),
     nameDel: db.prepare('DELETE FROM connections WHERE id = ?'),
     models: db.prepare('SELECT * FROM conn_models WHERE conn_id = ? ORDER BY model_id COLLATE NOCASE'),
@@ -169,7 +173,9 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
     const known = new Set();
     for (const c of r.connections) { s.nameSet.run(c.id, c.name); known.add(c.id); }
     for (const x of s.names.all()) if (!known.has(x.id)) { s.nameDel.run(x.id); s.modelsDel.run(x.id); }   // removed on the host
-    return r.connections.map((c) => ({ ...c, models: s.models.all(c.id).map(rowView), used_by: usersOf(c.id) }));
+    const mine = Object.fromEntries(s.names.all().map((x) => [x.id, x]));
+    return r.connections.map((c) => ({ ...c, models: s.models.all(c.id).map(rowView), used_by: usersOf(c.id),
+      refreshed: mine[c.id].refreshed || null, refresh_error: mine[c.id].refresh_error || null }));
   }
   async function put(b) {
     const body = { op: 'conn_put', id: b.id || null, name: b.name, base_url: b.base_url,
@@ -207,8 +213,9 @@ CREATE TABLE IF NOT EXISTS model_pins (session TEXT PRIMARY KEY, conn TEXT NOT N
   async function discover(conn) {
     if (!CONN_RE.test(conn)) throw new ModelError('No such model connection.', 404);
     const r = await sup({ op: 'conn_discover', id: conn }, 30000);
-    if (!r.ok) return { ok: false, kind: r.kind, error: `${nameOf(conn)}: ${r.error}` };
     const now = Date.now();
+    if (!r.ok) { s.refreshed.run(now, r.error, conn); return { ok: false, kind: r.kind, error: `${nameOf(conn)}: ${r.error}` }; }
+    s.refreshed.run(now, null, conn);
     db.exec('BEGIN');
     try {
       s.unlist.run(conn);

@@ -47,6 +47,12 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | "ChatGPT is not connected" | Connections → ChatGPT subscription → **Sign in** |
 | OpenAI card says **Action required** | The stored sign-in stopped working (for example after signing out of all ChatGPT sessions). **Reconnect** |
 | During ChatGPT sign-in the browser shows "can't connect" at `127.0.0.1:1455` | Expected: copy that whole address from the browser and paste it into the Pi terminal |
+| A model server says **Action required** | It has no models yet, or refreshing its models failed (the card says why). Check the server is running and the address is right (Ollama: `http://127.0.0.1:11434`), then **Fix** → **Refresh models**, or **Add a model id** by hand |
+| "the server refused the API key" | Model server → **Manage** → enter the key again. Changing the address asks for the key again on purpose |
+| A turtle won't start: "The model connection of … was removed" or "… has no model … any more" | The server or model it was set to use was removed. Choose another on the turtle's page (**Change model**), in its profile, or in Settings → Default model. Box Turtle never switches to another model by itself |
+| A model server can't be removed | Something still uses it: the panel says what (the default, a profile, a turtle or a task). Change those first, or wait for the task to end |
+| A turtle on a model server waits a long time, then the model "stopped answering" | The server takes one call at a time (**Streams at once**) and other turtles were using it, or it is slow. Raise Streams at once if the server can take more, or use fewer turtles at once |
+| A turtle on a local model loops, forgets, or cuts its answers short | The model's context window or maximum output may be smaller than Pi's defaults: set them under the model's **Settings**. Small models often call tools badly; try a larger one |
 | A GitHub connection says **Action required** | Usually the app exists but isn't installed: **Fix** opens its panel; **Install on GitHub**, then **I've installed it** |
 | A GitHub connection says **Error** | The app, its key or its installation was removed on GitHub. **Fix** → **Disconnect**, then set it up again |
 | "this GitHub setup link has expired or was already used" | Each Connect GitHub link works once, for an hour. Start again from Connections |

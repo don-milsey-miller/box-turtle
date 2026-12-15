@@ -312,6 +312,7 @@ const STATIC = {
   '/graph.js': ['graph.js', 'text/javascript'],
   '/canvas.js': ['canvas.js', 'text/javascript'],
   '/workflows-ui.js': ['workflows-ui.js', 'text/javascript'],
+  '/models-ui.js': ['models-ui.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
   '/logo.png': ['logo.png', 'image/png'],
   '/favicon-32.png': ['favicon-32.png', 'image/png'],
@@ -496,7 +497,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/models') {
       const [conns, list] = await Promise.all([M.list(), sup({ op: 'list' })]);
       return send(res, 200, { ok: true, default: M.describe({ ...M.getDefault(), source: 'default' }), connections: conns,
-        openai_models: list.models || [] });
+        openai_models: list.models || [], openai_used_by: M.usersOf(M.BUILTIN) });
     }
     if (req.method === 'POST' && url.pathname === '/api/models/default') return send(res, 200, { ok: true, default: M.describe(M.setDefault(await readJson(req))) });
     if (req.method === 'POST' && url.pathname === '/api/connections') return send(res, 200, { ok: true, connection: await M.put(await readJson(req)) });
