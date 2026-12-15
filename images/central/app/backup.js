@@ -267,6 +267,10 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
         plan.turtles.push({ id: t.id, name, change: 'added' });
       }
     }
+    // Steps compared as Box Turtle reads them (ADR 0031 fills in `after` and places for older rows), keys in any order
+    const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+    const sameSteps = (row, steps) => JSON.stringify(canon(W.stepsOf(row))) === JSON.stringify(canon(steps));
     for (const w of it.workflows) {
       const local = s.wfGet.get(w.id);
       const name = free((n) => { const o = s.wfByName.get(n); return o && o.id !== w.id; }, String(w.name || '').trim());
@@ -275,7 +279,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
       const steps = JSON.stringify(clean.steps);
       let entry;
       if (local) {
-        if (local.name === clean.name && (local.description || '') === clean.description && local.steps === steps) entry = { id: w.id, name: clean.name, change: 'unchanged' };
+        if (local.name === clean.name && (local.description || '') === clean.description && sameSteps(local, clean.steps)) entry = { id: w.id, name: clean.name, change: 'unchanged' };
         else {
           if (s.wfLive.get(w.id, ...W.LIVE).n) throw new BackupError(`Workflow "${local.name}" has a run in progress.`, 409);
           s.wfUpdate.run(clean.name, clean.description, steps, now, w.id);

@@ -76,14 +76,21 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - There is no chat interface in central command; you talk to a turtle in its terminal.
 
 ## Workflows
-- **A workflow** is an ordered list of steps; each step is done by one turtle (one turtle per step) with optional
-  instructions. A step may **narrow** what its turtle's profile allows (fewer repositories, read only, fewer tools),
+- **A workflow** is a set of steps wired together; each step is done by one turtle (one turtle per step) with optional
+  instructions. A step **comes after** the steps it waits for: it starts when all of them are done, with all their
+  hand-offs, and steps that don't wait for each other **work at the same time** (at most 4 at once, at most 8 steps,
+  no loops). A plain list of steps is a line, as before (ADR 0031). A step may **narrow** what its turtle's profile allows (fewer repositories, read only, fewer tools),
   never widen it, and may be limited to messaging only some of the other turtles. A later step can **send work
   back** to an earlier one, at most N rounds (1–5, default 3); then the run pauses for you. An **approval step**
   (no turtle) makes the run wait for you. Current.
-- **Editor:** the steps drawn left to right with arrows and the send-back paths; select a step to change it in a
-  side panel that shows what it can do in three layers (always, from its profile, this step only), the effective
-  tools and repositories, and whether its turtle is free. Problems are flagged as you edit and block saving. Current.
+- **Workflows page:** your workflows in a searchable list (New, Duplicate, Rename, Export, Delete), next to the
+  selected workflow with tabs **Design**, **Runs** and **Triggers**; **All runs** lists every run and the automatic
+  line. **Design** is a canvas: steps are boxes you place freely and wire together (drag from a step's dot to another
+  step, or tick **Comes after**), with pan, zoom, Tidy up, Undo/Redo and a key for every mouse action. Select a step
+  to change it in a side panel that shows what it can do in three layers (always, from its profile, this step only),
+  the effective tools and repositories, and whether its turtle is free. Problems (a loop, more than 4 steps at once,
+  no turtle) are marked on the step and block saving; a note says when steps that can work at once need more memory
+  than this computer has (they take turns). Leaving with unsaved changes asks first. Current.
 - **A run** starts a workflow with a goal. It **reserves all its turtles at once**, or waits in line until they are
   all free (a turtle with a task, in another run, or running a session of its own is busy); nothing running is
   interrupted. Reserved turtles stay reserved while stopped, until the run is done or cancelled. Current.
@@ -95,18 +102,26 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   the run's own shared files, one Pi conversation for the whole run, and its own GitHub tokens, revoked when its VM
   stops. Run workspaces and shared files are deleted 7 days after the run ends; **Delete run** removes a finished run and
   everything it left at once. Current.
-- **Steps and hand-offs:** a turtle ends its step with `bt-task`. **done** starts the next step with a typed
-  hand-off: code as repository + branch + exact commit (checked on GitHub; only the turtle's own repositories) and
-  shared files pinned to a version. **rework** sends the work back. **failed**, or a turtle that stops before
-  reporting, pauses the run for you; **Continue** retries (or allows one more round), **Cancel run** stops it. A step
+- **Steps and hand-offs:** a turtle ends its step with `bt-task`. **done** starts every step after it whose other
+  steps are done too, each with a typed hand-off: code as repository + branch + exact commit (checked on GitHub;
+  only the turtle's own repositories) and shared files pinned to a version. Box Turtle never combines code: steps
+  working at the same time are told to push their own branches, and a step that gets several code hand-offs combines
+  them itself. **rework** sends the work back: that step and the steps between it and the sender run again; other
+  branches are left alone. **failed**, or a turtle that stops before reporting, pauses the run for you: steps already
+  working finish, nothing new starts; **Continue** retries the stopped steps (or allows one more round), **Cancel
+  run** stops it. Run changes are applied one at a time per run, so reports arriving together can't clash. A step
   for a turtle that is already running arrives in its conversation; otherwise the turtle is started (or queued).
   You can **pause** a run (its turtles stop; Continue picks the work up). Current.
-- **Approval before main (D6):** a run that handed off code always ends waiting for your approval. The run page
-  shows the pull request from the handed-off branch, the commit the turtles tested and whether the PR is still at
-  it, GitHub's merge status and the last step's outcome. **Approve and merge** merges that pull request through the
-  GitHub App, only into the default branch and only at exactly the tested commit (GitHub refuses otherwise); GitHub's
-  own branch rules still apply. **Send back** returns it to the step that made the code with your note; **Reject**
-  ends the run. Approval steps placed mid-run work the same way without merging. Current.
+- **Approval before main (D6):** a run that handed off code always ends waiting for your approval. The code to
+  merge is each step's newest code hand-off, unless a later step handed off code too (a tester handing on the same
+  commit, or a step that combined branches), one per repository and branch. The run page shows each pull request,
+  the commit the turtles tested and whether the PR is still at it, GitHub's merge status and the last steps'
+  outcome. **Approve and merge** checks every pull request first, then merges them one by one through the merging
+  app, only into the default branch and only at exactly the tested commit (GitHub refuses otherwise); GitHub's own
+  branch rules still apply. If GitHub refuses one, those already merged stay merged and the run keeps waiting.
+  **Send back** returns it to the step that made the code (you choose when there are several) with your note;
+  **Reject** ends the run. An approval step holds only its own branch (others keep working) and works the same way
+  without merging; one that ends the run merges as above. Current.
 - **Turtles and main:** turtles are told never to push to, merge into or approve for main; `git push` to main and
   `gh pr merge` / `gh pr review --approve` are refused inside the turtle. These are guards. The lock is **Lock
   main** (see Credentials and connections): turtles' tokens come from a different GitHub App than merges, and a

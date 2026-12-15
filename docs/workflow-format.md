@@ -1,4 +1,4 @@
-# Workflow file format (`box-turtle-workflow`, version 1)
+# Workflow file format (`box-turtle-workflow`, version 2)
 
 A workflow file holds one workflow and, if needed, the profiles its steps use. It lets your own coding agent
 (for example Claude Code or Codex) draft a whole workflow for you: Box Turtle runs no AI for this. You import the
@@ -7,6 +7,10 @@ you press Import, and nothing starts by itself.
 
 On the dashboard: **Workflows → Draft with a coding agent…** writes a request for your agent (your objective, this
 format and your current profiles). **Import…** reads a file. **Export** on a workflow writes one.
+
+Version 2 adds `after` (which steps a step waits for, so steps can work at the same time) and `x`, `y` (where a step
+sits on the canvas). Version 1 files still import: they have no `after`, so their steps are a line. Export writes
+version 2.
 
 Triggers (a workflow starting on its own from a GitHub issue or label) are not part of this format: they belong to
 this installation's repositories and are set up on the dashboard, in the workflow's editor.
@@ -18,17 +22,19 @@ profiles Planner, Developer and Tester).
 ```json
 {
   "format": "box-turtle-workflow",
-  "version": 1,
+  "version": 2,
   "workflow": {
     "name": "Review and fix",
-    "description": "A reviewer finds problems, a developer fixes them, you approve the merge.",
+    "description": "Two reviewers look at once, a developer fixes what they found, you approve the merge.",
     "steps": [
-      { "key": "s1", "kind": "turtle", "profile": "Reviewer", "turtle": "Reviewer",
-        "title": "Review", "instructions": "Read the repository and list problems as review.md; publish it and hand it off with --file review.md." },
-      { "key": "s2", "kind": "turtle", "profile": "Developer", "title": "Fix",
-        "instructions": "Fix what review.md lists on a new branch, open a pull request and hand off --repo/--branch/--commit.",
+      { "key": "s1", "kind": "turtle", "profile": "Reviewer", "turtle": "Code reviewer", "after": [],
+        "title": "Review the code", "instructions": "List problems in the code as code-review.md; publish it and hand it off with --file code-review.md." },
+      { "key": "s2", "kind": "turtle", "profile": "Reviewer", "turtle": "Docs reviewer", "after": [],
+        "title": "Review the docs", "instructions": "List problems in the documentation as docs-review.md; publish it and hand it off with --file docs-review.md." },
+      { "key": "s3", "kind": "turtle", "profile": "Developer", "title": "Fix", "after": ["s1", "s2"],
+        "instructions": "Fix what both reviews list on a new branch, open a pull request and hand off --repo/--branch/--commit.",
         "rework_to": "s1", "max_rounds": 2 },
-      { "key": "s3", "kind": "approval", "title": "Your approval", "instructions": "Check the pull request." }
+      { "key": "s4", "kind": "approval", "title": "Your approval", "instructions": "Check the pull request.", "after": ["s3"] }
     ]
   },
   "profiles": [
@@ -44,10 +50,10 @@ profiles Planner, Developer and Tester).
 ## Fields
 | Field | Rules |
 |---|---|
-| `format`, `version` | Exactly `"box-turtle-workflow"` and `1`. Other versions are refused |
+| `format`, `version` | Exactly `"box-turtle-workflow"`, and `2` (or `1`: the same without `after`, `x`, `y`). Other versions are refused |
 | `workflow.name` | Up to 60 characters. If taken, the import adds " (2)" |
 | `workflow.description` | Text, up to 2,000 characters |
-| `workflow.steps` | 1 to 8 steps, in order |
+| `workflow.steps` | 1 to 8 steps. Without `after`, in order (a line); with it, in any order |
 | `profiles` | Up to 8 profiles, each exactly the `profile` object of the [profile format](profile-format.md) |
 
 A **turtle step**:
@@ -63,12 +69,23 @@ A **turtle step**:
 | `repos` | Optional list of `owner/name`. **Only narrows** the profile's repositories; a repository the profile doesn't have is refused |
 | `read_only` | Optional `true`/`false`: read-only GitHub access for this step |
 | `tools` | Optional list. **Only narrows** the profile's tools |
-| `rework_to` | Optional key of an earlier turtle step this step can send work back to. The turtle sends it back with `bt-task rework "<what must change>"`; that text arrives as the earlier step's next task, in the same conversation, and that turtle hands off again when it's fixed |
+| `after` | Optional list of step keys this step waits for: it starts when all of them are done, with all their hand-offs. `[]`: it starts the run (a workflow can have several first steps). Left out: the step before it in the list (the first step: `[]`). No loops |
+| `x`, `y` | Optional numbers, 0 to 4,000: where the step sits on the dashboard's canvas. Left out: laid out automatically |
+| `rework_to` | Optional key of a turtle step this one comes after (directly or not) that it can send work back to. The turtle sends it back with `bt-task rework "<what must change>"`; that text arrives as the earlier step's next task, in the same conversation, and that turtle hands off again when it's fixed |
 | `max_rounds` | 1 to 5 (default 3): how many times work can be sent back before the run pauses for you |
 | `talk_to` | Optional list of step keys this turtle may message (empty: every turtle in the run) |
 
-An **approval step**: `key`, `kind: "approval"`, `title`, `instructions`. It can't be step 1. A run that handed off
-code ends at your approval: you approve and merge the pull request at the tested commit, send it back, or reject.
+An **approval step**: `key`, `kind: "approval"`, `title`, `instructions`, and optionally `after`, `x`, `y`. It can't
+be a first step. It holds only its own branch: other steps keep working. A run that handed off code ends at your
+approval: you approve and merge each pull request at its tested commit, send it back, or reject.
+
+## Steps at the same time
+Steps that don't wait for each other (directly or not) work at the same time: at most 4 at once. Each is its own
+turtle in its own microVM with its own memory, so on a small computer they may take turns (the dashboard says so).
+Box Turtle never combines their code: each is told to push its own branch, and a step after several code hand-offs
+combines them on a branch of its own. If more than one pull request is left at the end, one Approve merges them all,
+each only at its tested commit. When work is sent back, the step it goes to and the steps between it and the sender
+run again; other branches are left alone.
 
 ## What Box Turtle checks
 The file goes through the same rules as making the workflow by hand:
@@ -81,14 +98,17 @@ The file goes through the same rules as making the workflow by hand:
 - **Access is a proposal.** GitHub repositories in the file's new profiles need your approval: the review lists them
   and Import stays off until you tick "I approve this access". A step can only narrow its profile's access, never
   widen it. Your Box Turtle backup repository can never be given to a turtle.
-- Workflow rules: 1 to 8 steps, one turtle per step, at least one turtle step, send back only to an earlier turtle
-  step.
+- Workflow rules: 1 to 8 steps, one turtle per step, at least one turtle step, no loops, an approval never first, at
+  most 4 steps that could work at the same time, send back only to a turtle step this one comes after.
 
 The whole import is one transaction: it all happens or none of it does. The file can be up to about 10 MB.
 
 ## Writing a good workflow (for AI agents)
 - Reuse the person's profiles where they fit. The dashboard's request lists them.
 - One job per step. Use a few steps; each one costs a turtle's memory while it runs.
+- Put steps side by side (each with `"after"` the same earlier step) only when the work really splits, for example two
+  independent reviews. Have the steps that push code each use their own branch, and add a step after them that
+  combines the results when the goal needs one pull request.
 - Least access: list only the repositories each profile needs, and prefer read access. Narrow further per step with
   `repos`, `read_only` and `tools`.
 - End with an approval step when the workflow changes code.

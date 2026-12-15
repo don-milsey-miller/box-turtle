@@ -1,6 +1,6 @@
 {
   "format": "box-turtle-workflow",
-  "version": 1,
+  "version": 2,
   "workflow": {
     "name": "Plan, build, test",
     "description": "The Planner writes a plan, the Developer builds it, the Tester checks it and can send it back. Uses the example profiles Planner, Developer and Tester.",

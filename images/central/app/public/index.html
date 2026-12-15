@@ -268,41 +268,135 @@
     </div>
   </section>
 
-  <!-- ================= Workflows ================= -->
+  <!-- ================= Workflows (ADR 0031): the list on the left, the selected workflow on the right ================= -->
   <section id="page-workflows" class="page" aria-labelledby="h-workflows">
-    <div class="card-head">
-      <div><h1 id="h-workflows" tabindex="-1">Workflows</h1>
-        <p class="hint lead">Turtles that hand work to each other. A run reserves its turtles, gives each a fresh workspace
-          for that run and lets them message each other. Nothing crosses between runs.</p></div>
-      <span class="card-actions"><a class="button" href="#workflow/new" id="wf-new">New workflow</a>
-        <button type="button" class="secondary" id="wf-example">Add the example: Plan, build, test</button>
-        <button type="button" class="secondary" id="wf-draft">Draft with a coding agent…</button>
-        <button type="button" class="secondary" id="wf-import">Import…</button>
-        <input type="file" id="wf-import-file" accept=".json,application/json" hidden></span>
-    </div>
-    <p id="wf-msg" class="msg" role="status"></p>
-    <div id="wf-list"></div>
-    <!-- Automatic runs (#25, ADR 0030): triggers' runs wait in one line and go one at a time -->
-    <section class="card" id="wf-auto" aria-labelledby="wf-auto-h" hidden>
-      <div class="card-head"><h2 id="wf-auto-h">Automatic runs</h2>
-        <span class="card-actions"><button type="button" class="small secondary" id="auto-pause">Pause automatic runs</button></span></div>
-      <p id="auto-line" class="hint"></p>
-      <p id="auto-msg" class="msg" role="status"></p>
-      <div class="cols">
-        <div class="col-main">
-          <h3>Running now</h3><div id="auto-current" class="list"></div>
-          <h3>Next in line</h3><div id="auto-queue" class="list"></div>
-          <h3>Recent</h3><div id="auto-recent" class="list"></div>
+    <div class="wf-shell">
+      <aside class="wf-side" id="wf-side" aria-label="Your workflows">
+        <div class="wf-side-head">
+          <h1 id="h-workflows" tabindex="-1">Workflows</h1>
+          <span class="wf-side-acts">
+            <a class="button" href="#workflow/new" id="wf-new"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New</a>
+            <span class="menu"><button type="button" class="secondary" id="wf-more" aria-haspopup="true" aria-expanded="false" aria-controls="wf-more-menu">More</button>
+              <span class="menu-list" id="wf-more-menu" role="menu" hidden>
+                <button type="button" role="menuitem" id="wf-import">Import a workflow file…</button>
+                <button type="button" role="menuitem" id="wf-draft">Draft with a coding agent…</button>
+                <button type="button" role="menuitem" id="wf-example">Add the example: Plan, build, test</button>
+              </span></span>
+            <input type="file" id="wf-import-file" accept=".json,application/json" hidden></span>
         </div>
-        <div class="col-side"><h3>Triggers</h3><div id="auto-triggers" class="list"></div></div>
+        <label class="wf-search"><span class="sr-only">Search workflows</span>
+          <input type="search" id="wf-search" placeholder="Search workflows" autocomplete="off"></label>
+        <a href="#workflows" class="wf-item wf-all" id="wf-all"><span class="wf-item-name">All runs</span><span class="wf-item-sub" id="wf-all-sub"></span></a>
+        <ul id="wf-list" class="wf-items" aria-label="Workflows"></ul>
+        <p id="wf-msg" class="msg" role="status"></p>
+      </aside>
+
+      <div class="wf-main">
+        <button type="button" class="linklike wf-hide" id="wf-hide" aria-controls="wf-side" aria-expanded="true">Hide the list</button>
+        <!-- All runs: every run and the automatic line -->
+        <div id="wf-home">
+          <h2 class="wf-title">All runs</h2>
+          <p class="hint lead">Turtles that hand work to each other. A run reserves its turtles, gives each a fresh workspace
+            for that run and lets them message each other. Nothing crosses between runs. Choose a workflow on the left to
+            see or change its steps, or press New.</p>
+          <!-- Automatic runs (#25, ADR 0030): triggers' runs wait in one line and go one at a time -->
+          <section class="card" id="wf-auto" aria-labelledby="wf-auto-h" hidden>
+            <div class="card-head"><h2 id="wf-auto-h">Automatic runs</h2>
+              <span class="card-actions"><button type="button" class="small secondary" id="auto-pause">Pause automatic runs</button></span></div>
+            <p id="auto-line" class="hint"></p>
+            <p id="auto-msg" class="msg" role="status"></p>
+            <div class="cols">
+              <div class="col-main">
+                <h3>Running now</h3><div id="auto-current" class="list"></div>
+                <h3>Next in line</h3><div id="auto-queue" class="list"></div>
+                <h3>Recent</h3><div id="auto-recent" class="list"></div>
+              </div>
+              <div class="col-side"><h3>Triggers</h3><div id="auto-triggers" class="list"></div></div>
+            </div>
+          </section>
+          <section class="card" aria-labelledby="wf-runs-h">
+            <div class="card-head"><h2 id="wf-runs-h">Runs</h2></div>
+            <table class="table"><thead><tr><th>Workflow</th><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
+              <tbody id="wf-run-rows"><tr><td colspan="5" class="hint">Loading…</td></tr></tbody></table>
+          </section>
+        </div>
+
+        <!-- One workflow: Design (the canvas), Runs, Triggers -->
+        <div id="wf-view" hidden>
+          <div class="wf-head">
+            <div class="wf-head-text">
+              <label class="wf-name"><span class="sr-only">Workflow name</span><input id="we-name" maxlength="60" placeholder="Name this workflow" autocomplete="off"></label>
+              <label class="wf-desc"><span class="sr-only">Description</span><input id="we-desc" maxlength="2000" placeholder="What this workflow is for (optional)" autocomplete="off"></label>
+            </div>
+            <span class="card-actions">
+              <span id="we-dirty" class="hint" role="status"></span>
+              <button type="button" id="we-save">Save</button>
+              <button type="button" class="secondary wf-run" id="we-run">Run…</button>
+            </span>
+          </div>
+          <div class="tabs" role="tablist" aria-label="This workflow">
+            <a role="tab" class="tab" id="tab-design" data-tab="design" aria-controls="we-design">Design</a>
+            <a role="tab" class="tab" id="tab-runs" data-tab="runs" aria-controls="we-runs">Runs <span class="badge" id="tab-runs-n"></span></a>
+            <a role="tab" class="tab" id="tab-triggers" data-tab="triggers" aria-controls="we-triggers">Triggers <span class="badge" id="tab-trig-n"></span></a>
+          </div>
+          <p id="we-msg" class="msg" role="status"></p>
+
+          <div id="we-design" role="tabpanel" aria-labelledby="tab-design" class="we-layout">
+            <section class="we-canvas" aria-label="Steps">
+              <div class="we-toolbar" role="toolbar" aria-label="Steps">
+                <button type="button" id="we-add" class="secondary"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Turtle step</button>
+                <button type="button" id="we-add-approval" class="secondary"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Your approval</button>
+                <span class="sep" aria-hidden="true"></span>
+                <button type="button" id="we-undo" class="secondary" aria-keyshortcuts="Control+Z" title="Undo (Ctrl+Z)">Undo</button>
+                <button type="button" id="we-redo" class="secondary" aria-keyshortcuts="Control+Shift+Z" title="Redo (Ctrl+Shift+Z)">Redo</button>
+                <button type="button" id="we-tidy" class="secondary" title="Lay the steps out again, left to right">Tidy up</button>
+                <button type="button" id="we-keys" class="secondary" aria-expanded="false" aria-controls="we-keyhelp">Keys</button>
+              </div>
+              <div id="we-keyhelp" class="note" hidden>
+                <b>Mouse:</b> drag a step to move it; drag empty space to move around; the wheel zooms. Drag from a step's
+                right-hand dot onto another step to make it come after it. Click a line, then press Delete to remove it.<br>
+                <b>Keyboard:</b> Tab moves between steps; Enter selects one; arrow keys move it (Shift: further); Delete removes it.
+                "Comes after" in the panel connects steps. Ctrl+Z undo, Ctrl+Shift+Z redo, Ctrl+S save.
+              </div>
+              <div id="we-flow" class="we-flow" tabindex="-1"></div>
+              <p id="we-hint" class="hint">Work flows along the lines. A step starts when every step it comes after is done;
+                steps that don't wait for each other work at the same time (at most 4). Runs that hand off code end with your
+                approval (approve and merge).</p>
+              <p id="we-mem" class="note" role="status" hidden></p>
+              <ul id="we-problems" class="problems" aria-live="polite"></ul>
+            </section>
+            <aside class="card we-panel" id="we-panel" aria-label="Selected step"></aside>
+          </div>
+
+          <div id="we-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
+            <table class="table"><thead><tr><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
+              <tbody id="we-run-rows"></tbody></table>
+          </div>
+
+          <!-- Triggers (#25, ADR 0030): GitHub events that start this workflow -->
+          <section id="we-triggers" role="tabpanel" aria-labelledby="tab-triggers" hidden>
+            <div class="card-head"><p class="hint">A trigger starts this workflow when something happens on GitHub. Automatic
+              runs wait in one line and go one at a time; anything you start yourself goes first.</p>
+              <span class="card-actions"><button type="button" id="trig-add" class="small secondary">+ Trigger</button></span></div>
+            <p id="trig-msg" class="msg" role="status"></p>
+            <div id="trig-list" class="list"></div>
+          </section>
+        </div>
       </div>
-    </section>
-    <section class="card" aria-labelledby="wf-runs-h">
-      <div class="card-head"><h2 id="wf-runs-h">Runs</h2></div>
-      <table class="table"><thead><tr><th>Workflow</th><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
-        <tbody id="wf-run-rows"><tr><td colspan="5" class="hint">Loading…</td></tr></tbody></table>
-    </section>
+    </div>
   </section>
+
+  <!-- Unsaved changes: leaving a workflow you changed asks first -->
+  <dialog id="leave-dialog" aria-labelledby="leave-title">
+    <h2 id="leave-title">Save your changes?</h2>
+    <p id="leave-text">You changed this workflow and haven't saved it.</p>
+    <p id="leave-msg" class="msg bad" role="status"></p>
+    <div class="card-actions">
+      <button type="button" id="leave-save">Save</button>
+      <button type="button" class="secondary" id="leave-discard">Don't save</button>
+      <button type="button" class="secondary" id="leave-stay">Stay here</button>
+    </div>
+  </dialog>
 
   <!-- Import a workflow file (#12): review what it would add, approve any new access, then import -->
   <dialog id="import-dialog" aria-labelledby="import-dialog-title">
@@ -337,45 +431,6 @@
       <span id="draft-msg" class="msg" role="status"></span>
     </div>
   </dialog>
-
-  <!-- ================= Workflow editor (#workflow/<id> or #workflow/new) ================= -->
-  <section id="page-workflow" class="page" aria-labelledby="h-workflow">
-    <nav aria-label="Breadcrumb" class="crumbs"><a href="#workflows">Workflows</a> › <span id="we-crumb">New</span></nav>
-    <h1 id="h-workflow" tabindex="-1">New workflow</h1>
-    <form id="we-form" novalidate>
-      <section class="card we-meta">
-        <label>Name <input name="name" maxlength="60" required placeholder="e.g. Plan, build, test"></label>
-        <label>Description <input name="description" maxlength="2000" placeholder="What this workflow is for"></label>
-      </section>
-      <div class="we-layout">
-        <section class="card we-canvas" aria-labelledby="we-canvas-h">
-          <div class="card-head"><h2 id="we-canvas-h">Steps</h2>
-            <span class="card-actions"><button type="button" id="we-add" class="small secondary">+ Turtle step</button>
-              <button type="button" id="we-add-approval" class="small secondary">+ Your approval</button></span></div>
-          <p class="hint">Work flows left to right. Select a step to change it; drag a step to move it. Turtles in a run can
-            message each other whatever the order. Runs that hand off code always end with your approval (approve and merge).</p>
-          <div id="we-flow" class="flowview"></div>
-          <ul id="we-problems" class="problems" aria-live="polite"></ul>
-        </section>
-        <aside class="card we-panel" id="we-panel" aria-label="Selected step"></aside>
-      </div>
-      <div class="dialog-actions">
-        <button type="submit">Save workflow</button>
-        <a href="#workflows">Cancel</a>
-        <button type="button" id="we-delete" class="danger secondary" hidden>Delete workflow</button>
-        <span id="we-msg" class="msg" role="status"></span>
-      </div>
-    </form>
-    <!-- Triggers (#25, ADR 0030): GitHub events that start this workflow -->
-    <section class="card" id="we-triggers" aria-labelledby="we-trig-h">
-      <div class="card-head"><h2 id="we-trig-h">Triggers</h2>
-        <span class="card-actions"><button type="button" id="trig-add" class="small secondary">+ Trigger</button></span></div>
-      <p class="hint">A trigger starts this workflow when something happens on GitHub. Automatic runs wait in one line and
-        go one at a time; anything you start yourself goes first.</p>
-      <p id="trig-msg" class="msg" role="status"></p>
-      <div id="trig-list" class="list"></div>
-    </section>
-  </section>
 
   <dialog id="trig-dialog" aria-labelledby="trig-dialog-title">
     <form id="trig-form" novalidate>
@@ -412,7 +467,7 @@
     <div id="run-attention"></div>
     <section class="card" aria-labelledby="run-flow-h">
       <div class="card-head"><h2 id="run-flow-h">Steps</h2></div>
-      <div id="run-flow" class="flowview"></div>
+      <div id="run-flow" class="we-flow run-flow"></div>
     </section>
     <div class="cols">
       <section class="card col-main" aria-labelledby="run-msg-h">
@@ -732,5 +787,8 @@
 <script src="/xterm.js"></script>
 <script src="/addon-fit.js"></script>
 <script src="/app.js"></script>
+<script src="/graph.js"></script>
+<script src="/canvas.js"></script>
+<script src="/workflows-ui.js"></script>
 </body>
 </html>

@@ -15,6 +15,9 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
   reuse those profiles by name where they fit. The person imports the file, reviews it and approves any new access.
   What you write is a proposal, never a grant: Box Turtle refuses unknown fields, and a step can only narrow its
   profile's access.
+  Steps that don't wait for each other run at the same time, each as its own turtle with its own memory: use them
+  only when the work really splits (at most 4 at once). Steps working at the same time push their own branches; the
+  step after them combines what they made.
 - **Write or change a turtle image** (`Containerfile`, `package.json`, lockfile). Follow
   [docs/standards.md](docs/standards.md).
 - **Improve Box Turtle's documentation or code.** The host supervisor is the security boundary: keep its control
