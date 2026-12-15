@@ -1114,6 +1114,26 @@ function renderRunPanel() {
     ${st.instructions ? `<details><summary>What this step was asked to do</summary><p class="hint">${esc(st.instructions)}</p></details>` : ''}`;
 }
 let gateBusy = false, runLoading = null;
+// A decision another tab or window is carrying out (#58): its panel says so, with the same words this tab would use,
+// and every choice in it is off until it is done. Merging takes about 10 seconds per pull request.
+function decisionText(d) {
+  if (d.kind === 'send-back') return 'Your answer was received. Sending it back…';
+  if (d.kind === 'reject') return 'Your answer was received. Rejecting…';
+  if (d.phase === 'checking') return `Your approval was received. Checking ${d.total === 1 ? 'the pull request' : `${d.total} pull requests`} with GitHub before merging…`;
+  if (d.phase === 'merging') return `Your approval was received. Merging ${d.total === 1 ? 'the pull request' : `pull request ${d.n} of ${d.total}`} into main…`;
+  return 'Your approval was received. Approving…';
+}
+function showDecision(r) {
+  const d = r.deciding;
+  if (!d) return;
+  const gate = $('#run-attention').querySelector(d.step ? `.gate[data-step="${CSS.escape(d.step)}"]` : '.gate[data-step=""]') || $('#run-attention .gate');
+  setBadge($('#run-state'), d.kind === 'approve' && d.phase ? (d.phase === 'merging' ? 'Merging…' : 'Checking…') : 'Working…', 'busy');
+  if (!gate) return;
+  gate.setAttribute('aria-busy', 'true');
+  gate.querySelectorAll('button, textarea, select').forEach((x) => { x.disabled = true; });
+  const m = gate.querySelector('.gate-msg');
+  if (m) { m.className = 'msg gate-msg working'; m.textContent = `${decisionText(d)} (${d.seconds} s; pressed in another tab or window)`; }
+}
 async function refreshRun() {
   if (!currentRun) return;
   const a = document.activeElement;
@@ -1161,6 +1181,7 @@ async function refreshRun() {
     + blocked.map((st) => st.task.wait_kind === 'model' ? modelWaitHtml(st.turtle_name, st.task, true)
       : `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
       <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
+  showDecision(r);
   if (!runGv) runGv = GraphView.mount($('#run-flow'), { readOnly: true, selectable: true, label: 'Steps of this run (select one to see what it did)', nodeHtml: runNode,
     nodeClass: (st) => ({ active: 'current', approval: 'asking', failed: 'failed', done: 'done' }[st.state] || ''),
     onSelect(sel) { if (sel && sel.type === 'node') { runSel = sel.key; runPicked = true; renderRunPanel(); } } });

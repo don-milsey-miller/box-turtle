@@ -348,6 +348,16 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   // A run's changes go one at a time (ADR 0031): two reports arriving together can't overwrite each other's progress.
   // Only the entry points below take this turn; what they call must never take it again.
   const locks = new Map();
+  // A decision at an approval being carried out, per run (#58): every open page shows it, not only the one pressed.
+  // { kind: approve|send-back|reject, step, since, phase: checking|merging, total, n }. Not stored: a restart ends it.
+  const deciding = new Map();
+  function decide(runId, kind, stepKey, fn) {
+    return withRun(runId, async () => {
+      deciding.set(runId, { kind, step: stepKey || null, since: Date.now(), phase: null, total: 0, n: 0 });
+      try { return await fn(); } finally { deciding.delete(runId); }
+    });
+  }
+  const decided = (runId, patch) => { const d = deciding.get(runId); if (d) Object.assign(d, patch); };
   function withRun(id, fn) {
     const prev = locks.get(id) || Promise.resolve();
     const next = prev.then(() => fn());
@@ -804,7 +814,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     throw new WorkflowError('This run is not waiting for your approval.');
   }
   // Approve: at a step, that branch goes on; at the end, merge the tested pull requests (if there is code), then done
-  function approve(runId, note, stepKey) { return withRun(runId, () => approveNow(runId, note, stepKey)); }
+  function approve(runId, note, stepKey) { return decide(runId, 'approve', stepKey, () => approveNow(runId, note, stepKey)); }
   async function approveNow(runId, note, stepKey) {
     const run = s.runGet.get(runId), g = openGate(run, stepKey);
     prForget(run);
@@ -824,15 +834,19 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       const gate = { kind: 'final', title: 'Approve and merge', from: (g.gate.inputs || []).map((x) => x.from).join(', '),
         report: (g.gate.inputs || []).map((x) => x.report).join(' · '), code, opened: Date.now() };
       s.runGate.run('approval', JSON.stringify(gate), null, run.id);
-      return mergeAll(s.runGet.get(run.id), gate, n);
+      return mergeAll(s.runGet.get(run.id), gate, n, g.step.key);
     }
-    return mergeAll(run, g.gate, n);
+    return mergeAll(run, g.gate, n, null);
   }
   // Every pull request is checked before any is merged; then they are merged one by one. If GitHub refuses one, what
   // merged stays merged (and shown), and the run keeps waiting: Approve again merges the rest.
-  async function mergeAll(run, gate, n) {
+  async function mergeAll(run, gate, n, stepKey) {
     const code = gate.code;
     if (!code.length) { await finish(run, 'done', `Approved by you${n ? `: ${n}` : ''}`); return { ok: true }; }
+    // Recorded at once (#58): asking GitHub about every pull request first takes a few seconds each
+    const open = code.filter((c) => !c.merged).length;
+    decided(run.id, { phase: 'checking', total: open, step: stepKey || null });
+    ev('workflow', `You approved ${run.name}: checking ${open === 1 ? 'its pull request' : `its ${open} pull requests`} with GitHub, then merging`);
     let link = null;
     // A refused merge is recorded in Activity (D12) as well as shown to you
     const refuse = (msg, status) => {
@@ -864,6 +878,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     const busy = (m) => !m.ok && /one merge at a time/.test(m.error || '');
     for (const [i, { c, pr }] of todo.entries()) {
       if (i > 0) await pause(mergeGapMs);
+      decided(run.id, { phase: 'merging', total: todo.length, n: i + 1 });
       const sofar = code.filter((x) => x.merged).map((x) => `#${x.merged.number}`);
       const partly = sofar.length ? ` Merged so far: ${sofar.join(', ')}. Approve again to merge the rest.` : '';
       let m;
@@ -891,7 +906,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
   // Send back: to a turtle step before the gate, with your note; no round counted. At a step, by default the step whose
   // code (else hand-off) it is; at the end, the step that handed off the code (choose one when there are several).
-  function sendBack(runId, note, stepKey, targetKey) { return withRun(runId, () => sendBackNow(runId, note, stepKey, targetKey)); }
+  function sendBack(runId, note, stepKey, targetKey) { return decide(runId, 'send-back', stepKey, () => sendBackNow(runId, note, stepKey, targetKey)); }
   async function sendBackNow(runId, note, stepKey, targetKey) {
     const run = s.runGet.get(runId), g = openGate(run, stepKey), steps = stepsOf(run), p = progressOf(run);
     prForget(run);
@@ -926,7 +941,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { ok: true };
   }
   function reject(runId, note, stepKey) {
-    return withRun(runId, async () => {
+    return decide(runId, 'reject', stepKey, async () => {
       const run = s.runGet.get(runId);
       openGate(run, stepKey);
       const n = String(note || '').trim().slice(0, 4000);
@@ -1297,7 +1312,9 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
     if (gate) gate = { ...gate, report: redact(gate.report || '') };
     const redactInputs = (ins) => (ins || []).map((x) => ({ ...x, report: redact(x.report || '') }));
+    const dec = deciding.get(id);
     return { ...runSummary(r), messages_n: r.messages_n, msg_budget: r.msg_budget, ws_deleted: !!r.ws_deleted, gate,
+      deciding: dec ? { ...dec, seconds: Math.round((Date.now() - dec.since) / 1000) } : null,
       steps: stepView(r).map((st) => {
         const mine = tasks.filter((k) => k.step_key === st.key);
         const last = mine[mine.length - 1];
