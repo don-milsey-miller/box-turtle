@@ -79,8 +79,8 @@ Windows and macOS are not supported.
 | Dashboard navigation (Overview, Turtles, Workflows, Connections, Activity, Settings) | Works |
 | Durable workspace per turtle, shared files within a group, launch queue, automatic memory/CPU/disk limits, idle stop after 30 minutes | Works |
 | Turtles: several per profile, turtle page, Assign a task (reserves the turtle, starts or queues it), task reports and states, resume after interruption | Works |
-| Workflows: steps run by turtles, runs that reserve them (or wait in line), a fresh workspace per run, typed hand-offs (exact commit, pinned files), send-back with a round limit, messages between a run's turtles | Works |
-| Visual workflow editor and run view; approval before merging to main (Approve and merge the tested commit, Send back, Reject); pause a run | Works |
+| Workflows: steps run by turtles, in a line or in branches that work at the same time (up to 4) and join; runs that reserve their turtles (or wait in line), a fresh workspace per run, typed hand-offs (exact commit, pinned files), send-back with a round limit, messages between a run's turtles | Works |
+| Workflows page: a searchable list of workflows (new, duplicate, rename, export, delete) beside a canvas editor (place and wire steps, undo, keyboard for every action) and a live run view; approval before merging to main (Approve and merge each tested commit, Send back, Reject); pause a run | Works |
 | Workflow files: draft a workflow (and its profiles) with your own coding agent, import it with a review and approval of any new access, export ([docs/workflow-format.md](docs/workflow-format.md)) | Works |
 | Triggers: a GitHub label or new issue starts a workflow; automatic runs go one at a time in one line, your own work first | Works |
 | Overview, Activity (30-day plain-language history, diagnostics export), Settings (manual limits, notifications, self-test), "needs you" notifications with sound | Works |
