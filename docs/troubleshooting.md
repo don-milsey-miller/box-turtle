@@ -25,6 +25,8 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Problem | Fix |
 |---|---|
 | Page says "management VM is starting" | Wait a few seconds and reload |
+| A bar says "Box Turtle was updated. This page is the old version." | Finish what you are typing, then press **Reload now**. After an update an open page reloads by itself unless you are typing, have a dialog open, unsaved workflow changes or a terminal open |
+| The dashboard looks or behaves as it did before an update | Reload the page (pages opened before this feature existed can't reload themselves) |
 | 401 / not signed in to the dashboard | Open the address in `~/.local/share/box-turtle/mgmt/app-url` once in this browser |
 | Nothing on `http://127.0.0.1:8770` | `systemctl --user start bt-supervisor`; if it keeps stopping, read the log |
 
@@ -62,6 +64,9 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Steps that should work at the same time take turns | Each working step is a turtle with its own memory. When they need more than this computer has for turtles, they wait for each other (the editor and **Run…** say so). Lower a profile's memory, or use fewer steps side by side |
 | Save says "… steps could work at the same time; at most 4" | Make some of them come after others (drag a line, or tick **Comes after**) so no more than 4 can work at once |
 | A connection is refused: "That would make a loop" | A step can't come after a step that comes after it. To repeat work, use **send back** (the step's Advanced settings) instead |
+| The main menu (Overview, Turtles, …) is gone | While you design a workflow or watch a run, it takes the whole window. **← Workflows** (or **← Its workflow** / **← Runs**) at the top left leads back, and the menu returns |
+| A template says "Add the example profiles first" | Templates use the example profiles Planner, Developer and Tester. Turtles → Profiles → **Add examples**, then choose the template again |
+| Where did Tools and GitHub access on a step go? | Select the step and open **What this step can do** in its settings; narrowing them is under **Advanced** |
 | **Approve and merge** merged some pull requests, not all | Every pull request is checked before any is merged, but GitHub can still refuse one (a branch rule, a conflict). The run keeps waiting and shows which merged: fix the refused one (or send it back), then Approve again; merged ones aren't merged twice |
 | Leaving a workflow asks **Save your changes?** | You changed it and haven't saved. **Save**, **Don't save**, or **Stay here**. Moving between its Design, Runs and Triggers tabs doesn't ask |
 | "… is reserved by the workflow run …" | A run keeps its turtles until it ends. Wait, cancel the run, or use another turtle from the same profile |

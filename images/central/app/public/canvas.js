@@ -8,23 +8,26 @@
 // move it (Shift: further), Enter selects it, Delete asks the page to remove it. The page adds the rest.
 'use strict';
 const GraphView = (() => {
-  const NODE_W = 200, PORT_Y = 26, ZMIN = 0.4, ZMAX = 1.5, FIT_MIN = 0.6;   // Fit never goes below a readable size
+  const NODE_W = 200, PORT_Y = 46, ZMIN = 0.4, ZMAX = 1.5, FIT_MIN = 0.6;   // Fit never goes below a readable size
   const G = window.BTGraph;
   const escH = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   let seq = 0;
 
   function mount(el, opts) {
-    const o = { readOnly: false, label: 'Steps', nodeHtml: () => '', nodeClass: () => '', canConnect: () => null,
+    const o = { readOnly: false, selectable: false, topInset: 0, label: 'Steps', nodeHtml: () => '', nodeClass: () => '', canConnect: () => null,
       onSelect() {}, onMove() {}, onConnect() {}, onDelete() {}, onMessage() {}, ...opts };
     const id = `gv${++seq}`;
     el.classList.add('gv');
     el.classList.toggle('gv-ro', o.readOnly);
+    el.classList.toggle('gv-pick', o.readOnly && o.selectable);
     el.innerHTML = `<div class="gv-world"><svg class="gv-wires" aria-hidden="true"></svg><div class="gv-nodes" role="list" aria-label="${escH(o.label)}"></div></div>
       <div class="gv-zoom" role="group" aria-label="Zoom"><button type="button" class="gv-zout" aria-label="Zoom out">−</button>
         <span class="gv-pct" aria-live="polite">100%</span><button type="button" class="gv-zin" aria-label="Zoom in">+</button>
         <button type="button" class="gv-fit">Fit</button></div>`;
     const world = el.querySelector('.gv-world'), svg = el.querySelector('.gv-wires'), layer = el.querySelector('.gv-nodes');
     let steps = [], sel = null, view = { x: 24, y: 24, z: 1 }, problems = new Map(), fitted = false;
+    let armed = null;   // a step whose dot was clicked: the next step clicked comes after it
+    const arm = (key) => { armed = key; el.classList.toggle('arming', !!key); render(); o.onMessage(key ? 'Now click the step that comes next. Escape cancels.' : ''); };
 
     const apply = () => {
       world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
@@ -42,11 +45,12 @@ const GraphView = (() => {
       layer.innerHTML = steps.map((st, i) => {
         const cls = ['gv-node', st.kind === 'approval' ? 'approval' : '', sel && sel.type === 'node' && sel.key === st.key ? 'selected' : '',
           problems.has(st.key) ? 'invalid' : '', o.nodeClass(st, i)].filter(Boolean).join(' ');
-        const body = o.readOnly ? `<div class="gv-body">${o.nodeHtml(st, i)}</div>`
+        const body = o.readOnly && !o.selectable ? `<div class="gv-body">${o.nodeHtml(st, i)}</div>`
+          : o.readOnly ? `<button type="button" class="gv-body" aria-pressed="${!!(sel && sel.key === st.key)}">${o.nodeHtml(st, i)}</button>`
           : `<button type="button" class="gv-body" aria-pressed="${!!(sel && sel.key === st.key && sel.type === 'node')}"
               aria-describedby="${id}-help">${o.nodeHtml(st, i)}</button>`;
         const ports = o.readOnly ? '' : `<span class="gv-in" aria-hidden="true"></span>
-          <span class="gv-out" data-key="${escH(st.key)}" title="Drag onto another step to connect them" aria-hidden="true"><span></span></span>`;
+          <span class="gv-out${armed === st.key ? ' armed' : ''}" data-key="${escH(st.key)}" title="Drag onto the next step, or click here and then click the next step" aria-hidden="true"><span></span></span>`;
         return `<div class="${cls}" role="listitem" data-key="${escH(st.key)}" style="left:${st.x}px;top:${st.y}px">${body}${ports}</div>`;
       }).join('') + (o.readOnly ? '' : `<p id="${id}-help" class="sr-only">Arrow keys move the step; Delete removes it; set "Comes after" in the panel to connect it.</p>`);
       if (o.readOnly) spread();
@@ -104,9 +108,9 @@ const GraphView = (() => {
       const xs = steps.map((st) => st.x), ys = steps.map((st) => st.y);
       const x0 = Math.min(...xs), y0 = Math.min(...ys);
       const x1 = Math.max(...steps.map((st) => st.x + NODE_W)), y1 = Math.max(...steps.map((st) => st.y + sizeOf(st.key).h)) + (steps.some((st) => st.rework_to) ? 70 : 0);
-      const pad = 32, z = Math.max(FIT_MIN, Math.min(1, (el.clientWidth - 2 * pad) / (x1 - x0), (el.clientHeight - 2 * pad - 40) / (y1 - y0)));
+      const pad = 32, z = Math.max(FIT_MIN, Math.min(1, (el.clientWidth - 2 * pad) / (x1 - x0), (el.clientHeight - 2 * pad - 40 - o.topInset) / (y1 - y0)));
       const spare = el.clientWidth - (x1 - x0) * z;   // too wide even so: start at the left; the rest is a drag away
-      view = { z, x: (spare > 2 * pad ? spare / 2 : pad) - x0 * z, y: pad - y0 * z };
+      view = { z, x: (spare > 2 * pad ? spare / 2 : pad) - x0 * z, y: pad + o.topInset - y0 * z };   // topInset: room for tools floating on the canvas
       apply();
       fitted = true;
     }
@@ -163,10 +167,12 @@ const GraphView = (() => {
       if (d.kind === 'connect') {
         layer.querySelectorAll('.gv-node.target').forEach((x) => x.classList.remove('target', 'bad'));
         wires();
-        if (d.to && d.to !== d.from && e.type === 'pointerup') o.onConnect(d.from, d.to);
+        if (d.to && d.to !== d.from && e.type === 'pointerup') { armed = null; el.classList.remove('arming'); o.onConnect(d.from, d.to); }
+        else if (!d.moved && e.type === 'pointerup') arm(armed === d.from ? null : d.from);   // a click on the dot: then click the next step
         else o.onMessage('');
       }
-      if (d.kind === 'pan' && !d.moved && e.type === 'pointerup' && sel) { sel = null; render(); o.onSelect(null); }
+      if (d.kind === 'pan' && !d.moved && e.type === 'pointerup' && armed) arm(null);
+      else if (d.kind === 'pan' && !d.moved && e.type === 'pointerup' && sel && !o.readOnly) { sel = null; render(); o.onSelect(null); }
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
@@ -181,7 +187,14 @@ const GraphView = (() => {
       if (suppressClick) { suppressClick = false; return; }
       const hit = e.target.closest('.hit');
       if (hit) { sel = { type: 'edge', from: hit.dataset.from, to: hit.dataset.to }; render(); o.onSelect(sel); el.focus(); return; }
-      const body = !o.readOnly && e.target.closest('.gv-body');
+      if (e.target.closest('.gv-out')) return;
+      const body = (!o.readOnly || o.selectable) && e.target.closest('.gv-body');
+      if (body && armed) {
+        const from = armed, to = body.closest('.gv-node').dataset.key;
+        armed = null; el.classList.remove('arming');
+        if (to !== from) o.onConnect(from, to); else { render(); o.onMessage(''); }
+        return;
+      }
       if (body) { const k = body.closest('.gv-node').dataset.key; sel = { type: 'node', key: k }; render(); o.onSelect(sel); nodeEl(k)?.querySelector('.gv-body')?.focus(); }
     });
     el.addEventListener('wheel', (e) => {
@@ -190,6 +203,7 @@ const GraphView = (() => {
       zoomAt(view.z * (e.deltaY < 0 ? 1.1 : 1 / 1.1), p.x, p.y);
     }, { passive: false });
     el.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && armed) { e.stopPropagation(); arm(null); return; }
       if (o.readOnly) return;
       const body = e.target.closest('.gv-body');
       const key = body ? body.closest('.gv-node').dataset.key : null;
@@ -219,7 +233,7 @@ const GraphView = (() => {
       const [ay, by] = span(all.y0, all.y1, { lo: st.y, hi: st.y + sz.h }, (all.y1 - all.y0) * view.z <= H);
       const x = ax * view.z + view.x, xe = bx * view.z + view.x, y = ay * view.z + view.y, ye = by * view.z + view.y;
       if (x < 8) view.x += 8 - x; else if (xe > W + 8) view.x -= xe - W - 8;
-      if (y < 8) view.y += 8 - y; else if (ye > H + 8) view.y -= ye - H - 8;
+      if (y < 8 + o.topInset) view.y += 8 + o.topInset - y; else if (ye > H + 8) view.y -= ye - H - 8;
       apply();
     }
     const ro = new ResizeObserver(() => { if (!fitted && el.clientWidth) fit(); });

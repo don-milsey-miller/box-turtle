@@ -22,6 +22,13 @@ const MAX_STORED_TAR = 20 * 1024 * 1024;    // per job
 const DEFAULT_MEM = 512;                    // MB per turtle (measured 2026-12-10, see dev ADR 0016)
 const WORKSPACE_GB = 10;                    // durable workspace per profile instance (owner, ADR 0016)
 const PUBLIC = path.join(__dirname, 'public');
+// What the page files are right now: an open tab compares this with what it loaded and reloads after an update,
+// so nobody keeps using an old page against a new central command.
+const BUILD = (() => {
+  const h = crypto.createHash('sha256');
+  try { for (const f of fs.readdirSync(PUBLIC).sort()) { const p = path.join(PUBLIC, f); if (fs.statSync(p).isFile()) h.update(f).update(fs.readFileSync(p)); } } catch { h.update(String(Date.now())); }
+  return h.digest('hex').slice(0, 16);
+})();
 
 if (TOKEN.length < 32) { console.error('BT-MGMT: no app token on the kernel command line; refusing to start'); process.exit(1); }
 
@@ -240,6 +247,22 @@ setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
 const TR = require('./triggers.js')({ db, sup, P, q, T, W, ev: E.ev });
 setInterval(() => TR.tick().catch((e) => console.log(`BT-MGMT: triggers: ${e.message}`)), 15000);
 // ---------- opt-in backups (#14, ADR 0025) ----------
+// Activity's "Needs you" (owner, 2026-12-15): where the person deals with it, or nothing once it is dealt with
+E.needs((key) => {
+  const [what, id] = key.split(/:(.*)/);
+  if (what === 'run') return W.needsYouById(id) ? { href: `#run/${id}` } : null;
+  if (what === 'task') {
+    const k = db.prepare('SELECT state, run_id, turtle_id FROM tasks WHERE id = ?').get(id);
+    return k && k.state === 'blocked' ? { href: k.run_id ? `#run/${k.run_id}` : `#turtle/${encodeURIComponent(k.turtle_id)}` } : null;
+  }
+  if (what === 'trigger') {
+    const t = db.prepare('SELECT workflow_id, enabled, off_reason, missed_at FROM wf_triggers WHERE id = ?').get(id);
+    return t && ((!t.enabled && t.off_reason) || t.missed_at) ? { href: `#workflow/${t.workflow_id}/triggers` } : null;
+  }
+  if (what === 'conn') return connLast.model === 'attention' || connLast.github === 'attention' ? { href: '#connections' } : null;
+  if (what === 'backup') return (q.metaGet.get('backup_error') || {}).value ? { href: '#connections' } : null;
+  return null;
+});
 const B = require('./backup.js')({ db, sup, P, q, T, W, TR, ev: E.ev, setting, dataDir: DATA });
 const IMP = require('./importer.js')({ db, P, q, T, W, E, uniqueName, insertProfile, insertFiles, refuseBackupRepo });
 setInterval(() => B.tick().catch((e) => console.log(`BT-MGMT: backup: ${e.message}`)), 3600 * 1000);
@@ -347,7 +370,7 @@ const server = http.createServer(async (req, res) => {
       if (url.searchParams.get('np') === 'granted') lastBrowserSeen = Date.now();
       const [list, cred] = await Promise.all([sup({ op: 'list' }), sup({ op: 'cred_status' })]);
       const vms = (list.vms || []).map((v) => { const tu = T.nameForInstance(v.instance); return tu ? { ...v, turtle_id: tu.id, turtle_name: tu.name } : v; });
-      return send(res, 200, { ok: true, turtles: list.turtles || [], vms, slots: list.slots, cred: cred,
+      return send(res, 200, { ok: true, build: BUILD, turtles: list.turtles || [], vms, slots: list.slots, cred: cred,
         capacity: list.capacity || null, models: list.models || [], tools: list.tools || P.TOOLS,
         mem_max: (list.limits && list.limits.vm_mem_max_mb) || 2048,
         attention: E.list({ level: 'attention', limit: 10 }).map((e) => ({ ...e, host_notified: hostNotified.has(e.id) })),
@@ -623,7 +646,8 @@ const server = http.createServer(async (req, res) => {
     // ----- workflows and their runs -----
     if (req.method === 'GET' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, ...W.list() });
     if (req.method === 'POST' && url.pathname === '/api/workflows') return send(res, 200, { ok: true, id: W.save(await readJson(req)) });
-    if (req.method === 'POST' && url.pathname === '/api/workflows/example') return send(res, 200, { ok: true, id: W.addExample() });
+    if (req.method === 'GET' && url.pathname === '/api/workflows/templates') return send(res, 200, { ok: true, templates: W.templates() });
+    if (req.method === 'POST' && url.pathname === '/api/workflows/example') return send(res, 200, { ok: true, id: W.addExample((await readJson(req)).template) });
     // Workflow files (#12): review what a file would do, then import it (new GitHub access needs your approval)
     if (req.method === 'POST' && url.pathname === '/api/workflows/import/preview') return send(res, 200, IMP.preview((await readJson(req)).data));
     if (req.method === 'POST' && url.pathname === '/api/workflows/import') {

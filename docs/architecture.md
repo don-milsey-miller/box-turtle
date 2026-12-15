@@ -83,14 +83,17 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   never widen it, and may be limited to messaging only some of the other turtles. A later step can **send work
   back** to an earlier one, at most N rounds (1–5, default 3); then the run pauses for you. An **approval step**
   (no turtle) makes the run wait for you. Current.
-- **Workflows page:** your workflows in a searchable list (New, Duplicate, Rename, Export, Delete), next to the
-  selected workflow with tabs **Design**, **Runs** and **Triggers**; **All runs** lists every run and the automatic
-  line. **Design** is a canvas: steps are boxes you place freely and wire together (drag from a step's dot to another
-  step, or tick **Comes after**), with pan, zoom, Tidy up, Undo/Redo and a key for every mouse action. Select a step
-  to change it in a side panel that shows what it can do in three layers (always, from its profile, this step only),
-  the effective tools and repositories, and whether its turtle is free. Problems (a loop, more than 4 steps at once,
-  no turtle) are marked on the step and block saving; a note says when steps that can work at once need more memory
-  than this computer has (they take turns). Leaving with unsaved changes asks first. Current.
+- **Workflows page** (three faces): a **library** of workflow cards, each with a small picture of its steps (search,
+  New workflow from a template or blank, Duplicate, Rename, Export, Delete) with a second tab, **Runs & automation**,
+  for every run and the automatic line; the **designer**, which takes the whole window when a workflow is opened,
+  with tabs **Design**, **Runs** and **Triggers**; and the **run page**, the same canvas read only. **Design** is a
+  canvas: steps are boxes you place freely and wire together (drag from a step's dot to another step, click the dot
+  and then the next step, or tick **Comes after**), with pan, zoom, Tidy up, Undo/Redo and a key for every mouse
+  action. Selecting a step opens its settings: name, turtle and instructions first; sending work back, narrowing and
+  what the step can do (three layers: always, from its profile, this step only) are one click further. Problems (a
+  loop, more than 4 steps at once, no turtle) are marked on the step and block saving; a note says when steps that
+  can work at once need more memory than this computer has (they take turns). Leaving with unsaved changes asks
+  first. Current.
 - **A run** starts a workflow with a goal. It **reserves all its turtles at once**, or waits in line until they are
   all free (a turtle with a task, in another run, or running a session of its own is busy); nothing running is
   interrupted. Reserved turtles stay reserved while stopped, until the run is done or cancelled. Current.
@@ -168,7 +171,7 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - **Activity**: a plain-language history of turtles, tasks, profiles (including access you approved), connections
   and the system, with filters. Events about a pull request (waiting for approval, merged, approval refused) link to
   it on GitHub, opened in a new tab. Routine problems are recorded without demanding attention; only what needs you is
-  flagged. Kept 30 days on this computer; anything shaped like a password, token or key is removed before it is
+  flagged, with a link to where you deal with it; the flag goes once it is dealt with. Kept 30 days on this computer; anything shaped like a password, token or key is removed before it is
   stored. Current.
 - **Diagnostics export**: one file with versions, resources, events, sessions and the supervisor's recent log, secrets
   removed; turtle terminal output only if you tick it. Nothing is sent anywhere. Current.

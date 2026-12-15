@@ -29,6 +29,8 @@
   </a>
 </nav>
 
+<div id="update-bar" class="update-bar" role="status" hidden>Box Turtle was updated. This page is the old version.
+  <button type="button" id="update-reload">Reload now</button></div>
 <main>
   <!-- ================= Overview ================= -->
   <section id="page-overview" class="page" aria-labelledby="h-overview">
@@ -270,35 +272,37 @@
 
   <!-- ================= Workflows (ADR 0031): the list on the left, the selected workflow on the right ================= -->
   <section id="page-workflows" class="page" aria-labelledby="h-workflows">
-    <div class="wf-shell">
-      <aside class="wf-side" id="wf-side" aria-label="Your workflows">
-        <div class="wf-side-head">
-          <h1 id="h-workflows" tabindex="-1">Workflows</h1>
-          <span class="wf-side-acts">
-            <a class="button" href="#workflow/new" id="wf-new"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New</a>
-            <span class="menu"><button type="button" class="secondary" id="wf-more" aria-haspopup="true" aria-expanded="false" aria-controls="wf-more-menu">More</button>
-              <span class="menu-list" id="wf-more-menu" role="menu" hidden>
-                <button type="button" role="menuitem" id="wf-import">Import a workflow file…</button>
-                <button type="button" role="menuitem" id="wf-draft">Draft with a coding agent…</button>
-                <button type="button" role="menuitem" id="wf-example">Add the example: Plan, build, test</button>
-              </span></span>
-            <input type="file" id="wf-import-file" accept=".json,application/json" hidden></span>
+    <!-- The library and Runs & automation (ADR 0032) -->
+    <div id="wf-lib" class="wf-lib">
+      <div class="wf-lib-head">
+        <div><h1 id="h-workflows" tabindex="-1">Workflows</h1>
+          <p class="hint lead">Create and manage the work your turtles do together.</p></div>
+        <span class="wf-side-acts">
+          <span class="menu"><button type="button" class="secondary" id="wf-more" aria-haspopup="true" aria-expanded="false" aria-controls="wf-more-menu">More</button>
+            <span class="menu-list" id="wf-more-menu" role="menu" hidden>
+              <button type="button" role="menuitem" id="wf-import">Import a workflow file…</button>
+              <button type="button" role="menuitem" id="wf-draft">Draft with a coding agent…</button>
+            </span></span>
+          <button type="button" id="wf-new"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>New workflow</button>
+          <input type="file" id="wf-import-file" accept=".json,application/json" hidden></span>
+      </div>
+      <nav class="tabs" aria-label="Workflows and runs">
+        <a class="tab" id="wf-tab-lib" href="#workflows">Workflows</a>
+        <a class="tab wf-all" id="wf-all" href="#runs">Runs &amp; automation <span id="wf-all-sub"></span></a>
+      </nav>
+      <p id="wf-msg" class="msg" role="status"></p>
+      <div id="wf-side" aria-label="Your workflows">
+        <div class="wf-filter">
+          <label class="wf-search"><span class="sr-only">Search workflows</span>
+            <input type="search" id="wf-search" placeholder="Search workflows…" autocomplete="off"></label>
+          <span id="wf-count" class="hint"></span>
         </div>
-        <label class="wf-search"><span class="sr-only">Search workflows</span>
-          <input type="search" id="wf-search" placeholder="Search workflows" autocomplete="off"></label>
-        <a href="#workflows" class="wf-item wf-all" id="wf-all"><span class="wf-item-name">All runs</span><span class="wf-item-sub" id="wf-all-sub"></span></a>
-        <ul id="wf-list" class="wf-items" aria-label="Workflows"></ul>
-        <p id="wf-msg" class="msg" role="status"></p>
-      </aside>
-
-      <div class="wf-main">
-        <button type="button" class="linklike wf-hide" id="wf-hide" aria-controls="wf-side" aria-expanded="true">Hide the list</button>
-        <!-- All runs: every run and the automatic line -->
-        <div id="wf-home">
-          <h2 class="wf-title">All runs</h2>
-          <p class="hint lead">Turtles that hand work to each other. A run reserves its turtles, gives each a fresh workspace
-            for that run and lets them message each other. Nothing crosses between runs. Choose a workflow on the left to
-            see or change its steps, or press New.</p>
+        <ul id="wf-list" class="wf-cards" aria-label="Workflows"></ul>
+      </div>
+      <!-- Runs & automation: every run and the automatic line -->
+      <div id="wf-home" hidden>
+        <p class="hint lead">A run reserves its turtles, gives each a fresh workspace for that run and lets them message
+          each other. Nothing crosses between runs.</p>
           <!-- Automatic runs (#25, ADR 0030): triggers' runs wait in one line and go one at a time -->
           <section class="card" id="wf-auto" aria-labelledby="wf-auto-h" hidden>
             <div class="card-head"><h2 id="wf-auto-h">Automatic runs</h2>
@@ -319,55 +323,72 @@
             <table class="table"><thead><tr><th>Workflow</th><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
               <tbody id="wf-run-rows"><tr><td colspan="5" class="hint">Loading…</td></tr></tbody></table>
           </section>
+      </div>
+    </div>
+
+    <!-- The designer: one workflow, the canvas first (ADR 0032) -->
+    <div id="wf-view" class="studio-view" hidden>
+      <header class="studio-top">
+        <a class="button secondary studio-back" href="#workflows" id="we-back">← Workflows</a>
+        <div class="wf-head-text">
+          <label class="wf-name"><span class="sr-only">Workflow name</span><input id="we-name" maxlength="60" placeholder="Name this workflow" autocomplete="off"></label>
+          <label class="wf-desc"><span class="sr-only">Description</span><input id="we-desc" maxlength="2000" placeholder="What this workflow is for (optional)" autocomplete="off"></label>
         </div>
+        <span class="card-actions">
+          <span id="we-dirty" class="hint" role="status"></span>
+          <button type="button" class="secondary" id="we-save">Save</button>
+          <button type="button" class="wf-run" id="we-run">▶ Run…</button>
+        </span>
+      </header>
+      <div class="tabs studio-tabs">
+        <div class="studio-tablist" role="tablist" aria-label="This workflow">
+          <a role="tab" class="tab" id="tab-design" data-tab="design" aria-controls="we-design">Design</a>
+          <a role="tab" class="tab" id="tab-runs" data-tab="runs" aria-controls="we-runs">Runs <span class="badge" id="tab-runs-n"></span></a>
+          <a role="tab" class="tab" id="tab-triggers" data-tab="triggers" aria-controls="we-triggers">Triggers <span class="badge" id="tab-trig-n"></span></a>
+        </div>
+        <p id="we-msg" class="msg" role="status"></p>
+      </div>
 
-        <!-- One workflow: Design (the canvas), Runs, Triggers -->
-        <div id="wf-view" hidden>
-          <div class="wf-head">
-            <div class="wf-head-text">
-              <label class="wf-name"><span class="sr-only">Workflow name</span><input id="we-name" maxlength="60" placeholder="Name this workflow" autocomplete="off"></label>
-              <label class="wf-desc"><span class="sr-only">Description</span><input id="we-desc" maxlength="2000" placeholder="What this workflow is for (optional)" autocomplete="off"></label>
-            </div>
-            <span class="card-actions">
-              <span id="we-dirty" class="hint" role="status"></span>
-              <button type="button" id="we-save">Save</button>
-              <button type="button" class="secondary wf-run" id="we-run">Run…</button>
-            </span>
+      <div id="we-design" role="tabpanel" aria-labelledby="tab-design" class="we-layout">
+        <aside class="we-palette" aria-label="Add a step">
+          <h2>Add a step</h2>
+          <p class="hint">Choose what should happen next. It is placed after the selected step.</p>
+          <button type="button" id="we-add" class="step-tool"><span class="tile-icon" aria-hidden="true">T</span><span><b>Turtle task</b><small>A turtle does some work</small></span></button>
+          <button type="button" id="we-add-approval" class="step-tool"><span class="tile-icon approval" aria-hidden="true">✓</span><span><b>Your approval</b><small>The run waits for your decision</small></span></button>
+          <div class="we-fix" id="we-fix" hidden>
+            <h2>To fix before saving</h2>
+            <ul id="we-problems" class="problems" aria-live="polite"></ul>
           </div>
-          <div class="tabs" role="tablist" aria-label="This workflow">
-            <a role="tab" class="tab" id="tab-design" data-tab="design" aria-controls="we-design">Design</a>
-            <a role="tab" class="tab" id="tab-runs" data-tab="runs" aria-controls="we-runs">Runs <span class="badge" id="tab-runs-n"></span></a>
-            <a role="tab" class="tab" id="tab-triggers" data-tab="triggers" aria-controls="we-triggers">Triggers <span class="badge" id="tab-trig-n"></span></a>
+          <p id="we-mem" class="note" role="status" hidden></p>
+          <div class="we-tips">
+            <h2>Build your flow</h2>
+            <p class="hint" id="we-hint">Drag steps to arrange them. To connect two steps, drag from a step's dot onto the next
+              step, or click the dot and then the next step. Click a step to change it.</p>
+            <p class="hint">Work flows along the arrows. A step starts when every step it comes after is done; steps that
+              don't wait for each other work at the same time (at most 4). A dashed line means work can be sent back.</p>
           </div>
-          <p id="we-msg" class="msg" role="status"></p>
-
-          <div id="we-design" role="tabpanel" aria-labelledby="tab-design" class="we-layout">
-            <section class="we-canvas" aria-label="Steps">
-              <div class="we-toolbar" role="toolbar" aria-label="Steps">
-                <button type="button" id="we-add" class="secondary"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Turtle step</button>
-                <button type="button" id="we-add-approval" class="secondary"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Your approval</button>
-                <span class="sep" aria-hidden="true"></span>
-                <button type="button" id="we-undo" class="secondary" aria-keyshortcuts="Control+Z" title="Undo (Ctrl+Z)">Undo</button>
-                <button type="button" id="we-redo" class="secondary" aria-keyshortcuts="Control+Shift+Z" title="Redo (Ctrl+Shift+Z)">Redo</button>
-                <button type="button" id="we-tidy" class="secondary" title="Lay the steps out again, left to right">Tidy up</button>
-                <button type="button" id="we-keys" class="secondary" aria-expanded="false" aria-controls="we-keyhelp">Keys</button>
-              </div>
+        </aside>
+        <section class="we-canvas" aria-label="Steps">
+          <div class="we-toolbar" role="toolbar" aria-label="Canvas">
+            <button type="button" id="we-undo" aria-keyshortcuts="Control+Z" title="Undo (Ctrl+Z)">↶ Undo</button>
+            <button type="button" id="we-redo" aria-keyshortcuts="Control+Shift+Z" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+            <span class="sep" aria-hidden="true"></span>
+            <button type="button" id="we-tidy" title="Lay the steps out again, left to right">Tidy up</button>
+            <button type="button" id="we-keys" aria-expanded="false" aria-controls="we-keyhelp">Keys</button>
+          </div>
               <div id="we-keyhelp" class="note" hidden>
                 <b>Mouse:</b> drag a step to move it; drag empty space to move around; the wheel zooms. Drag from a step's
                 right-hand dot onto another step to make it come after it. Click a line, then press Delete to remove it.<br>
                 <b>Keyboard:</b> Tab moves between steps; Enter selects one; arrow keys move it (Shift: further); Delete removes it.
-                "Comes after" in the panel connects steps. Ctrl+Z undo, Ctrl+Shift+Z redo, Ctrl+S save.
+                Or click a step's dot, then the step that comes next. "Comes after" in the step settings connects steps too. Ctrl+Z undo, Ctrl+Shift+Z redo, Ctrl+S save.
               </div>
-              <div id="we-flow" class="we-flow" tabindex="-1"></div>
-              <p id="we-hint" class="hint">Work flows along the lines. A step starts when every step it comes after is done;
-                steps that don't wait for each other work at the same time (at most 4). Runs that hand off code end with your
-                approval (approve and merge).</p>
-              <p id="we-mem" class="note" role="status" hidden></p>
-              <ul id="we-problems" class="problems" aria-live="polite"></ul>
-            </section>
-            <aside class="card we-panel" id="we-panel" aria-label="Selected step"></aside>
-          </div>
+          <div id="we-flow" class="we-flow" tabindex="-1"></div>
+          <button type="button" id="we-status" class="we-status" aria-live="polite"></button>
+        </section>
+        <aside class="we-panel" id="we-panel" aria-label="Step settings" hidden></aside>
+      </div>
 
+      <div class="studio-tabpanel">
           <div id="we-runs" role="tabpanel" aria-labelledby="tab-runs" hidden>
             <table class="table"><thead><tr><th>Goal</th><th>State</th><th>Started</th><th></th></tr></thead>
               <tbody id="we-run-rows"></tbody></table>
@@ -381,10 +402,19 @@
             <p id="trig-msg" class="msg" role="status"></p>
             <div id="trig-list" class="list"></div>
           </section>
-        </div>
       </div>
     </div>
   </section>
+
+  <!-- New workflow: blank, or start from a template (ADR 0032) -->
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <h2 id="new-title">New workflow</h2>
+    <p class="hint">Start from a template, or from one empty step. A template uses the example profiles (Planner,
+      Developer, Tester) and makes turtles from them where needed. You can change everything afterwards.</p>
+    <div id="new-choices" class="new-choices"></div>
+    <p id="new-msg" class="msg" role="status"></p>
+    <div class="card-actions"><button type="button" class="secondary" id="new-cancel">Cancel</button></div>
+  </dialog>
 
   <!-- Unsaved changes: leaving a workflow you changed asks first -->
   <dialog id="leave-dialog" aria-labelledby="leave-title">
@@ -457,18 +487,25 @@
 
   <!-- ================= Workflow run (#run/<id>) ================= -->
   <section id="page-run" class="page" aria-labelledby="h-run">
-    <nav aria-label="Breadcrumb" class="crumbs"><a href="#workflows">Workflows</a> › <span id="run-crumb">Run</span></nav>
-    <div class="card-head">
-      <div><h1 id="h-run" tabindex="-1">Run</h1>
-        <p class="hint lead" id="run-goal"></p><p class="hint" id="run-source"></p></div>
+    <header class="studio-top">
+      <a class="button secondary studio-back" href="#runs" id="run-back">← Runs</a>
+      <div class="wf-head-text">
+        <h1 id="h-run" tabindex="-1">Run</h1>
+        <p class="hint" id="run-crumb"></p>
+      </div>
+      <span class="run-state">Run: <span id="run-state" class="badge">…</span></span>
       <span class="card-actions" id="run-actions"></span>
-    </div>
-    <div class="state-row"><span>Run: <span id="run-state" class="badge">…</span></span><span id="run-meta" class="hint"></span></div>
+    </header>
+    <div class="run-body">
+    <p class="hint lead" id="run-goal"></p><p class="hint" id="run-source"></p>
+    <p id="run-meta" class="hint"></p>
     <div id="run-attention"></div>
-    <section class="card" aria-labelledby="run-flow-h">
-      <div class="card-head"><h2 id="run-flow-h">Steps</h2></div>
-      <div id="run-flow" class="we-flow run-flow"></div>
-    </section>
+    <div class="we-layout run-layout">
+      <section class="we-canvas" aria-label="Steps of this run">
+        <div id="run-flow" class="we-flow run-flow"></div>
+      </section>
+      <aside class="we-panel" id="run-panel" aria-label="Selected step"></aside>
+    </div>
     <div class="cols">
       <section class="card col-main" aria-labelledby="run-msg-h">
         <div class="card-head"><h2 id="run-msg-h">Messages between turtles</h2></div>
@@ -478,6 +515,7 @@
         <div class="card-head"><h2 id="run-hist-h">Steps so far</h2></div>
         <div id="run-history" class="list"></div>
       </section>
+    </div>
     </div>
   </section>
 

@@ -33,6 +33,11 @@ Logo: [../images/box-turtle-logo.png](../images/box-turtle-logo.png) (full-size 
 - **Desktop only** (owner, 2026-12-10). Box Turtle runs on and is used from the computer it's installed on; phones
   and tablets are not a target. Layouts should still cope with a narrow desktop window.
 
+## After an update
+An open page notices when central command was updated (`./onboard.sh`) and reloads itself, so nobody keeps using an
+old page. It never reloads over your work: while you are typing, a dialog is open, a workflow has unsaved changes or
+a terminal is open, a bar at the top says "Box Turtle was updated. This page is the old version." with **Reload now**.
+
 ## Navigation
 A persistent left menu: **Overview, Turtles, Workflows, Connections, Activity, Settings**. Its footer shows system
 status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 GB"), linking to Settings.
@@ -80,64 +85,91 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Errors appear next to the field, in words that say how to fix them.
 - Save, **Save and start**, Cancel. Changes apply at the next start.
 
-### Workflows (built: #10, #11; canvas and parallel steps: ADR 0031)
-- **One screen:** on the left, your workflows in a list with a search box (filters by name and description as you
-  type), **New**, and **More** (Import a workflow file…, Draft with a coding agent…, Add the example). Each row shows
-  the name, the number of steps and a badge for a run that is going (**Running**, or **Needs you** when an approval
-  waits or a turtle in it asked you something), and a ⋯ menu:
-  **Duplicate** ("Name (copy)", opened at once), **Rename…**, **Export**, **Delete…** (refused while a run is going).
-  **All runs** at the top shows every run and the Automatic runs card. **Hide the list** gives the canvas the whole
-  width (remembered in this browser). On the right: the selected workflow, its name and description editable in
-  place, **Save** (with "Unsaved changes" / "All changes saved") and **Run…**, and tabs **Design**, **Runs** (this
-  workflow's runs, with how many are going) and **Triggers**. Runs and Triggers wait until a new workflow is saved.
-  Addresses: `#workflows`, `#workflow/<id>`, `#workflow/<id>/runs`, `#workflow/<id>/triggers`, `#workflow/new`.
+### Workflows (built: #10, #11; canvas and parallel steps: ADR 0031; studio: ADR 0032)
+Three faces, so that designing a workflow feels like drawing a process, not configuring a system:
+- **Library** (`#workflows`): a card per workflow with a small picture of it (boxes, arrows, dashed send-back lines),
+  its name, description, number of steps and a badge for a run that is going (**Running**, or **Needs you** when an
+  approval waits or a turtle in it asked you something). **Open**, and a ⋯ menu: **Duplicate** ("Name (copy)", opened
+  at once), **Rename…**, **Export**, **Delete…** (refused while a run is going). A search box filters by name and
+  description as you type. **New workflow** opens a chooser: **Blank** (one empty step) or a template with its
+  picture (**Plan, build, test**, **Parallel review**, **Make a change**); a template is made from the example
+  profiles, creating turtles where needed, and opens ready to run. **More**: Import a workflow file…, Draft with a
+  coding agent…. A second tab, **Runs & automation** (`#runs`), shows every run and the Automatic runs card, with a
+  badge when runs are going or need you.
+- **Designer** (`#workflow/<id>`, `#workflow/new`): takes the whole window (the main menu is hidden; **← Workflows**
+  leads back). Top bar: the name and description, editable in place, the saved state ("Not saved yet" / "Unsaved
+  changes" / "All changes saved"), **Save** and **Run…**. Tabs **Design**, **Runs** (this workflow's runs, with how
+  many are going; `#workflow/<id>/runs`) and **Triggers** (`#workflow/<id>/triggers`); Runs and Triggers wait until a
+  new workflow is saved.
+- **Monitor** (`#run/<id>`): the run page, described under **Run page** below.
 - **Run…** asks for a goal and lists what each step does (title, turtle, what it comes after, the first sentence of
   its instructions), saying that a turtle asks you if the goal conflicts with its step (#40), and warns when steps
-  that can work at once need more memory than this computer has for turtles (they will take turns). Empty list:
-  "Press New, or More → Add the example".
-- **Workflow files** (built: #12): **Export** (in a workflow's ⋯ menu) downloads a
+  that can work at once need more memory than this computer has for turtles (they will take turns). Empty library:
+  "Press New workflow to start from a template or from one empty step".
+- **Workflow files** (built: #12): **Export** (in a workflow card's ⋯ menu) downloads a
   [workflow file](../workflow-format.md) with the profiles it uses. **Import…** checks a file and opens a review:
   the workflow, each step with its effective GitHub access and tools, the profiles and turtles it would add (New or
   Uses yours), and any new GitHub access, which needs "I approve this access" before Import turns on. Nothing is saved
   before Import; nothing starts. **Draft with a coding agent…** takes an objective and writes a request (format,
   rules, your current profiles) to copy into your own coding agent. Box Turtle runs no AI and has no chat (D8).
-- **Design (the canvas):** steps are boxes on a dotted canvas; solid lines with arrows show what comes after what,
-  dashed orange lines show send-back (the box that sends work back says "↩ back to Build, at most 3 rounds, then ask
-  me"). Each box shows its step number (in run order), name, turtle (free or busy), effective tools and GitHub
-  access, and "starts the run" for a first step; an approval box is dashed. Toolbar: **+ Turtle step**, **+ Your
-  approval** (placed to the right of the selected step and connected after it), **Undo**, **Redo**, **Tidy up** (lay
-  out left to right again), **Keys** (the controls). Zoom −/+, the zoom level and **Fit** sit in the canvas corner.
+- **Design (the canvas)** has three parts. Left, a narrow palette: **Add a step** (**Turtle task**, **Your
+  approval**; the new step is placed to the right of the selected step and connected after it), the things to fix,
+  the memory note, and a few lines on how to build a flow. Middle, the canvas, which gets all the remaining room.
+  Right, **step settings**, which appear only when a step (or a connection) is selected and close with × or Escape.
+  - Steps are boxes on a dotted canvas; solid lines with arrows show what comes after what, dashed orange lines show
+    send-back (the box that sends work back says "↩ back to Build, at most 3 rounds, then ask me"). Each box has a
+    top line saying what it is (**Turtle task** or **Your approval**) and its step number (in run order), then its
+    name, its turtle (and "busy" when it is), and "starts the run" for a first step. Tools and GitHub access are in
+    the step settings, not on the box.
+  - Floating on the canvas: **Undo**, **Redo**, **Tidy up** (lay out left to right again) and **Keys** (the controls)
+    top left; zoom −/+, the zoom level and **Fit** bottom right; a status chip bottom left ("✓ Ready · 4 steps", or
+    "● 2 things to fix", which opens the first step with a problem).
   - Mouse: drag a box to move it (it snaps to a 20 px grid); drag empty space to pan; the wheel zooms (40–150%).
     Drag from a box's right-hand dot onto another box to make that one come after it: the line follows the pointer,
-    the target lights up, and red with a message if it would make a loop (refused). Click a line to select it; the
-    side panel offers **Remove this connection**, or press Delete.
+    the target lights up, and red with a message if it would make a loop (refused). Or click the dot (it grows) and
+    then click the step that comes next; Escape cancels. Click a line to select it; the settings offer **Remove this
+    connection**, or press Delete.
   - Keyboard: every step is a button (Tab moves between them, Enter selects); arrow keys move the focused step 20 px
     (Shift: 100 px); Delete removes it (the steps after it then come after the steps before it, so a line stays
-    joined); Ctrl+Z / Ctrl+Shift+Z undo and redo (up to 50 changes); Ctrl+S saves. **Comes after** in the side panel
-    connects steps without the mouse; it doesn't offer steps that would make a loop. Connecting dots are at least
+    joined); Ctrl+Z / Ctrl+Shift+Z undo and redo (up to 50 changes); Ctrl+S saves. **Comes after** in the step
+    settings connects steps without the mouse; it doesn't offer steps that would make a loop. Connecting dots are at least
     44 px to aim at, at any zoom.
-  - Selecting a step opens the side panel: turtle (with whether it is free), step name, what to do, **Comes after**;
-    **Advanced**: send back to (only turtle steps it comes after) and rounds, who it can message, narrower
-    repositories / read only / tools; then "What this step can do" in three layers (Always, From the profile, This
-    step only), the effective tools and GitHub access, and **Remove step**.
+  - Selecting a step opens its settings, the common ones first: **Step name**, **Who does the work?** (the turtle,
+    with whether it is free), **What should this turtle do?**, **Comes after**. Two sections stay closed until
+    asked for: **Advanced** (send back to, only turtle steps it comes after, and rounds; who it can message;
+    narrower repositories / read only / tools) and **What this step can do** (three layers: Always, From the
+    profile, This step only; the effective tools and GitHub access). Then **Remove step**. A saved workflow opens
+    with no step selected (the whole canvas); a new blank one opens on its first step's settings.
   - Problems (no turtle, a turtle twice, a loop, an approval first, more than 4 steps that could work at once, no
-    name) are shown on the step itself (red outline, "!" and the words) and listed under the canvas; each item in the
-    list selects its step. They block saving. A note under the canvas says when the steps that can work at once need
+    name) are shown on the step itself (red outline, "!" and the words) and listed in the palette ("To fix before saving"); each item in
+    the list selects its step. They block saving. A note in the palette says when the steps that can work at once need
     more memory than this computer has for turtles.
-  - Leaving a workflow with unsaved changes (another workflow, another page) asks **Save**, **Don't save** or **Stay
+  - Leaving a workflow with unsaved changes (← Workflows, another page) asks **Save**, **Don't save** or **Stay
     here**; closing the tab asks too. Moving between its tabs doesn't.
-- **Run page** (built): goal, state (Waiting in line, Running, Paused for you, Waiting for your approval, Done,
-  Cancelled; "2 steps working at once"), the same canvas, read only (pan and zoom), with each step's state: working
-  steps outlined and gently pulsing (no pulse with reduced motion), a step waiting for you outlined amber, a stopped
-  step red; each box has its task state, report, hand-off, send-backs, messages sent and received and Open terminal.
+- **Run page** (built; the monitor): like the designer it takes the whole window; **← Its workflow** leads back to
+  the workflow's Runs tab (or **← Runs**). Top bar: the workflow's name, when the run started, its state (Waiting in
+  line, Running, Paused for you, Waiting for your approval, Done, Cancelled) and its actions; then the goal and
+  "2 steps working at once". What needs you comes first, above the steps. Then the same canvas, read only (pan and
+  zoom), with compact boxes: the top line of each says its state in words (**Complete**, **Working**, **Waiting**,
+  **Needs you**, **Stopped: needs you**), then its name and turtle. Working steps are outlined and gently pulsing
+  (no pulse with reduced motion), a step waiting for you is amber, a stopped step red. Selecting a box (each is a
+  button) shows that step beside the canvas: state, turtle, what it comes after, send-backs used, messages sent and
+  received, **Open terminal**, its report or question, its hand-off, and what it was asked to do. At first the step
+  that needs you is selected, else one that is working, else the last one that finished; your choice is kept while
+  the page refreshes.
   What it is waiting for or why it paused (with the stopped steps), with **Pause**, **Continue** and **Cancel run**
   (a finished run has **Delete run**: its workspaces, shared files, messages and step history go at once). An
   approval step waiting in one branch gets its own panel (what the steps before handed off, your note, **Approve**,
   **Send back**, **Reject**) while the other branches keep working. The final approval panel lists every pull request
   (tested commit, same commit?, GitHub's merge state, merged ones marked); with several, it says one Approve merges
-  them all (one every 10 seconds; the panel says "Merging…" until done) and **Send back** asks which step; **Approve and merge**, **Send back** with a note, **Reject**; a pull
-  request you already merged on GitHub at the tested commit counts as merged. Then every message between its
-  turtles with its delivery state, and the steps so far. The breadcrumb leads back to the workflow's Runs tab.
+  them all (one every 10 seconds) and **Send back** asks which step; **Approve and merge**, **Send back** with a note, **Reject**; a pull
+  request you already merged on GitHub at the tested commit counts as merged. The page opens at once: what GitHub
+  says about each pull request is filled in a moment later ("Checking GitHub…", Approve off until then) and renewed
+  about every 20 seconds; Approve always asks GitHub again before it merges. While a decision is carried out the panel
+  says so: the pressed button reads **Merging…** (or Approving…, Sending back…, Rejecting…), the other choices are off,
+  a line says "Your approval was received", what is happening and how long it takes, counting the seconds, and the
+  run's state at the top reads Merging…. If it fails, the choices come back with the reason. Then every message between its
+  turtles with its delivery state, and the steps so far.
 - Turtles in one run share files and can message each other; nothing crosses between runs.
 - **Triggers** (#25, ADR 0030; the workflow's Triggers tab, once it is saved): it lists each
   trigger: what it watches ("Label **go** added to an issue on owner/app", "New issue on owner/app"), the first line
@@ -185,6 +217,11 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - An event about a pull request (a run waiting for your approval, merged, or not merged) has a **Pull request #N ↗**
   link that opens it on GitHub in a new tab. The same rows appear in Overview's recent activity.
 - An event about a turtle that still exists links to its page as **View <turtle name>**.
+- An event that still needs you ends in a **Needs you: open it →** link that leads to where you deal with it: the
+  run page for an approval, a question or a paused run; the turtle for a task outside a run; the workflow's Triggers
+  tab; Connections for a sign-in or a failed backup. Once it is dealt with the link goes and the event stays in the
+  history as an ordinary row; only the newest such event about a thing can show it. The **Needs you** filter lists
+  only what still needs you. The same rows appear in Overview's recent activity.
 - **Export diagnostics** saves detailed logs (secrets removed, kept 30 days on this computer) as a file. Nothing is
   sent anywhere automatically. No live view of turtles' conversations.
 

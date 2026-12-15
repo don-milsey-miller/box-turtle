@@ -124,7 +124,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, ev, setting, dataDir
       const first = !meta('backup_error');
       q.metaSet.run('backup_error', String(e.message || e).slice(0, 500));
       // A failure after a success needs you (notified once per streak of failures)
-      ev('system', `Backup failed: ${String(e.message || e).slice(0, 300)}`, { level: first ? 'attention' : 'problem' });
+      ev('system', `Backup failed: ${String(e.message || e).slice(0, 300)}`, { level: first ? 'attention' : 'problem', ref: 'backup' });
       throw e instanceof BackupError ? e : new BackupError(String(e.message || e), 502);
     } finally {
       busy = false;
