@@ -11,9 +11,11 @@ async function api(path, body) {
 }
 
 // ---------- pages (left navigation, #hash routing) ----------
-const PAGES = ['overview', 'turtles', 'workflows', 'connections', 'activity', 'settings', 'terminal', 'turtle', 'workflow', 'run'];
+const PAGES = ['overview', 'turtles', 'workflows', 'runs', 'connections', 'activity', 'settings', 'terminal', 'turtle', 'workflow', 'run'];
 const PARAM_PAGES = ['turtle', 'workflow', 'run'];   // #turtle/<id>, #workflow/<id|new>[/runs|/triggers], #run/<id>
-const PAGE_OF = { workflow: 'workflows' };   // a workflow opens on the Workflows page, next to the list (ADR 0031)
+// The Workflows page has three faces (ADR 0032): the library (#workflows), Runs & automation (#runs), the designer (#workflow/<id>)
+const PAGE_OF = { workflow: 'workflows', runs: 'workflows' };
+let currentWfTab = 'library';
 let currentTurtle = null, currentWorkflow = null, currentRun = null, lastHash = location.hash;
 function showPage(name, focus = false) {
   let param = null;
@@ -23,11 +25,14 @@ function showPage(name, focus = false) {
   currentTurtle = name === 'turtle' ? param : null;
   currentWorkflow = name === 'workflow' ? param : null;
   currentRun = name === 'run' ? param : null;
+  currentWfTab = name === 'runs' ? 'runs' : 'library';
+  // The designer and the run monitor take the whole window; the main menu comes back everywhere else
+  document.body.classList.toggle('studio', name === 'workflow' || name === 'run');
   const page = PAGE_OF[name] || name;
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${page}`));
   // Moving between pages puts keyboard and screen-reader focus on the new page's heading (not on first load)
   if (focus && name !== 'workflow') { const h = document.querySelector(`#h-${page}`); if (h) h.focus(); }
-  const navName = ['turtle', 'terminal'].includes(name) ? 'turtles' : ['workflow', 'run'].includes(name) ? 'workflows' : name;
+  const navName = ['turtle', 'terminal'].includes(name) ? 'turtles' : ['workflow', 'run', 'runs'].includes(name) ? 'workflows' : name;
   document.querySelectorAll('.sidenav a[data-page]').forEach((a) => {
     if (a.dataset.page === navName) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -35,7 +40,7 @@ function showPage(name, focus = false) {
   if (location.hash !== hash) history.replaceState(null, '', hash);
   lastHash = hash;
   if (name === 'turtle') refreshTurtleDetail();
-  if (name === 'workflows') refreshWorkflows();
+  if (name === 'workflows' || name === 'runs') refreshWorkflows();
   if (name === 'workflow') openWorkflowEditor(param);
   if (name === 'run') refreshRun();
   if (name === 'overview') refreshOverview();
@@ -112,11 +117,26 @@ function attach(id, label, turtleId, onEnd) {
 
 // ---------- status ----------
 let lastStatus = null;
+// After an update (./onboard.sh) an open tab is still the old page. Reload it when that loses nothing; otherwise say
+// so and let the person choose the moment.
+let loadedBuild = null;
+document.addEventListener('click', (e) => { if (e.target.id === 'update-reload') location.reload(); });
+function pageUpdated(build) {
+  if (!build) return;
+  if (!loadedBuild) { loadedBuild = build; return; }
+  if (build === loadedBuild || !$('#update-bar').hidden) return;   // once the bar is offered, the person chooses the moment
+  const a = document.activeElement;
+  const busy = document.querySelector('dialog[open]') || (a && a.matches('input, textarea, select') && a.value)
+    || /Unsaved|Not saved/.test(($('#we-dirty') || {}).textContent || '') && !$('#wf-view').hidden || document.querySelector('#page-terminal.active');
+  if (!busy) { location.reload(); return; }
+  $('#update-bar').hidden = false;   // focus stays where the person is working
+}
 async function refreshStatus() {
   try {
     const np = 'Notification' in window ? Notification.permission : 'unsupported';
     const s = await api(`/api/status?np=${np}`);
     lastStatus = s;
+    pageUpdated(s.build);
     const c = s.capacity;
     $('#slots').textContent = `(${s.slots?.free ?? '?'} of ${s.slots?.total ?? '?'} slots free` +
       (c ? ` · memory ${c.committed_mb} of ${c.budget_mb} MB in use · ${c.disk_free_gb} GB disk free` : '') + ')' +
@@ -311,8 +331,11 @@ function eventRow(e) {
   let link = tu ? ` <a href="#turtle/${encodeURIComponent(e.turtle_id)}">View ${esc(tu.name || e.turtle_id)}</a>` : '';
   const pr = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)$/.exec(e.url || '');   // opens in a new tab
   if (pr) link += ` <a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer" title="Open on GitHub (new tab)">Pull request #${pr[1]} ↗</a>`;
-  return `<div class="row event ${esc(e.level)}"><span class="ev-time hint" title="${esc(new Date(e.time).toLocaleString())}">${esc(ago(e.time))}</span>
-    <span class="grow">${esc(e.text)}${link}</span>${e.level !== 'info' ? `<span class="badge ${LEVEL_KIND[e.level]}">${e.level === 'attention' ? 'Needs you' : 'Problem'}</span>` : ''}</div>`;
+  // "Needs you" leads to where you deal with it, and goes once it is dealt with (the event stays in the history)
+  const open = e.level === 'attention' && e.needs && /^#[\w/%.-]+$/.test(e.needs.href || '');
+  return `<div class="row event ${open || e.level !== 'attention' ? esc(e.level) : 'info'}"><span class="ev-time hint" title="${esc(new Date(e.time).toLocaleString())}">${esc(ago(e.time))}</span>
+    <span class="grow">${esc(e.text)}${link}</span>${e.level === 'problem' ? '<span class="badge bad">Problem</span>'
+      : open ? `<a class="badge warn needs-link" href="${esc(e.needs.href)}">Needs you: open it →</a>` : ''}</div>`;
 }
 function ago(t) {
   const s = Math.round((Date.now() - t) / 1000);

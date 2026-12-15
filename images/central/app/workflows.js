@@ -274,28 +274,57 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
 
   // The example "Plan, build, test" from the example profiles' turtles (creating turtles if needed)
-  function addExample() {
+  // Built-in templates (ADR 0032): New workflow offers these. Steps name an example profile; adding one makes the
+  // workflow from those profiles (creating turtles where needed). A template never grants access.
+  const TEMPLATES = [
+    { id: 'plan-build-test', name: 'Plan, build, test', description: 'The Planner writes a plan, the Developer builds it, the Tester checks it and can send it back. You approve at the end.',
+      steps: [
+        { key: 's1', profile: 'planner', title: 'Plan', instructions: 'Write a short, numbered plan for the goal as plan.md, publish it with bt-artifact publish plan.md, and hand it off with --file plan.md.' },
+        { key: 's2', profile: 'developer', title: 'Build', instructions: 'Fetch the plan and carry it out. For code: work on a new branch, push it, open a pull request into main, and hand off --repo/--branch/--commit. For anything else, publish files and hand off --file.' },
+        { key: 's3', profile: 'tester', title: 'Test', instructions: 'Check the work against the plan, on exactly the commit you were given. If it is right, bt-task done with what you checked (hand the same --repo/--branch/--commit on, if it is code). If not, bt-task rework with exactly what must change.',
+          rework_to: 's2', max_rounds: DEFAULT_ROUNDS },
+      ] },
+    { id: 'parallel-review', name: 'Parallel review', description: 'A Developer makes the change; two Testers check it at the same time, one the code and one the documentation; a second Developer fixes what they found. You approve at the end.',
+      steps: [
+        { key: 's1', profile: 'developer', title: 'Make the change', after: [], instructions: 'Carry out the goal on a new branch, push it, open a pull request into main, and hand off --repo/--branch/--commit.' },
+        { key: 's2', profile: 'tester', title: 'Review the code', after: ['s1'], instructions: 'Review the code on exactly the commit you were given: does it do what the goal asks, and is anything broken or missing? Change nothing. bt-task done with a numbered list of what must change, or "nothing to change".' },
+        { key: 's3', profile: 'tester', title: 'Review the documentation', after: ['s1'], instructions: 'On exactly the commit you were given, check that the README, comments and other documentation match the change. Change nothing. bt-task done with a numbered list of what must change, or "nothing to change".' },
+        { key: 's4', profile: 'developer', title: 'Fix what they found', after: ['s2', 's3'], instructions: 'Check out the branch you were handed. Fix exactly what the two reviews listed, nothing else, on the same branch; push, and hand off --repo/--branch/--commit. If neither review asks for a change, hand the same commit on.' },
+        { key: 's5', kind: 'approval', title: 'Your approval', after: ['s4'], instructions: 'Check the pull request and the two reviews; Approve and merge, send it back, or reject.' },
+      ] },
+    { id: 'make-a-change', name: 'Make a change', description: 'One Developer makes a change on a branch and opens a pull request. You check it, then approve and merge.',
+      steps: [
+        { key: 's1', profile: 'developer', title: 'Make the change', instructions: 'Carry out the goal on a new branch, push it, open a pull request into main, and hand off --repo/--branch/--commit.' },
+        { key: 's2', kind: 'approval', title: 'Your approval', instructions: 'Check the pull request; Approve and merge, send it back, or reject.' },
+      ] },
+  ];
+  // For the chooser: each template with its steps laid out (for the small picture)
+  function templates() {
+    return TEMPLATES.map((t) => ({ id: t.id, name: t.name, description: t.description,
+      steps: G.place(G.normalize(t.steps.map((st) => ({ kind: 'turtle', ...st })))).map((st) => ({ key: st.key, kind: st.kind, title: st.title, after: st.after, x: st.x, y: st.y, rework_to: st.rework_to || null })) }));
+  }
+  function addExample(templateId = 'plan-build-test') {
+    const t = TEMPLATES.find((x) => x.id === templateId);
+    if (!t) throw new WorkflowError('There is no such template.');
+    const taken = new Set();
     const pick = (exampleId) => {
       // The example profile, or else your own profile with the same name (e.g. a Planner you made yourself)
       const label = exampleId[0].toUpperCase() + exampleId.slice(1);
       const prof = db.prepare('SELECT * FROM profiles WHERE example_id = ? ORDER BY name LIMIT 1').get(exampleId)
         || db.prepare('SELECT * FROM profiles WHERE lower(name) = lower(?) ORDER BY name LIMIT 1').get(label);
       if (!prof) throw new WorkflowError(`Add the example profiles first (Turtles → Profiles → Add examples): ${label} is missing.`);
-      const free = tt.ofProfile.all(prof.id).find((x) => !usedBy(x.id).length);
-      if (free) return free.id;
+      const free = tt.ofProfile.all(prof.id).find((x) => !taken.has(x.id) && !usedBy(x.id).length);
+      if (free) { taken.add(free.id); return free.id; }
       let n = prof.name;
       for (let i = 2; tt.byName.get(n); i++) n = `${prof.name.slice(0, 54)} ${i}`;
-      return T.create(prof.id, n);
+      const made = T.create(prof.id, n);
+      taken.add(made);
+      return made;
     };
-    let name = 'Plan, build, test';
-    for (let i = 2; s.wfByName.get(name); i++) name = `Plan, build, test ${i}`;
-    return save({ name, description: 'The Planner writes a plan, the Developer builds it, the Tester checks it and can send it back.',
-      steps: [
-        { key: 's1', turtle_id: pick('planner'), title: 'Plan', instructions: 'Write a short, numbered plan for the goal as plan.md, publish it with bt-artifact publish plan.md, and hand it off with --file plan.md.' },
-        { key: 's2', turtle_id: pick('developer'), title: 'Build', instructions: 'Fetch the plan and carry it out. For code: work on a new branch, push it, open a pull request into main, and hand off --repo/--branch/--commit. For anything else, publish files and hand off --file.' },
-        { key: 's3', turtle_id: pick('tester'), title: 'Test', instructions: 'Check the work against the plan, on exactly the commit you were given. If it is right, bt-task done with what you checked (hand the same --repo/--branch/--commit on, if it is code). If not, bt-task rework with exactly what must change.',
-          rework_to: 's2', max_rounds: DEFAULT_ROUNDS },
-      ] });
+    let name = t.name;
+    for (let i = 2; s.wfByName.get(name); i++) name = `${t.name} ${i}`;
+    return save({ name, description: t.description,
+      steps: t.steps.map(({ profile, ...st }) => (st.kind === 'approval' ? st : { ...st, turtle_id: pick(profile) })) });
   }
 
   // ---------- reservation (called by turtles.js) ----------
@@ -571,7 +600,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       const gate = progressOf(run)[key].gate || {};
       const code = (gate.inputs || []).map((x) => x.handoff).filter((h) => h && h.repo);
       ev('workflow', `${run.name} needs your approval at "${st.title}"${code.length ? `: ${code.map((c) => `${c.repo} ${c.branch} (${c.commit.slice(0, 10)})`).join(', ')}` : ''}`,
-        { level: 'attention' });
+        { level: 'attention', ref: `run:${run.id}` });
       return { ok: true, gate: true };
     }
     const mem = s.memGet.get(run.id, st.turtle_id);
@@ -750,11 +779,12 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
   async function openFinalGate(run, g) {
     const gate = { kind: 'final', title: 'Approve and merge', from: g.from, report: g.report || '', code: g.code, opened: Date.now() };
+    for (const c of g.code || []) prCache.delete(`${c.repo} ${c.branch}`);   // a new hand-off: what was seen before is stale
     s.runGate.run('approval', JSON.stringify(gate), null, run.id);
     let url = null;   // the pull request, so Activity can open it (best effort: the gate works without it)
     if (gate.code.length === 1) try { const pr = await sup({ op: 'github_pr', repo: gate.code[0].repo, branch: gate.code[0].branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
     ev('workflow', `${run.name} needs your approval: merge ${gate.code.map((c) => `${c.repo} ${c.branch} (tested at ${c.commit.slice(0, 10)})`).join(', ')}`,
-      { level: 'attention', url });
+      { level: 'attention', url, ref: `run:${run.id}` });
     return { ok: true, gate: true };
   }
   // The gate you're answering: a step's (by key, or the only one open), else the final gate
@@ -777,6 +807,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   function approve(runId, note, stepKey) { return withRun(runId, () => approveNow(runId, note, stepKey)); }
   async function approveNow(runId, note, stepKey) {
     const run = s.runGet.get(runId), g = openGate(run, stepKey);
+    prForget(run);
     const n = String(note || '').trim().slice(0, 4000);
     if (g.step) {
       ev('workflow', `You approved ${run.name} at "${g.step.title}"${n ? `: ${n}` : ''}`);
@@ -863,6 +894,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   function sendBack(runId, note, stepKey, targetKey) { return withRun(runId, () => sendBackNow(runId, note, stepKey, targetKey)); }
   async function sendBackNow(runId, note, stepKey, targetKey) {
     const run = s.runGet.get(runId), g = openGate(run, stepKey), steps = stepsOf(run), p = progressOf(run);
+    prForget(run);
     const n = String(note || '').trim().slice(0, 4000);
     if (!n) throw new WorkflowError('Say what must change, so the turtle knows what to fix.');
     const turtleKeys = steps.filter((x) => x.kind === 'turtle').map((x) => x.key);
@@ -930,7 +962,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
 
   async function pause(run, reason, text) {
     s.runState.run('paused', reason, text, run.id);
-    ev('workflow', `${run.name} is paused for you: ${text}`, { level: 'attention' });
+    ev('workflow', `${run.name} is paused for you: ${text}`, { level: 'attention', ref: `run:${run.id}` });
   }
 
   // The person continues a paused run: steps that were working resume, failed steps go again (a send-back past its
@@ -1233,6 +1265,24 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       pause_reason: r.pause_reason, note: r.note, created: r.created, started: r.started, finished: r.finished, needs_you: needsYou(r),
       steps: stepsOf(r).length, source: r.source || 'manual', trigger_id: r.trigger_id || null, issue: r.issue ? JSON.parse(r.issue) : null };
   }
+  // What GitHub says about a pull request at the gate. Asking takes seconds (several requests per pull request), so
+  // the run page never waits for it: it shows what was last seen and the answer is renewed in the background, all pull
+  // requests at once. Approve never trusts this: it asks GitHub again itself before merging (approve(), below).
+  const prCache = new Map(), PR_FRESH_MS = 20000;
+  function prSeen(c) {
+    const key = `${c.repo} ${c.branch}`;
+    let e = prCache.get(key);
+    if (!e) { e = { at: 0, value: null, pending: null }; prCache.set(key, e); }
+    if (!e.pending && Date.now() - e.at > PR_FRESH_MS) {
+      e.pending = sup({ op: 'github_pr', repo: c.repo, branch: c.branch })
+        .then((pr) => { e.value = { pr: pr.ok ? pr.pr : null, pr_error: pr.ok ? null : pr.error }; })
+        .catch((err) => { e.value = { pr: null, pr_error: String(err.message || err) }; })
+        .finally(() => { e.at = Date.now(); e.pending = null; });
+    }
+    if (prCache.size > 200) for (const [k, v] of prCache) if (!v.pending && Date.now() - v.at > 600000) prCache.delete(k);
+    return e.value ? { ...e.value, pr_checked: e.at } : { pr: null, pr_error: null, pr_checking: true };
+  }
+  const prForget = (run) => { try { for (const c of (finalGate(run) || {}).code || []) prCache.delete(`${c.repo} ${c.branch}`); } catch { /* nothing cached */ } };
   async function runView(id, redact) {
     const r = s.runGet.get(id);
     if (!r) throw new WorkflowError('No such run.', 404);
@@ -1243,15 +1293,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     const p = ['queued', 'waiting'].includes(r.state) && !r.progress ? {} : progressOf(r);
     let gate = finalGate(r);
     if (gate && r.state === 'approval') {   // what you'd approve: each pull request as GitHub has it now
-      const code = [];
-      for (const c of gate.code) {
-        if (c.merged) { code.push(c); continue; }
-        try {
-          const pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch });
-          code.push({ ...c, pr: pr.ok ? pr.pr : null, pr_error: pr.ok ? null : pr.error });
-        } catch (e) { code.push({ ...c, pr: null, pr_error: String(e.message || e) }); }
-      }
-      gate = { ...gate, code };
+      gate = { ...gate, code: gate.code.map((c) => (c.merged ? c : { ...c, ...prSeen(c) })) };
     }
     if (gate) gate = { ...gate, report: redact(gate.report || '') };
     const redactInputs = (ins) => (ins || []).map((x) => ({ ...x, report: redact(x.report || '') }));
@@ -1279,7 +1321,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { id: w.id, name: w.name, description: w.description, steps: stepView(w) };
   }
 
-  return { WorkflowError, check, list, get, save, duplicate, remove, removeRun, addExample, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  const needsYouById = (id) => { const r = s.runGet.get(id); return !!r && needsYou(r); };
+  return { WorkflowError, needsYouById, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     enqueueAuto, advanceAuto, pauseAuto, automation, AUTO_MAX,
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
     collectMessages, tick, cleanup, stepsOf, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS, MAX_PARALLEL: G.MAX_PARALLEL };

@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     s.off.run(reason, id);
     ev('workflow', reason ? `The trigger ${label(t)} for ${wfName(t.workflow_id)} turned itself off: ${reason}`
       : `Turned off the trigger ${label(t)} for ${wfName(t.workflow_id)}. Runs it already queued stay in line.`,
-    { level: reason ? 'attention' : 'info' });
+    { level: reason ? 'attention' : 'info', ref: `trigger:${id}` });
     dropUnusedPolls();
     return { ok: true };
   }
@@ -267,7 +267,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     }
     if (!r.complete) {
       for (const t of list) s.missed.run(now, t.id);
-      ev('workflow', `Triggers on ${p.repo} may have missed GitHub events: more happened since the last check than Box Turtle reads at once. Check the repository's recent issues.`, { level: 'attention' });
+      ev('workflow', `Triggers on ${p.repo} may have missed GitHub events: more happened since the last check than Box Turtle reads at once. Check the repository's recent issues.`, { level: 'attention', ref: list[0] ? `trigger:${list[0].id}` : null });
     }
     s.pollOk.run(r.etag || null, Math.max(r.top || 0, p.since_id || 0), r.top_time || p.since_time, now + POLL_MS, now, p.repo, p.what);
   }
