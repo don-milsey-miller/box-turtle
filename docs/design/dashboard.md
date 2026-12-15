@@ -185,7 +185,10 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   about every 20 seconds; Approve always asks GitHub again before it merges. While a decision is carried out the panel
   says so: the pressed button reads **Merging…** (or Approving…, Sending back…, Rejecting…), the other choices are off,
   a line says "Your approval was received", what is happening and how long it takes, counting the seconds, and the
-  run's state at the top reads Merging…. If it fails, the choices come back with the reason. Then every message between its
+  run's state at the top reads Merging…. If it fails, the choices come back with the reason. Every other tab or window
+  open on the run says the same within a few seconds, with "pressed in another tab or window", and offers no choice
+  until it is done (Checking… while GitHub is asked about each pull request, then "Merging pull request 1 of 2").
+  Activity records the approval the moment it is pressed, before GitHub has answered. Then every message between its
   turtles with its delivery state, and the steps so far.
 - Turtles in one run share files and can message each other; nothing crosses between runs.
 - **Triggers** (#25, ADR 0030; the workflow's Triggers tab, once it is saved): it lists each

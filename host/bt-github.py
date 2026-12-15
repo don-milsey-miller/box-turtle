@@ -50,6 +50,11 @@ MERGER_PERMISSIONS = {"contents": "write", "pull_requests": "write", "administra
 BACKUP_PERMISSIONS = {"contents": "write", "metadata": "read"}
 REUSE_MIN_SECONDS = 15 * 60
 _cache = {}
+# Whether main is locked, per (repo, branch), remembered briefly (#58): the approval gate asks about every pull request
+# every 20 seconds, and each check mints and revokes an admin token and reads every ruleset. Box Turtle's own Lock
+# main clears it; a change made on GitHub shows within LOCK_TTL. Connections always asks GitHub afresh.
+LOCK_TTL = 120
+_lock_cache = {}
 
 
 class GitHubError(Exception):
@@ -224,6 +229,7 @@ def disconnect(app="turtle"):
         except FileNotFoundError:
             pass
     _cache.clear()
+    _lock_cache.clear()   # the merger app's answers no longer hold
     return {"app": slug, "delete_url": f"https://github.com/settings/apps/{slug}/advanced" if slug else None}
 
 
@@ -446,8 +452,27 @@ def _is_lock(rs, branch, merger_id, turtle_id):
     return merger_id in apps and turtle_id not in apps
 
 
-def lock_status(repo, branch):
-    """locked: a ruleset lets only the merger app (and admins) update main. None if the merger app can't tell."""
+def lock_status(repo, branch, fresh=False):
+    """locked: a ruleset lets only the merger app (and admins) update main. None if the merger app can't tell.
+    Remembered for LOCK_TTL seconds unless fresh; "can't tell" is never remembered."""
+    key = (repo.lower(), branch)
+    hit = _lock_cache.get(key)
+    if hit and not fresh and time.monotonic() - hit[0] < LOCK_TTL:
+        return hit[1]
+    v = _lock_status(repo, branch)
+    if v is None:
+        _lock_cache.pop(key, None)
+    else:
+        _lock_cache[key] = (time.monotonic(), v)
+    return v
+
+
+def _forget_lock(repo):
+    for k in [k for k in _lock_cache if k[0] == repo.lower()]:
+        _lock_cache.pop(k, None)
+
+
+def _lock_status(repo, branch):
     try:
         mconf = load_conf(app="merger")
         tok = _merger_token(repo, "admin")
@@ -477,6 +502,7 @@ def lock_main(repo):
     no direct pushes, no merges by turtles, no deletion or force-push (ADR 0024). The owner asked for it."""
     mconf = load_conf(app="merger")
     tok = _merger_token(repo, "admin")
+    _forget_lock(repo)
     try:
         info = _api("GET", f"/repos/{repo}", f"token {tok}")
         body = {"name": RULESET_NAME, "target": "branch", "enforcement": "active",
@@ -526,7 +552,7 @@ def protection(repos):
             protectable = bool(b.get("protected"))
         protected = bool(b.get("protected")) or bool(kinds & {"pull_request", "update", "non_fast_forward"})
         out.append({"repo": r, "branch": branch, "protected": protected, "private": bool(info.get("private")),
-                    "protectable": protected or protectable, "locked": lock_status(r, branch),
+                    "protectable": protected or protectable, "locked": lock_status(r, branch, fresh=True),
                     "settings_url": f"https://github.com/{r}/settings/rules"})
     return out
 
