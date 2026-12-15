@@ -1053,31 +1053,58 @@ function runStepState(st) {
   return ['Waiting', 'st-wait', ''];
 }
 const RUN_MARK = { Complete: '✓', Approved: '✓', Waiting: '○', 'Waiting to go again': '○', 'Needs you': '!', 'Stopped: needs you': '!' };
+// The run's own approval at the end (not a step of the workflow): a box after the last steps while it waits for you,
+// so the canvas shows the wait too, not only the panel above it (#57)
+const FINAL_KEY = '__final';
+function withFinal(r) {
+  if (!(r.state === 'approval' && r.gate && r.gate.kind === 'final')) return r.steps;
+  const ends = r.steps.filter((st) => !r.steps.some((o) => (o.after || []).includes(st.key)));
+  const x = Math.max(...r.steps.map((st) => st.x)) + 270;
+  const y = Math.round(ends.reduce((a, st) => a + st.y, 0) / (ends.length || 1));
+  return [...r.steps, { key: FINAL_KEY, kind: 'approval', final: true, n: null, title: r.gate.title || 'Approve and merge', after: ends.map((st) => st.key),
+    x, y, state: 'approval', task: null, rework_to: null, instructions: '' }];
+}
 function runNode(st) {
   const [label, cls] = runStepState(st);
-  return `<span class="gv-kind ${cls}"><span aria-hidden="true">${RUN_MARK[label] || '●'}</span> ${esc(label)} <span class="n">Step ${st.n}</span></span>
+  return `<span class="gv-kind ${cls}"><span aria-hidden="true">${RUN_MARK[label] || '●'}</span> ${esc(label)} <span class="n">${st.final ? 'The run' : `Step ${st.n}`}</span></span>
     <span class="gv-main"><span class="t">${esc(st.title)}</span>
-    <span class="sub">${st.kind === 'approval' ? 'You approve' : esc(st.turtle_name)}</span>
+    <span class="sub">${st.final ? 'You approve the run' : st.kind === 'approval' ? 'You approve' : esc(st.turtle_name)}</span>
     ${st.rework_to && st.rounds ? `<span class="sub back-line">↩ Sent back ${esc(st.rounds)} of ${esc(st.max_rounds)} times</span>` : ''}</span>`;
 }
-// The step to show first: one that needs you, else one that is working, else the last one that did something
-let runSel = null;
-function runDefaultStep(r) {
-  const by = (f) => r.steps.find(f);
-  return (by((st) => runStepState(st)[1] === 'st-ask' || runStepState(st)[1] === 'st-bad') || by((st) => st.state === 'active')
-    || [...r.steps].reverse().find((st) => st.state === 'done') || r.steps[0] || {}).key || null;
+// The step to show: one that needs you, else one that is working, else the last one that finished. It follows the
+// work as the run goes on until the person picks a step; their choice is then kept (#57).
+let runSel = null, runPicked = false;
+function runTier(st) {
+  const cls = runStepState(st)[1];
+  return cls === 'st-ask' || cls === 'st-bad' ? 0 : st.state === 'active' ? 1 : st.state === 'done' ? 2 : 3;
+}
+function runDefaultStep(steps, current) {
+  const best = Math.min(...steps.map(runTier));
+  if (best === 3) return current && steps.some((st) => st.key === current) ? current : (steps[0] || {}).key || null;
+  const cur = steps.find((st) => st.key === current);
+  if (cur && runTier(cur) === best) return current;   // still as good: don't jump between steps working at once
+  const pool = steps.filter((st) => runTier(st) === best);
+  if (best === 2) pool.sort((a, b) => ((b.task && b.task.finished) || 0) - ((a.task && a.task.finished) || 0) || b.n - a.n);   // the last to finish
+  return pool[0].key;
 }
 function renderRunPanel() {
-  const r = run, st = r.steps.find((x) => x.key === runSel), panel = $('#run-panel');
+  const r = run, st = withFinal(r).find((x) => x.key === runSel), panel = $('#run-panel');
   if (!st) { panel.innerHTML = '<p class="hint">Select a step to see what it did.</p>'; return; }
   const [label, , kind] = runStepState(st), k = st.task;
   const sent = r.messages.filter((m) => m.from === st.turtle_name).length, got = r.messages.filter((m) => m.to === st.turtle_name).length;
   const back = st.rework_to ? (r.steps.find((x) => x.key === st.rework_to) || {}).title || 'an earlier step' : null;
   const after = (st.after || []).map((a) => (r.steps.find((x) => x.key === a) || {}).title).filter(Boolean);
+  if (st.final) {
+    panel.innerHTML = `<div class="we-panel-head"><div><h2>${esc(st.title)}</h2><small>The run's approval</small></div></div>
+      <p><span class="badge warn">Needs you</span></p>
+      <p class="hint">Every step is complete. The run waits for your decision: see the panel above the steps.</p>`;
+    return;
+  }
   panel.innerHTML = `<div class="we-panel-head"><div><h2>Step ${st.n}: ${esc(st.title)}</h2><small>${st.kind === 'approval' ? 'Your approval' : 'Turtle task'}</small></div></div>
     <p><span class="badge ${kind}">${esc(label)}</span></p>
     ${st.kind === 'approval' ? `<p class="hint">${st.state === 'approval' ? 'Waiting for your decision: see the panel above the steps.' : st.state === 'done' ? 'You approved this step.' : 'The run waits here for you when the steps before it are done.'}</p>`
-    : `<dl><dt>Turtle</dt><dd><a href="#turtle/${enc(st.turtle_id)}">${esc(st.turtle_name)}</a>${st.vm ? ` · ${esc(VM_LABEL[st.vm.state] || st.vm.state)}` : ''}</dd>
+    : `<dl><dt>Turtle</dt><dd><a href="#turtle/${enc(st.turtle_id)}">${esc(st.turtle_name)}</a>${st.vm ? ` · ${st.state === 'done' && st.vm.state === 'running'
+        ? 'its terminal is still open (it stops by itself when idle)' : esc(VM_LABEL[st.vm.state] || st.vm.state)}` : ''}</dd>
       ${after.length ? `<dt>Comes after</dt><dd>${esc(after.join(', '))}</dd>` : '<dt>Starts</dt><dd>with the run</dd>'}
       ${back ? `<dt>Send back</dt><dd>to ${esc(back)}: ${esc(st.rounds)} of ${esc(st.max_rounds)} rounds used</dd>` : ''}
       ${sent || got ? `<dt>Messages</dt><dd>${sent} sent, ${got} received</dd>` : ''}</dl>
@@ -1114,7 +1141,8 @@ async function refreshRun() {
   $('#run-source').innerHTML = r.issue ? `Automatic run, started by ${startedBy(r.issue)}.` : '';
   setBadge($('#run-state'), RUN_LABEL[r.state] || r.state, RUN_KIND[r.state] || '');
   const working = r.steps.filter((st) => st.state === 'active').length;
-  $('#run-meta').textContent = [working > 1 ? `${working} steps working at once` : '', r.started ? `started ${when(r.started)}` : '', r.finished ? `ended ${when(r.finished)}` : '',
+  const waited = r.started && r.created && r.started - r.created > 60000;   // the line above already says when it was made
+  $('#run-meta').textContent = [working > 1 ? `${working} steps working at once` : '', waited ? `started ${when(r.started)}, after waiting in line` : '', r.finished ? `ended ${when(r.finished)}` : '',
     `${r.messages_n} of ${r.msg_budget} messages`, r.ws_deleted ? 'workspaces deleted' : (r.finished ? 'workspaces kept 7 days' : '')].filter(Boolean).join(' · ');
   const live = ['waiting', 'running', 'paused', 'approval'].includes(r.state);
   $('#run-actions').innerHTML = (r.state === 'running' ? '<button class="small secondary" id="run-pause">Pause</button> ' : '')
@@ -1135,14 +1163,17 @@ async function refreshRun() {
       <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
   if (!runGv) runGv = GraphView.mount($('#run-flow'), { readOnly: true, selectable: true, label: 'Steps of this run (select one to see what it did)', nodeHtml: runNode,
     nodeClass: (st) => ({ active: 'current', approval: 'asking', failed: 'failed', done: 'done' }[st.state] || ''),
-    onSelect(sel) { if (sel && sel.type === 'node') { runSel = sel.key; renderRunPanel(); } } });
+    onSelect(sel) { if (sel && sel.type === 'node') { runSel = sel.key; runPicked = true; renderRunPanel(); } } });
   const fresh = runGv.run !== r.id;
   runGv.run = r.id;
-  if (fresh || !r.steps.some((x) => x.key === runSel)) runSel = runDefaultStep(r);
+  if (fresh) runPicked = false;
+  const boxes = withFinal(r);
+  if (!runPicked || !boxes.some((x) => x.key === runSel)) runSel = runDefaultStep(boxes, fresh ? null : runSel);
   // Leave the boxes alone while one has the keyboard focus (a redraw would drop it); the panel still updates
-  const sig = JSON.stringify(r.steps.map((x) => [x.key, runStepState(x)[0], x.rounds, x.title]));
-  if (fresh || sig !== runGv.sig || !$('#run-flow').contains(document.activeElement)) { runGv.sig = sig; runGv.set(r.steps, runSel ? { type: 'node', key: runSel } : null); }
-  if (fresh) runGv.refit();
+  const sig = JSON.stringify([runSel, boxes.map((x) => [x.key, runStepState(x)[0], x.rounds, x.title])]);
+  if (fresh || sig !== runGv.sig || !$('#run-flow').contains(document.activeElement)) { runGv.sig = sig; runGv.set(boxes, runSel ? { type: 'node', key: runSel } : null); }
+  if (fresh || boxes.length !== (runGv.count || 0)) runGv.refit();   // the run's approval box appearing changes the layout
+  runGv.count = boxes.length;
   renderRunPanel();
   $('#run-messages').innerHTML = r.messages.length ? r.messages.map((m) => `<div class="msg-row"><span class="hint">${esc(when(m.created))}</span>
       <b>${esc(m.from)} → ${esc(m.to)}</b> <span class="badge ${m.state === 'delivered' ? 'ok' : m.state === 'failed' ? 'bad' : ''}">${esc({ queued: 'Waiting', handed: 'On its way', delivered: 'Delivered', failed: 'Not delivered' }[m.state] || m.state)}</span>
