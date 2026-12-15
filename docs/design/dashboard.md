@@ -167,9 +167,13 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   **Needs you**, **Stopped: needs you**), then its name and turtle. Working steps are outlined and gently pulsing
   (no pulse with reduced motion), a step waiting for you is amber, a stopped step red. Selecting a box (each is a
   button) shows that step beside the canvas: state, turtle, what it comes after, send-backs used, messages sent and
-  received, **Open terminal**, its report or question, its hand-off, and what it was asked to do. At first the step
-  that needs you is selected, else one that is working, else the last one that finished; your choice is kept while
-  the page refreshes.
+  received, **Open terminal**, its report or question, its hand-off, and what it was asked to do. The selection follows
+  the work: the step that needs you, else one that is working, else the last one that finished, moving on as the run
+  does; once you pick a step yourself your choice is kept while the page refreshes. While the run waits for its own
+  final approval, a **Needs you** box for it ("Approve and merge", "You approve the run") follows the last steps and
+  is selected. The flow opens fitted and centred in the canvas. A Complete step whose turtle is still up says its
+  terminal is still open (it stops by itself when idle), not Running. The top bar shows when the run was made; the
+  details line adds when it started only if it waited in line first.
   What it is waiting for or why it paused (with the stopped steps), with **Pause**, **Continue** and **Cancel run**
   (a finished run has **Delete run**: its workspaces, shared files, messages and step history go at once). An
   approval step waiting in one branch gets its own panel (what the steps before handed off, your note, **Approve**,

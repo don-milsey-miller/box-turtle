@@ -110,7 +110,11 @@ const GraphView = (() => {
       const x1 = Math.max(...steps.map((st) => st.x + NODE_W)), y1 = Math.max(...steps.map((st) => st.y + sizeOf(st.key).h)) + (steps.some((st) => st.rework_to) ? 70 : 0);
       const pad = 32, z = Math.max(FIT_MIN, Math.min(1, (el.clientWidth - 2 * pad) / (x1 - x0), (el.clientHeight - 2 * pad - 40 - o.topInset) / (y1 - y0)));
       const spare = el.clientWidth - (x1 - x0) * z;   // too wide even so: start at the left; the rest is a drag away
-      view = { z, x: (spare > 2 * pad ? spare / 2 : pad) - x0 * z, y: pad + o.topInset - y0 * z };   // topInset: room for tools floating on the canvas
+      // The monitor (read only) is centred up and down too, so a small flow doesn't sit at the top of an empty canvas
+      // (#57). The designer keeps it at the top, under its floating tools (topInset).
+      const vspare = el.clientHeight - 40 - o.topInset - (y1 - y0) * z;
+      const top = o.readOnly && vspare > 2 * pad ? vspare / 2 : pad;
+      view = { z, x: (spare > 2 * pad ? spare / 2 : pad) - x0 * z, y: top + o.topInset - y0 * z };
       apply();
       fitted = true;
     }
