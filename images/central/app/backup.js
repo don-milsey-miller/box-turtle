@@ -114,6 +114,8 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
       const msg = `Box Turtle backup: ${n('profiles', 'profile')}, ${n('turtles', 'turtle')}, ${n('workflows', 'workflow')}`;
       const r = await sup({ op: 'backup_push', message: msg,
         files: Object.fromEntries(Object.entries(b.files).map(([k, v]) => [k, v.toString('base64')])) }, 300000);
+      // The host's 30 s spacing (a second click right after a backup) is not a failure: say so, record nothing
+      if (!r.ok && r.wait) throw Object.assign(new BackupError('A backup was just made. Try again in half a minute.', 429), { wait: true });
       if (!r.ok) throw new BackupError(r.error || 'the backup failed', 502);
       const hadError = !!meta('backup_error');
       for (const [k, v] of [['backup_last_ok', String(Date.now())], ['backup_hash', b.hash], ['backup_error', ''],
@@ -123,6 +125,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
       }
       return { ok: true, changed: !!r.changed, commit: r.commit, repo: r.repo };
     } catch (e) {
+      if (e.wait) throw e;
       const first = !meta('backup_error');
       q.metaSet.run('backup_error', String(e.message || e).slice(0, 500));
       // A failure after a success needs you (notified once per streak of failures)

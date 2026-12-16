@@ -1692,7 +1692,7 @@ class Supervisor:
                 return {"ok": True, **r, "files": {k: base64.b64encode(v).decode() for k, v in r["files"].items()}}
             now = time.time()
             if now - getattr(self, "backup_last", 0) < 30:
-                return {"ok": False, "error": "a backup was just made; try again in half a minute"}
+                return {"ok": False, "wait": True, "error": "a backup was just made; try again in half a minute"}
             files, message = req.get("files"), req.get("message")
             if not isinstance(files, dict) or not isinstance(message, str) or not all(isinstance(v, str) for v in files.values()):
                 return {"ok": False, "error": "malformed backup"}
