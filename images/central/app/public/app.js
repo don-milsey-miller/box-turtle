@@ -6,7 +6,7 @@ const when = (ms) => (ms ? new Date(ms).toLocaleString() : '');
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
   const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
-  if (!j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  if (!j.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { status: r.status });
   return j;
 }
 
@@ -1298,7 +1298,10 @@ $('#bk-now').addEventListener('click', async () => {
   try {
     const r = await api('/api/backup/now', {});
     msg.textContent = r.changed ? 'Backed up.' : 'Nothing changed since the last backup.';
-  } catch (er) { msg.className = 'msg bad'; msg.textContent = `Backup failed: ${er.message}`; }
+  } catch (er) {
+    if (er.status === 429) msg.textContent = er.message;   // the host's half-minute wait after a backup: not a failure
+    else { msg.className = 'msg bad'; msg.textContent = `Backup failed: ${er.message}`; }
+  }
   await refreshBackup();
   // disabling the button while it worked dropped keyboard focus to the page: put it back
   if (document.activeElement === document.body && !b.disabled && !b.hidden) b.focus();
