@@ -239,6 +239,14 @@ if [ "$code" = 000 ] || [ "$code" = 503 ]; then
   die "central command did not come up. See: journalctl --user-unit bt-supervisor -n 50"
 fi
 ok "central command is answering on http://127.0.0.1:$PORT"
+# First-party extensions (ADR 0034): installed or updated, never enabled here. Installing grants nothing; enabling
+# and granting are the owner's steps. An update that would widen access isn't applied without --approve.
+for d in "$ROOT"/extensions/*/; do
+  [ -f "$d/manifest.json" ] || continue
+  if out=$(python3 -I "$BT_HOME/host/bt-supervisor.py" ext install "$d" 2>&1); then
+    case "$out" in *"already installed"*) ;; *) ok "extension $out" ;; esac
+  else warn "extension $(basename "$d") not installed: $out"; fi
+done
 
 # ---------------------------------------------------------------- 6. sign-in
 step "6/7 Model sign-in"

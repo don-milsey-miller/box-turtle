@@ -68,7 +68,11 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
   installed extension gives no turtle anything until a profile grants it.
 - `extension` is the extension's id. `permission` is one of the permissions it declares (`"<extension>.<name>"`);
   the turtle may call every action of the extension that needs that permission. A guest tool (one that runs inside
-  the turtle, with no access to anything on the host) is listed by `extension` alone.
+  the turtle, with no access to anything on the host) is listed by `extension` alone. Its files are copied into the
+  profile's turtles and its tools appear in Pi; adding it still needs your approval. A connected service listed
+  without a `permission` grants nothing.
+- Each granted action appears in Pi as a tool named after it (`gmail.search` becomes `gmail_search`), only for
+  turtles whose profile (and workflow step) grants it. A profile that picks Pi's tools (`tools`) gets these as well.
 - `params` (optional) **only restrict** a permission, with the names and types the extension declares: a label
   list, a date window. A param left out means not restricted. Narrower means: every param kept, with the same value,
   or for a list a subset of it; adding a param is narrower. Box Turtle can't tell which way a number narrows, so a

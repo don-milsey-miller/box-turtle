@@ -222,8 +222,9 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   every call and every argument, and the supervisor never runs extension code. Installing, enabling and granting are
   separate steps; none implies another. Every call is logged and shown in Activity (Connections), without its
   arguments or answer. Current: install, grants in profiles and workflow steps (with approval), the checked
-  channel and live revocation, tested live in a real turtle. Planned: guest tools (#80), triggers (#81), the
-  dashboard (#82), the developer standard (#83).
+  channel and live revocation, tested live in a real turtle; guest tools and Pi tools for granted service actions
+  (#80; the first guest tool is `json-check`). Planned: triggers (#81), the dashboard (#82), the developer
+  standard (#83).
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation

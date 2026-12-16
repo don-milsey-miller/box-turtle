@@ -26,6 +26,27 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
 - No packages that need native build tools to install.
 - Images become read-only VM disks. Don't rely on changing the image at run time.
 
+## Extensions
+An extension adds tools or a connected service without changing Box Turtle's own code (ADR 0034). The contract is
+the manifest (`box-turtle-extension`, version 1). [Host interface](host-interface.md) has how it is installed,
+granted and delivered.
+- **Guest tools** run only inside the turtle. They need no credentials and use no private data.
+  - The bundle is `guest/index.ts` (or a `guest/package.json` naming its Pi extension). Its default export receives
+    Pi's `pi` object and calls `pi.registerTool`.
+  - Register a tool only for your own actions listed in `/agent/extensions/grants.json`, so a workflow step
+    narrowed away from an action shows no tool for it.
+  - Tool name: the action id with `.` turned into `_` (`json-check.validate` → `json-check_validate`).
+  - Give `parameters` as a JSON Schema. Pi converts loose values before checking them (numeric strings become
+    numbers), so a guest's own check is not a security check.
+  - Keep a tool's output under 50 KB.
+  - Nothing is downloaded in the turtle, and packages aren't supported yet: use Node's standard library. Imports of
+    Pi's own packages (`@earendil-works/pi-coding-agent`, `typebox`, `@earendil-works/pi-ai`) resolve to Pi's copies.
+  - Example: `extensions/json-check/`.
+- **Connected services** run as a worker on the host and are reached only through port 1032. Write no Pi code for
+  them: Box Turtle's adapter gives Pi a tool per granted action, from the action's `title`, `description` and
+  `input` schema.
+- Every file is listed in the manifest's `files` with its sha256, and a changed file needs a new `release`.
+
 ## Inputs and outputs
 - A profile's input files are refreshed in `/work/inputs` each time its turtle starts. A job's go into `/work`.
 - `/work` is the turtle's durable workspace. Keep work there, not in `/tmp` (RAM, lost at stop).

@@ -308,6 +308,21 @@ def pi_settings(raw):
     return out, conn
 
 
+def copy_bundle(src, dest):
+    """Copy an installed guest bundle (read-only snapshot) into a launch's staging folder, as plain writable files so
+    the staging folder can be removed afterwards."""
+    for root, _, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        os.makedirs(os.path.join(dest, rel), exist_ok=True)
+        for f in files:
+            shutil.copyfile(os.path.join(root, f), os.path.join(dest, rel, f))
+
+
+def dir_bytes(path):
+    """Total size of the files under path (0 if it doesn't exist)."""
+    return sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(path) for f in fs)
+
+
 def host_memory():
     """MemTotal and MemAvailable in MB."""
     info = {}
@@ -554,7 +569,7 @@ class Turtle:
         # Capabilities (ADR 0034): the live grant table, action id -> {extension, permission, params}; the checked
         # manifest of each granted extension as it was at launch (a running turtle keeps its release); the workflow
         # run and step it works for, passed to the worker
-        self.grants, self.cap_ext, self.cap_run = {}, {}, None
+        self.grants, self.cap_ext, self.cap_run, self.tools = {}, {}, None, []
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -580,7 +595,7 @@ class Turtle:
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
                 "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
                 "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait,
-                "capabilities": sorted(self.grants)}
+                "capabilities": sorted(self.grants), "tools": self.tools}
 
 
 # ---------------- capabilities (ADR 0034) ----------------
@@ -618,6 +633,10 @@ def grant_table(caps, manifests=None):
             skipped.append(eid + (f" ({pid})" if pid else ""))
             continue
         if pid is None:   # a guest tool: only whether its bundle is copied in (#80); it reaches nothing on the host
+            if ld["manifest"]["kind"] == "guest":
+                exts[eid] = ld
+            else:
+                skipped.append(f"{eid} (a connected service is granted by permission)")
             continue
         perm = next((p for p in ld["manifest"].get("permissions") or [] if p["id"] == pid), None)
         if perm is None:
@@ -629,6 +648,45 @@ def grant_table(caps, manifests=None):
             if a.get("permission") == pid:
                 grants[a["id"]] = {"extension": eid, "permission": pid, "params": params}
     return grants, exts, skipped
+
+
+def tool_name(action):
+    """Pi tool name of an action (ADR 0034 §3): providers allow letters, digits, _ and -, so gmail.search -> gmail_search."""
+    return action.replace(".", "_")
+
+
+def inline_refs(schema, refs):
+    """A copy of an action's input schema with each $ref (a file in schemas/, checked at install, never cyclic)
+    replaced by that schema, so the guest gets one plain JSON Schema to give Pi."""
+    if isinstance(schema, list):
+        return [inline_refs(x, refs) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if "$ref" in schema:
+        return {**inline_refs(refs[schema["$ref"]], refs), **{k: v for k, v in schema.items() if k != "$ref"}}
+    return {k: inline_refs(v, refs) for k, v in schema.items()}
+
+
+def turtle_tools(grants, exts):
+    """What a turtle's Pi gets from its capabilities (#80, ADR 0034 §3): (bundles {id: snapshot guest/ folder},
+    grants.json content, tool names). Guest tools bring their bundle and register their own tools; a connected
+    service's granted actions are registered by Box Turtle's adapter in the image, which calls port 1032. grants.json
+    only decides which tools the model sees: the host's grant table is what enforces."""
+    bundles, actions = {}, []
+    for eid, ld in sorted(exts.items()):
+        m = ld["manifest"]
+        if m["kind"] != "guest":
+            continue
+        bundles[eid] = os.path.join(btext.snapshot_dir(eid, m["release"]), "guest")
+        for a in m["actions"]:
+            actions.append({"id": a["id"], "tool": tool_name(a["id"]), "title": a["title"], "via": "guest"})
+    for aid, g in sorted(grants.items()):
+        ld = exts[g["extension"]]
+        a = next(x for x in ld["manifest"]["actions"] if x["id"] == aid)
+        actions.append({"id": aid, "tool": tool_name(aid), "title": a["title"], "service": ld["manifest"]["title"],
+                        **({"description": a["description"]} if a.get("description") else {}),
+                        "effect": a["effect"], "input": inline_refs(a["input"], ld["refs"]), "via": "host"})
+    return bundles, {"version": 1, "actions": actions}, [x["tool"] for x in actions]
 
 
 def params_narrower(old, new):
@@ -1031,9 +1089,21 @@ class Supervisor:
                     if (profile.get(k) or "").strip():
                         with open(os.path.join(sdir, fname), "w") as fh:
                             fh.write(profile[k])
-                if profile.get("pi_settings"):
+                bundles, grants_json, tools = turtle_tools(t.grants, t.cap_ext)
+                if grants_json["actions"]:   # guest bundles and the list of its tools (#80); the guest copies them to /agent
+                    xdir = os.path.join(sdir, "extensions")
+                    os.makedirs(xdir)
+                    for eid, src in bundles.items():
+                        await asyncio.to_thread(copy_bundle, src, os.path.join(xdir, eid))
+                    with open(os.path.join(xdir, "grants.json"), "w") as fh:
+                        json.dump(grants_json, fh)
+                    t.tools = tools
+                settings = profile.get("pi_settings")
+                if settings and "defaultTools" in settings and t.tools:   # a profile that picks Pi's tools also gets these
+                    settings = {**settings, "defaultTools": settings["defaultTools"] + t.tools}
+                if settings:
                     with open(os.path.join(sdir, "settings.json"), "w") as fh:
-                        json.dump(profile["pi_settings"], fh)
+                        json.dump(settings, fh)
                 if model_conn:   # Pi's custom provider: this connection, through the proxy (ADR 0033)
                     with open(os.path.join(sdir, "models.json"), "w") as fh:
                         json.dump(model_conn["models_json"], fh)
@@ -1073,7 +1143,7 @@ class Supervisor:
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
             t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032)]
-            seed_mb = 8 + 2 * sum(len(d) for _, d in decoded) // MB
+            seed_mb = 8 + 2 * (sum(len(d) for _, d in decoded) + dir_bytes(os.path.join(sdir, "extensions"))) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
                 t.work = os.path.join(inst_dir(iid), "work.ext4")
