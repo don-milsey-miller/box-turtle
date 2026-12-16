@@ -7,11 +7,14 @@ can start virtual machines or read credentials, so this interface is deliberatel
 - **No root at run time.** The supervisor runs as your user (systemd user service). Root is used once, by
   `host/setup-host.sh` during onboarding, only for network devices, firewall rules and packages.
 - **A fixed list of requests.** Central command can ask for exactly the operations below. Every parameter is checked
-  and bounded. There is no way to run a command, read a file or choose a path on the host.
+  and bounded. There is no way to run a command, read a file or choose a path on the host. On a turtle's capability
+  channel (port 1032), the list of requests is the actions of the extensions the owner installed and granted: fixed by
+  what is installed and granted, not by the supervisor's code. The host checks every call against the turtle's grants
+  and every argument against the action's declared format, and it never runs extension code (ADR 0034).
 - **No network path to the host.** Central command has no network device; it reaches the supervisor only over
   vsock. Turtles reach the internet but are blocked from this computer and the local network by the firewall.
 - **Turtles can't control anything.** A turtle's channels to the host answer only for that turtle: its tokens, its
-  task, its shared files, and its one model connection.
+  task, its shared files, its one model connection, and the actions it was granted.
 - **Credentials stay on the host.** Central command never receives credentials. Turtles receive only short-lived
   access tokens, and never the API key of a model connection: the host adds it.
 
@@ -26,8 +29,11 @@ can start virtual machines or read credentials, so this interface is deliberatel
 | Turtle with an assigned task | Supervisor | Its own vsock socket, port 1028 | Reports on its task (`bt-task done/blocked/failed "message"`; in a workflow run also `rework` and a typed hand-off), up to 4,000 characters, at most one report per 2 seconds. The turtle's model-watch extension also reports `model_failed` (with `kind`: `service`, `signin`, `limit`, `model_missing` (the server has no such model; not retried) or `other`, and `retries` 0–10) when the model service failed and Pi stopped retrying, and `resumed` when Pi works again; no hand-off. Like `blocked`, these only change that turtle's own task |
 | Turtle with an assigned task | Supervisor | Its own vsock socket, port 1030 | `inbox` (messages for it, each handed out once per VM); `ack` (they reached the conversation). In a workflow run also `send` a message to another turtle of its run (by name; anyone else is refused at once), up to 8,000 characters, at most one per 3 s and 30 per 10 minutes; outside a run `send` is refused |
 | Turtle | Supervisor | Its own vsock socket, port 1027 | Shared files of its own group only: publish, list, fetch (`bt-artifact`), at most one request per second |
+| Turtle granted a connected service's actions | Supervisor | Its own vsock socket, port 1032, opened only when the turtle was launched with at least one granted action | Calls to its granted actions (see "Capability channel" below). A turtle launched with no grants has no listener |
+| Supervisor | Extension worker | `$XDG_RUNTIME_DIR/box-turtle/ext/<id>.sock` | One granted, checked call at a time, with the grant and the turtle; never credentials. The worker's answer is checked against the action's declared output |
 | Sign-in turtle | Supervisor | Its own vsock socket, port 1029 | Hands back the new sign-in once, when Pi exits. Sign-in turtles get no other port |
 | Host user | Supervisor | Same control socket: `bt-supervisor.py call '<json>'` | Control API below, for testing and onboarding |
+| Host user | Extension files | `bt-supervisor.py ext …`, on the host's files directly, not through any socket | Install, update, list, enable, disable and remove extensions (see "Extensions" below). Central command can't install anything |
 
 Runtime sockets live in `$XDG_RUNTIME_DIR/box-turtle/` (mode 700).
 
@@ -38,13 +44,13 @@ doesn't send it on that redirect, and these two pages work without it. The callb
 `state` the host issued; central command passes the one-time code on but has no network to use it itself. Neither
 page shows anything secret. Every other page and API needs the cookie.
 
-## Control API (version 2)
+## Control API (version 3)
 One JSON object per line in, one per line out. Every reply has `"ok": true|false`; failures carry `"error"`.
 
 | Request | Parameters and limits | Reply |
 |---|---|---|
 | `list` | none | Registered turtle images, running VMs (with state, idle time, task, terminal size and how many terminals are attached), slots (total, free), `api` version, host memory, capacity (memory budget, committed, disk free, why the next launch would be refused, how many turtles memory allows, today's peaks and refusals), effective limits and their safe bounds, Pi's OpenAI model ids in the turtle image and the tools a profile may choose |
-| `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `instance`: an instance id (interactive only); `mem_mb`: 128 up to the memory limit (default 2048); `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`), and `settings`: `connection` (`openai`, the default: the ChatGPT sign-in; or a connection id `c-` + 8 hex), `model` (for `openai` `[A-Za-z0-9._-]{1,80}` or empty for automatic; for a connection required, `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}`), `model_meta` (connection only: `contextWindow`, `maxTokens`, `reasoning`, and `compat` limited to Pi's `openai-completions` compatibility settings), `thinking` (off…max), `tools` (any of read, bash, edit, write, grep, find, ls), written as Pi's `settings.json`; for a connection also Pi's `models.json` with one provider (`bt-<id>`, through the proxy, a placeholder key) and only that model. A connection that no longer exists is refused. `assignment` (with an instance): `id` (`t-` + 12 hex: the Pi session), `task` (the task it reports on; default `id`; may be null), `title` (≤ 200), `message` (≤ 20,000), `resume`; for workflow runs also `peers` (names it may message, ≤ 12) and `first` (the first message central command composed, or null to start idle in the session). The guest starts Pi with `--session-id <id>` and the first message. Each VM with GitHub access gets its own token, revoked when the VM stops. One running VM per instance or profile. Refusals carry a `reason`: `no_slot`, `memory`, `disk` (central command queues the first two) or `instance_busy` (with `running_id`) | `id`, `slot` |
+| `launch` | `mode`: `job` or `interactive`; `turtle`: a registered image name; `instance`: an instance id (interactive only); `mem_mb`: 128 up to the memory limit (default 2048); `rows`/`cols`: 5–300 / 20–500; job `task`: 1–20,000 characters; `files`: up to 50, 10 MB total, names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`; `profile`: id, name (≤ 60), role prompt and `AGENTS.md` (≤ 100,000 characters each), GitHub repositories (installed on the App, ≤ 20) and access (`read`/`write`), and `settings`: `connection` (`openai`, the default: the ChatGPT sign-in; or a connection id `c-` + 8 hex), `model` (for `openai` `[A-Za-z0-9._-]{1,80}` or empty for automatic; for a connection required, `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}`), `model_meta` (connection only: `contextWindow`, `maxTokens`, `reasoning`, and `compat` limited to Pi's `openai-completions` compatibility settings), `thinking` (off…max), `tools` (any of read, bash, edit, write, grep, find, ls), written as Pi's `settings.json`; for a connection also Pi's `models.json` with one provider (`bt-<id>`, through the proxy, a placeholder key) and only that model. A connection that no longer exists is refused. `assignment` (with an instance): `id` (`t-` + 12 hex: the Pi session), `task` (the task it reports on; default `id`; may be null), `title` (≤ 200), `message` (≤ 20,000), `resume`; for workflow runs also `peers` (names it may message, ≤ 12) and `first` (the first message central command composed, or null to start idle in the session). `profile.capabilities`: the turtle's effective grants (profile narrowed by its workflow step), up to 200 of `{extension, permission, params}`; grants for an extension that isn't installed and enabled, or a permission it doesn't declare, are skipped and named in the reply's `capabilities_skipped`; params that don't match the permission's declared params refuse the launch. `profile.capability_run`: `{id, step}` of the workflow run, passed to workers with each call. The guest starts Pi with `--session-id <id>` and the first message. Each VM with GitHub access gets its own token, revoked when the VM stops. One running VM per instance or profile. Refusals carry a `reason`: `no_slot`, `memory`, `disk` (central command queues the first two) or `instance_busy` (with `running_id`) | `id`, `slot` |
 | `stop` | `id` | Clean stop (see lifecycle) |
 | `attach` | `id` of a running interactive turtle | Replies `{"ok": true, "rows", "cols"}` (the terminal size the VM was started with; it can't change while it runs), then switches the connection to the turtle's terminal (raw bytes both ways) |
 | `result` | `id` | When finished: exit code, answer (jobs), console (last 200,000 characters), output files as a tar (≤ 20 MB). Results not fetched within 24 hours are dropped |
@@ -85,9 +91,51 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 | `artifact_fetch` | `group`, `name`, `version` (0 = latest) | Metadata and the bytes (base64), up to 20 MB |
 | `artifact_copy` | `group`, `name`, `version`, `to_group` | New version in `to_group` (the owner's way to move files between groups) |
 | `artifact_delete` | `group`, optional `name` and `version` | Deletes one version, or the whole group |
+| `cap_grants` | `id` (a running turtle), `grants` (as `profile.capabilities`; `[]` clears them) | Narrows or clears the turtle's grants at once: its next call is checked against the new table. Anything wider (a new action, a dropped or widened param) is refused and nothing changes; to add access, the turtle is relaunched. After a full revocation port 1032 stays open and answers `not_granted`. Replies `capabilities`: the action ids it still has |
+| `ext_list` | none | Installed extensions: id, release, kind, title, description, enabled, permissions (with their params), actions (id, title, effect, approval, permission), triggers, config names, the worker's health (`running`, `starting`, `stopped` or `failed`; services only) and the running turtles granted it. Never the worker's command or files |
+| `ext_set` | `id`, `enabled` (true/false) | Enable or disable. Disabling refuses every later call from running turtles at once and stops the worker; enabling starts it |
+| `ext_remove` | `id` | Disables it, then removes its snapshot and its worker's unit. Its data and credentials folders are kept |
 | `set_limits` | `limits`: any of `reserve_mb`, `vm_mem_max_mb`, `artifact_max_mb`, `artifact_group_mb`, `artifact_total_mb` | Effective limits. Every value is clamped to safe bounds (for example the host reserve never drops below 1 GB or 15% of RAM); stored on the host |
 
 Anything else returns `unknown or malformed request`.
+
+## Capability channel (port 1032)
+Connected services' actions (ADR 0034). One request per connection, one JSON line each way:
+- Request: `{"call": "<12 hex>", "action": "<extension>.<name>", "args": {…}}`.
+- Answer: `{"ok": true, "result": {…}}` or `{"ok": false, "error": "<code>", "message": "<plain text>"}`, with
+  `error` one of `not_granted`, `disabled`, `invalid_args`, `approval_denied`, `unavailable` (the worker isn't
+  running) or `failed`.
+- The host checks, in order, and refuses at the first failure: the turtle hasn't ended; the action is in its live
+  grant table; the extension is still installed and enabled; `args` match the action's input exactly. Nothing is
+  converted: `"5"` is not an integer and `true` is not 1, whatever the guest's own tool did first.
+- A call made any way from inside the turtle (Pi's tool or `bash` + `socat`) meets the same checks.
+- The supervisor then relays to the worker `{"call", "action", "args", "grant": {permission, params}, "turtle":
+  {id, name}, "run": {id, step} | null}` and expects `{"ok": true, "result"}` or `{"ok": false, "error", "message"}`.
+  A result that doesn't match the action's declared output is `failed` and its content is not passed on; an
+  unknown error code becomes `failed`, and a message that isn't plain text of at most 2,000 characters is replaced.
+- One journal line per call: turtle, action, outcome, answer size, time and run. Never arguments or answers.
+- Not built yet (ADR 0034 §11): size, rate and time limits, and worker memory, CPU and hardening.
+
+## Extensions (host)
+An extension is a folder with a `manifest.json` (`box-turtle-extension`, contract version 1; ADR 0034 §2) and the
+files it lists with their sha256. It is installed on the host by the owner:
+- `python3 -I ~/.local/share/box-turtle/host/bt-supervisor.py ext install FOLDER [--approve]` checks the manifest
+  and every file (a file not listed, a link, or a hash that doesn't match is refused) and copies a read-only
+  snapshot to `~/.local/share/box-turtle/extensions/<id>/<release>/`. A new extension starts **disabled**; installing
+  grants nothing.
+- Installing never runs an extension's code or a package's install script on the host. Extensions that need
+  packages (a guest tool's `node_modules`, a worker's Python packages) are refused for now.
+- A new release is an update. One that adds a permission, an action or a trigger, or makes an action write, needs
+  `--approve`; the command lists what it widens. Existing grants never cover a new permission. Running turtles keep
+  the release they started with.
+- `ext list`, `ext enable ID`, `ext disable ID`, `ext remove ID`. These change `extensions/state.json`, which the
+  supervisor reads on every call, so a disable from the command line refuses running turtles' next call at once.
+- A connected service's worker runs as its own `systemd --user` service, `bt-ext-<id>.service`, which the
+  supervisor writes from the manifest's `worker.command` and starts on enable (and at its own start), stops on
+  disable, restarts on update and deletes on remove. The worker gets `BT_EXT_SOCKET` (the socket it must create),
+  `BT_EXT_DATA` (`~/.local/share/box-turtle/<id>/`) and `BT_EXT_CREDENTIALS`
+  (`~/.config/box-turtle/credentials/<id>/`). It is trusted, reviewed code running as your user, not a sandbox.
+  Logs: `journalctl --user-unit bt-ext-<id>`.
 
 ## Turtle lifecycle
 **Instances** are a profile's durable turtles: each has a workspace disk (default 10 GB) mounted at `/work`, kept
