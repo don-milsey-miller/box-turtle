@@ -20,6 +20,21 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
   step after them combines what they made.
 - **Write or change a turtle image** (`Containerfile`, `package.json`, lockfile). Follow
   [docs/standards.md](docs/standards.md).
+- **Write an extension**: a guest tool (runs inside the turtle) or a connected service (a worker on the person's
+  computer). Follow [docs/extension-format.md](docs/extension-format.md), the whole contract:
+  - Start from [templates/extension/guest](templates/extension/guest/) or
+    [templates/extension/service](templates/extension/service/), in its own folder (Box Turtle's own:
+    `extensions/<id>/`). Run `python3 -I scripts/extension-test.py --hash FOLDER` until every check passes, and
+    give each change a new `release`.
+  - Your files are a proposal, never a grant. The person installs the extension with a host command, enables it
+    and grants each permission to a profile with their approval; until then it gives no turtle anything.
+  - Credentials never go into a guest tool, a manifest, a profile or a file. Only a connected service's worker reads
+    them, from its credentials folder, and it never puts them in an answer or a log.
+  - Return large results in pages (`page` in, `next_page` out), never as one huge answer.
+  - Turtles can call only the actions of extensions the person installed and granted: that is the host's list of
+    requests on port 1032, and the host checks every call and argument. Don't add another way to reach the host.
+  - Packages, write actions and isolated workers are planned, not available: use the standard library and `read`
+    actions.
 - **Improve Box Turtle's documentation or code.** The host supervisor is the security boundary: keep its control
   API a fixed, validated list (see [docs/host-interface.md](docs/host-interface.md)), and never give central
   command or a turtle a new way to reach the host.

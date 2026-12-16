@@ -1,0 +1,13 @@
+{
+  "calls": [
+    { "name": "a valid document", "action": "json-check.validate",
+      "args": { "text": "{\"name\": \"x\"}", "schema": "{\"type\": \"object\", \"required\": [\"name\"]}" },
+      "expect": { "ok": true, "result_has": { "valid": true, "errors": [] } } },
+    { "name": "a missing property is named", "action": "json-check.validate",
+      "args": { "text": "{}", "schema": "{\"type\": \"object\", \"required\": [\"name\"]}" },
+      "expect": { "ok": true, "result_has": { "valid": false, "errors": ["$: missing required property \"name\""] } } },
+    { "name": "text that isn't JSON says so", "action": "json-check.validate",
+      "args": { "text": "{not json", "schema": "{}" },
+      "expect": { "ok": true, "result_has": { "valid": false } } }
+  ]
+}

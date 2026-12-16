@@ -1,0 +1,129 @@
+{
+  "format": "box-turtle-extension",
+  "version": 1,
+  "id": "my-service",
+  "release": "0.1.0",
+  "kind": "service",
+  "title": "My service",
+  "description": "A template connected service: searches and reads notes kept on this computer.",
+  "permissions": [
+    {
+      "id": "my-service.read",
+      "text": "Read your notes",
+      "params": {
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "actions": [
+    {
+      "id": "my-service.search",
+      "title": "Search notes",
+      "effect": "read",
+      "approval": "none",
+      "permission": "my-service.read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "page": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "schemas/note-summary.json"
+            }
+          },
+          "next_page": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "my-service.get",
+      "title": "Read one note",
+      "effect": "read",
+      "approval": "none",
+      "permission": "my-service.read",
+      "input": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "text"
+        ]
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "type": "my-service.note.flagged",
+      "version": 1,
+      "title": "A note was flagged",
+      "permission": "my-service.read",
+      "filters": {
+        "tag": {
+          "type": "string",
+          "maxLength": 40
+        }
+      }
+    }
+  ],
+  "worker": {
+    "command": [
+      "python3",
+      "-I",
+      "worker/main.py"
+    ],
+    "python": ">=3.9"
+  },
+  "files": {
+    "README.md": "sha256:5a14e957a3b2195aadfac67231b4cbdd3a4236328c82e68c233dec09656c3a89",
+    "schemas/note-summary.json": "sha256:590d18bd36bc8b9b16939760dd9bed68e843f52369a853853bebbdc6c118d1c8",
+    "tests/contract.json": "sha256:b53725f1d212e4f72fff18502c15a2aef743164e94968a029671301ff6557308",
+    "worker/main.py": "sha256:da8e664c36b0e136280c9c7cabda7566c38f7423e0bc250b0b75d82d59a82225"
+  }
+}

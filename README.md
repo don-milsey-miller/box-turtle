@@ -102,11 +102,13 @@ onboard.sh           Set up, update or remove Box Turtle
 host/                Host supervisor, credential store, GitHub App tokens, the one root step
 images/central/      Central command VM image (web dashboard)
 images/pi-base/      Base turtle image (Pi Coding Agent)
-scripts/             Helper scripts (image build)
 AGENTS.md            Instructions for an AI coding agent helping with Box Turtle (optional)
 docs/                Onboarding, troubleshooting, architecture, host interface, methodology, standards
 templates/turtle/    Blank profile file (see docs/profile-format.md)
 templates/workflow/  Example workflow file (see docs/workflow-format.md)
+templates/extension/ Guest tool and connected service templates (see docs/extension-format.md)
+extensions/          Box Turtle's own extensions (installed disabled by onboard.sh)
+scripts/             Image builds and extension contract tests (scripts/extension-test.py)
 turtles/             Example profiles (planned)
 ```
 

@@ -21,4 +21,6 @@ first extension and the example of the guest kind (ADR 0034 §9).
   turtle unseen.
 - **Install:** `./onboard.sh` installs it, disabled. Enable it with
   `python3 -I ~/.local/share/box-turtle/host/bt-supervisor.py ext enable json-check`.
+- **Test:** `python3 -I scripts/extension-test.py extensions/json-check` (from the repository's top folder; the
+  calls are in `tests/contract.json`).
 - **Packages:** none. It uses only Node's standard library and the `pi` object Pi passes in.

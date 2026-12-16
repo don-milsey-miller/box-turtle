@@ -1,0 +1,52 @@
+{
+  "format": "box-turtle-extension",
+  "version": 1,
+  "id": "my-tool",
+  "release": "0.1.0",
+  "kind": "guest",
+  "title": "My tool",
+  "description": "A template guest tool: counts the characters, words and lines of a text, inside the turtle.",
+  "actions": [
+    {
+      "id": "my-tool.count",
+      "title": "Count text",
+      "effect": "read",
+      "approval": "none",
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "characters": {
+            "type": "integer"
+          },
+          "words": {
+            "type": "integer"
+          },
+          "lines": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "characters",
+          "words",
+          "lines"
+        ]
+      }
+    }
+  ],
+  "files": {
+    "README.md": "sha256:8e80fc550053041799dec485db1d978d66e5e6da24ff35440884bea110fbf813",
+    "guest/index.ts": "sha256:bfd3041db402b2743e1cb2956b9e20555ac196def25c6827aa7d64ea8c7fb347",
+    "tests/contract.json": "sha256:b6f0275b297b2d2fcc3d8e597991170e96ec86f52176a639621c195408e595fb"
+  }
+}
