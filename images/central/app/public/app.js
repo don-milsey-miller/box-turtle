@@ -6,7 +6,7 @@ const when = (ms) => (ms ? new Date(ms).toLocaleString() : '');
 async function api(path, body) {
   const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
   const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
-  if (!j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  if (!j.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { status: r.status });
   return j;
 }
 
@@ -1281,7 +1281,7 @@ async function refreshBackup() {
   $('#bk-enabled').disabled = !on && !ready;
   $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, GitHub, Backups'}</dd>
     <dt>Last backup</dt><dd>${backup.last_ok ? esc(when(backup.last_ok)) : 'none yet'}</dd>`;
-  $('#bk-note').innerHTML = backup.error ? `<p class="note">The last backup failed: ${esc(backup.error)}</p>` : '';
+  $('#bk-note').innerHTML = backup.error ? `<p class="note">The last backup failed${backup.last_try && !backup.busy ? ` (${esc(when(backup.last_try))})` : ''}: ${esc(backup.error)}</p>` : '';
   $('#bk-now').hidden = $('#bk-restore').hidden = !ready;   // nothing to do until the repository is set up
   $('#bk-now').disabled = !on || backup.busy;
   $('#bk-undo').hidden = !backup.undo;
@@ -1298,8 +1298,13 @@ $('#bk-now').addEventListener('click', async () => {
   try {
     const r = await api('/api/backup/now', {});
     msg.textContent = r.changed ? 'Backed up.' : 'Nothing changed since the last backup.';
-  } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
-  refreshBackup();
+  } catch (er) {
+    if (er.status === 429) msg.textContent = er.message;   // the host's half-minute wait after a backup: not a failure
+    else { msg.className = 'msg bad'; msg.textContent = `Backup failed: ${er.message}`; }
+  }
+  await refreshBackup();
+  // disabling the button while it worked dropped keyboard focus to the page: put it back
+  if (document.activeElement === document.body && !b.disabled && !b.hidden) b.focus();
 });
 $('#bk-undo').addEventListener('click', async () => {
   if (!confirm('Undo the last restore? Profiles, workflows and settings go back to how they were just before it. Turtles it added stay.')) return;
