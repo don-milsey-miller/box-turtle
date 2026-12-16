@@ -9,7 +9,7 @@ automatically; you can turn them off in Settings.
 |---|---|
 | Profiles, with their files (in the [profile format](profile-format.md)) | Sign-ins, tokens, keys, GitHub App settings |
 | Turtles: names and which profile they use | Turtles' workspaces (`/work`) and Pi sessions |
-| Workflows, with their triggers' settings (a restored trigger comes back turned off) | Task, run and message history; Activity; triggers' state and the line of automatic runs |
+| Workflows, with their triggers' settings (a service trigger: its service, type, filters and goal; a restored trigger comes back turned off) | Task, run and message history; Activity; triggers' state, a service's events and the line of automatic runs |
 | Settings: notifications, manual resource limits | Shared files, VM images, caches |
 | Model servers: name, address, streams at once, models and their settings, whether it had an API key; the default model; turtles' own model choices | Model servers' API keys; Check model results |
 

@@ -676,6 +676,95 @@ def unit_ctl(verb, eid):
     return None if r.returncode == 0 else f"systemctl {verb}: {(r.stderr or r.stdout).strip()[:300]}"
 
 
+# ---------------- trigger events: a service's outbox (ADR 0034 §7) ----------------
+# The worker writes events into <its data folder>/outbox.sqlite:
+#   events(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, version INTEGER, occurred_at INTEGER, ref TEXT, meta TEXT)
+#   outbox_state(k TEXT PRIMARY KEY, v INTEGER): "dropped_through" = the highest id it dropped before it was acknowledged
+# The supervisor reads a page on central's request, checks each event against the manifest and deletes what central
+# has acknowledged. Nothing here logs or returns anything but the declared fields.
+OUTBOX = "outbox.sqlite"
+EVENTS_PAGE = 100
+REF_MAX = 200
+
+
+def outbox_path(eid):
+    return os.path.join(BT_HOME, eid, OUTBOX)
+
+
+def _outbox(eid):
+    import sqlite3
+    p = outbox_path(eid)
+    if not os.path.isfile(p):
+        return None
+    db = sqlite3.connect(p, timeout=5, isolation_level=None)
+    return db
+
+
+def _event(m, refs, row):
+    """One outbox row as an event, or (None, why). meta keeps only the trigger's declared filter fields, each valid."""
+    rid, ty, ver, at, ref, meta = row
+    trig = next((t for t in m.get("triggers") or [] if t["type"] == ty and t["version"] == ver), None)
+    if not trig:
+        return None, "undeclared type"
+    if type(at) is not int or at < 0:
+        return None, "bad occurred_at"
+    if not isinstance(ref, str) or not 0 < len(ref) <= REF_MAX or CONTROL_RE.search(ref):
+        return None, "bad ref"
+    try:
+        raw = json.loads(meta or "{}")
+    except ValueError:
+        return None, "bad meta"
+    if not isinstance(raw, dict):
+        return None, "bad meta"
+    out = {}
+    for name, schema in (trig.get("filters") or {}).items():
+        if name in raw:
+            try:
+                validate(raw[name], schema, refs, f"meta.{name}")
+                out[name] = raw[name]
+            except ValueError:
+                pass
+    return {"event_id": rid, "source": m["id"], "type": ty, "version": ver, "occurred_at": at, "ref": ref, "meta": out}, None
+
+
+def read_events(eid, after=None, ack=None, limit=EVENTS_PAGE):
+    """Central's read of a service's outbox. ack: delete events up to that id first. after None: only the newest id
+    (a trigger's baseline). Otherwise up to limit events after it, oldest first, with top, more and missed (events
+    dropped before central read them). Rows that don't match the manifest are skipped and counted, never returned."""
+    ld = load(eid)
+    if not ld or ld["manifest"]["kind"] != "service":
+        raise ExtError(f"{eid} is not an installed connected service")
+    db = _outbox(eid)
+    if db is None:
+        return {"top": 0, "events": [], "more": False, "missed": False, "rejected": {}}
+    try:
+        if type(ack) is int and ack > 0:
+            db.execute("DELETE FROM events WHERE id <= ?", (ack,))
+        top = db.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+        try:
+            dropped = db.execute("SELECT v FROM outbox_state WHERE k = 'dropped_through'").fetchone()
+        except Exception:
+            dropped = None
+        dropped = dropped[0] if dropped and type(dropped[0]) is int else 0
+        top = max(top, dropped)
+        if after is None:
+            return {"top": top, "events": [], "more": False, "missed": False, "rejected": {}}
+        rows = db.execute("SELECT id, type, version, occurred_at, ref, meta FROM events WHERE id > ? ORDER BY id LIMIT ?",
+                          (after, limit + 1)).fetchall()
+    finally:
+        db.close()
+    more = len(rows) > limit
+    events, rejected = [], {}
+    for row in rows[:limit]:
+        e, why = _event(ld["manifest"], ld["refs"], row)
+        if e:
+            events.append(e)
+        else:
+            rejected[why] = rejected.get(why, 0) + 1
+    last = rows[:limit][-1][0] if rows else after
+    return {"top": top, "last": last, "events": events, "more": more, "missed": dropped > after, "rejected": rejected}
+
+
 def health(eid):
     """A worker's state for the dashboard: running (unit active and its socket there), starting, stopped or failed."""
     try:

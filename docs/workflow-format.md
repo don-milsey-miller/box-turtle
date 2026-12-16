@@ -21,8 +21,9 @@ Version 4 adds capabilities (extensions' actions, ADR 0034): a profile's `capabi
 [profile format](profile-format.md#capabilities-version-3) version 3, and a step's `capabilities`, which only narrow
 its profile's. Export writes version 4 only when a profile or step in the file has them.
 
-Triggers (a workflow starting on its own from a GitHub issue or label) are not part of this format: they belong to
-this installation's repositories and are set up on the dashboard, in the workflow's editor.
+Triggers (a workflow starting on its own from a GitHub issue or label, or a connected service's event) are not part
+of this format: they belong to this installation's repositories and services and are set up on the dashboard, in the
+workflow's editor.
 
 Example: [templates/workflow/plan-build-test.json](../templates/workflow/plan-build-test.json) (uses the example
 profiles Planner, Developer and Tester).

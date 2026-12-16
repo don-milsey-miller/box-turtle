@@ -23,7 +23,7 @@ Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016
 import asyncio, base64, collections, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, \
     socket, subprocess, sys, tempfile, threading, time, tty, fcntl
 
-API_VERSION = 3   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove
+API_VERSION = 3   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove/ext_events/ext_recheck
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BT_HOME = os.environ.get("BT_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "box-turtle")
@@ -2152,6 +2152,33 @@ class Supervisor:
                 f"{'; narrower params for ' + ', '.join(changed) if changed else ''}")
         return {"ok": True, "capabilities": sorted(new)}
 
+    async def ext_recheck(self, eid, ty, version, ref):
+        """Ask the worker whether a trigger's event still counts: {"recheck": {...}} -> {"ok": true, "result":
+        {"current": bool}}. Logged: type and outcome only."""
+        msg = {"call": os.urandom(6).hex(), "recheck": {"type": ty, "version": version, "ref": ref}}
+        try:
+            r, w = await asyncio.open_unix_connection(btext.socket_path(eid), limit=CAP_LINE_MAX)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return {"ok": False, "error": "its worker isn't running", "status": "unavailable"}
+        try:
+            w.write(json.dumps(msg).encode() + b"\n")
+            await w.drain()
+            line = await asyncio.wait_for(r.readline(), 60)
+        except (OSError, ValueError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+            line = b""
+        finally:
+            w.close()
+        try:
+            ans = json.loads(line)
+            current = ans["result"]["current"] if ans.get("ok") is True else None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            current = None
+        if not isinstance(current, bool):
+            log(f"extension {eid}: recheck {ty} -> failed")
+            return {"ok": False, "error": "its worker gave no usable answer", "status": "error"}
+        log(f"extension {eid}: recheck {ty} -> {'current' if current else 'not current'}")
+        return {"ok": True, "current": current}
+
     async def ext_control(self, op, req):
         """Installed extensions for central command: list, enable or disable, remove. Installing is a host command."""
         try:
@@ -2176,8 +2203,34 @@ class Supervisor:
                 r = await asyncio.to_thread(btext.remove, eid, bool(req.get("forget")))
                 log(f"extension {eid} removed" + (" with its data and credentials" if r.get("forgot") else " (its data and credentials folders are kept)"))
                 return {"ok": True, **r}
+            if op == "ext_events":   # trigger events from a service's outbox (ADR 0034 §7): read, then acknowledge
+                after, ack = req.get("after"), req.get("ack")
+                if not (after is None or (type(after) is int and after >= 0)) or not (ack is None or (type(ack) is int and ack >= 0)):
+                    return {"ok": False, "error": "after and ack: whole numbers, 0 or more"}
+                if not btext.enabled(eid):
+                    return {"ok": False, "error": "disabled", "status": "disabled"}
+                try:
+                    r = await asyncio.to_thread(btext.read_events, eid, after, ack)
+                except btext.ExtError:
+                    raise
+                except Exception as e:   # the worker's outbox can't be read: retried, and only the kind of failure is logged
+                    log(f"extension {eid}: couldn't read its outbox ({type(e).__name__})")
+                    return {"ok": False, "error": "its event outbox can't be read", "status": "error"}
+                if r["rejected"]:
+                    log(f"extension {eid}: skipped {sum(r['rejected'].values())} event(s) that don't match its manifest "
+                        f"({', '.join(sorted(r['rejected']))})")
+                return {"ok": True, **r}
+            if op == "ext_recheck":   # before a queued run starts: is the event still current? (the worker decides)
+                ty, ref = req.get("type"), req.get("ref")
+                ld = btext.load(eid)
+                trig = ld and next((t for t in ld["manifest"].get("triggers") or [] if t["type"] == ty
+                                    and t["version"] == req.get("version")), None)
+                if not trig or not isinstance(ref, str) or not 0 < len(ref) <= btext.REF_MAX:
+                    return {"ok": False, "error": "no such trigger type, or a bad ref"}
+                if not btext.enabled(eid):
+                    return {"ok": False, "error": "disabled", "status": "disabled"}
+                return await self.ext_recheck(eid, ty, req["version"], ref)
             return {"ok": False, "error": f"unknown op {op}"}
-            return {"ok": True, **r}
         except btext.ExtError as e:
             return {"ok": False, "error": str(e)}
 
@@ -2296,7 +2349,7 @@ class Supervisor:
                 resp = await self.connections(op, req)
             elif op == "cap_grants":   # narrow or clear a running turtle's grants at once (revocation, ADR 0034 §6)
                 resp = self.cap_grants(req)
-            elif op in ("ext_list", "ext_set", "ext_remove"):   # installed extensions; installing is a host command
+            elif op in ("ext_list", "ext_set", "ext_remove", "ext_events", "ext_recheck"):   # installed extensions; installing is a host command
                 resp = await self.ext_control(op, req)
             elif op == "cred_status":
                 try:

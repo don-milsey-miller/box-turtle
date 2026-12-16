@@ -154,6 +154,17 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   or a collaborator of the repository. The issue goes into the run's goal after the trigger's own goal, its text
   marked as written by someone else and capped at 8,000 characters; the steps' instructions still set the job and
   limits, and a turtle asks you if the issue asks for anything else. Current.
+- **Triggers from connected services** (#81, ADR 0034 §7): an enabled service can declare triggers (for example "an
+  actionable message"), each with the permission a subscriber needs and the fields it can be filtered on. A
+  workflow can subscribe only when one of its turtles already has that permission; a trigger never grants anything.
+  The service writes events into an outbox on this computer; Box Turtle reads it every 15 seconds, keeps its place
+  across restarts and counts each event once. An event carries only an opaque reference and its declared filter
+  fields, never a message's text, subject or addresses; it goes into the run's goal marked as written by someone
+  else. Events are not backed up and not logged. Turning a trigger on starts from now, unless you tick **Replay**
+  (events the service still holds count too). The same line, limits and Pause as GitHub's triggers apply. When a run
+  reaches the front, Box Turtle asks the service whether the event still counts and checks that a turtle still has
+  the permission; if not, the run is skipped. Disabling or removing the service, or taking the permission away,
+  turns its triggers off. Current.
 - **Automatic runs** (#25): runs started by triggers wait in **one line** for all workflows and go **one at a time**,
   first in, first out. The next one starts only when the previous automatic run has ended: a run waiting for your
   approval, or paused for you, holds the line. Anything you start yourself (a terminal, Assign a task, Run…) goes
@@ -225,8 +236,8 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   channel and live revocation, tested live in a real turtle; guest tools and Pi tools for granted service actions
   (#80; the first guest tool is `json-check`); the dashboard (#82): a Connections card per connected service with a
   Disabled state, Settings → Tools for guest tools, enable, disable and remove (keep or forget data), and grants with
-  their limits in the profile editor. Disabling also skips automatic runs that need it. Planned: triggers (#81), the
-  developer standard (#83).
+  their limits in the profile editor. Disabling also skips automatic runs that need it and turns its triggers off; triggers
+  from connected services (#81, below). Planned: the developer standard (#83).
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation
