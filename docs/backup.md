@@ -48,7 +48,7 @@ Before anything is uploaded, Box Turtle scans the backup for secrets (keys, toke
 If it finds one, nothing is uploaded and the message names the file, for example `profiles/developer.json`. Remove
 the secret from that profile (usually an input file or the instructions) and back up again.
 
-A failed backup shows in Settings and Activity, and the first failure after a success notifies you.
+A failed backup shows in Settings (when it failed and why) and in Activity. The first failure after a success notifies you.
 
 ## Restore
 **Settings → Backups → Restore…**:

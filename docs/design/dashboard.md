@@ -283,7 +283,7 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Manual limits (advanced):** memory kept for the desktop, largest turtle, shared file limits; out-of-range values
   are corrected with an explanation; "Back to automatic".
 - **Backups** (#14): Off/On/Needs attention; **Back up automatically** (daily if changed; disabled until the
-  repository is ready, then on by default; turning it off is remembered until the backup app is disconnected); repository and last backup; the last failure and why; **Back up now**, **Restore…** (choose a
+  repository is ready, then on by default; turning it off is remembered until the backup app is disconnected); repository and last backup; the last failure, when and why; **Back up now**, **Restore…** (choose a
   version, Show what would change, then Restore this version: the button stays off until the shown preview matches
   the choices), **Undo last restore**. The review lists **Model servers** (Added, with how many models and "without
   a key"; or how many models changed), and the default model and turtles' own models under Settings.
