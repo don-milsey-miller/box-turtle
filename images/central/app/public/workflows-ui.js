@@ -1011,7 +1011,7 @@ $('#we-panel').addEventListener('input', (e) => {
 $('#we-panel').addEventListener('change', (e) => {
   const st = readPanel(); if (!st) return;
   if (e.target.id === 'sp-turtle') {   // the new turtle's profile decides what can be narrowed
-    st.turtle_id = e.target.value; st.repos = []; st.tools = []; st.read_only = false;
+    st.turtle_id = e.target.value; st.repos = []; st.tools = []; st.read_only = false; delete st.capabilities;
     commit(); renderEditor(); $('#sp-turtle').focus(); return;
   }
   commit();

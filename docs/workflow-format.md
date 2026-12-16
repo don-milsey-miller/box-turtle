@@ -1,4 +1,4 @@
-# Workflow file format (`box-turtle-workflow`, version 3)
+# Workflow file format (`box-turtle-workflow`, version 4)
 
 A workflow file holds one workflow and, if needed, the profiles its steps use. It lets your own coding agent
 (for example Claude Code or Codex) draft a whole workflow for you: Box Turtle runs no AI for this. You import the
@@ -16,6 +16,10 @@ version 2: `{"connection": "<model server name>", "id": "<model id>"}`. Export w
 file uses a model server, and version 2 otherwise. A profile whose model server isn't set up on this computer still
 imports; the review says so, and its turtles don't start until you add that server or choose another model. A
 turtle's own model choice is not part of a workflow file.
+
+Version 4 adds capabilities (extensions' actions, ADR 0034): a profile's `capabilities`, as in
+[profile format](profile-format.md#capabilities-version-3) version 3, and a step's `capabilities`, which only narrow
+its profile's. Export writes version 4 only when a profile or step in the file has them.
 
 Triggers (a workflow starting on its own from a GitHub issue or label) are not part of this format: they belong to
 this installation's repositories and are set up on the dashboard, in the workflow's editor.
@@ -55,7 +59,7 @@ profiles Planner, Developer and Tester).
 ## Fields
 | Field | Rules |
 |---|---|
-| `format`, `version` | Exactly `"box-turtle-workflow"`, and `3` (or `2`: profiles' `model` is text only; or `1`: also without `after`, `x`, `y`). Other versions are refused |
+| `format`, `version` | Exactly `"box-turtle-workflow"`, and `4` (or `3`: no `capabilities`; `2`: also profiles' `model` is text only; `1`: also without `after`, `x`, `y`). Other versions are refused |
 | `workflow.name` | Up to 60 characters. If taken, the import adds " (2)" |
 | `workflow.description` | Text, up to 2,000 characters |
 | `workflow.steps` | 1 to 8 steps. Without `after`, in order (a line); with it, in any order |
@@ -74,6 +78,7 @@ A **turtle step**:
 | `repos` | Optional list of `owner/name`. **Only narrows** the profile's repositories; a repository the profile doesn't have is refused |
 | `read_only` | Optional `true`/`false`: read-only GitHub access for this step |
 | `tools` | Optional list. **Only narrows** the profile's tools |
+| `capabilities` | Version 4. Optional list of `{"extension", "permission", "params"}`. **Only narrows** the profile's: left out, the step has all of them; `[]`, none. Each must be one the profile grants, with params at least as narrow; anything wider is refused |
 | `after` | Optional list of step keys this step waits for: it starts when all of them are done, with all their hand-offs. `[]`: it starts the run (a workflow can have several first steps). Left out: the step before it in the list (the first step: `[]`). No loops |
 | `x`, `y` | Optional numbers, 0 to 4,000: where the step sits on the dashboard's canvas. Left out: laid out automatically |
 | `rework_to` | Optional key of a turtle step this one comes after (directly or not) that it can send work back to. The turtle sends it back with `bt-task rework "<what must change>"`; that text arrives as the earlier step's next task, in the same conversation, and that turtle hands off again when it's fixed |
@@ -100,7 +105,7 @@ The file goes through the same rules as making the workflow by hand:
 - **Profiles:** the [profile format](profile-format.md) rules. A profile in the file with the same name and the same
   contents as one you have is reused. If the name is the same but anything differs, it is added as a new profile
   (" (2)"); a file never changes a profile you have.
-- **Access is a proposal.** GitHub repositories in the file's new profiles need your approval: the review lists them
+- **Access is a proposal.** GitHub repositories and capabilities in the file's new profiles need your approval: the review lists them
   and Import stays off until you tick "I approve this access". A step can only narrow its profile's access, never
   widen it. Your Box Turtle backup repository can never be given to a turtle.
 - Workflow rules: 1 to 8 steps, one turtle per step, at least one turtle step, no loops, an approval never first, at
