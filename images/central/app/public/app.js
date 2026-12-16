@@ -412,10 +412,10 @@ async function loadSettings(refill = false) {
   const f = $('#limits-form');
   if (refill || !$('#limits-box').open || !f.contains(document.activeElement)) {
     for (const k of LIMIT_KEYS) {
-      f[k].value = st.limits[k];
-      const [lo, hi] = st.bounds[k];
-      f[k].min = lo; f[k].max = hi;
-      f.querySelector(`[data-bound="${k}"]`).textContent = `Safe range ${lo}–${hi}`;
+      f[k].value = (st.limits || {})[k] ?? '';
+      const b = (st.bounds || {})[k];   // a host that leaves one out: show the rest of the page, not stop halfway
+      f[k].min = b ? b[0] : ''; f[k].max = b ? b[1] : '';
+      f.querySelector(`[data-bound="${k}"]`).textContent = b ? `Safe range ${b[0]}–${b[1]}` : '';
     }
   }
   updatePermission();
