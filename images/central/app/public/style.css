@@ -106,7 +106,9 @@ button.small.go { color: var(--accent); border-color: var(--accent); }
 .small-link { font-size: 12px; margin-left: 4px; }
 fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 legend { padding: 0 6px; font-weight: 600; color: var(--fg); }
-label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); font-size: 14px; }
+label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); font-size: 14px; min-height: 24px; }
+/* checkboxes and radio buttons: 18 px to see and aim at, each on a row at least 24 px tall (WCAG 2.2 target size) */
+input[type=checkbox], input[type=radio] { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--accent); }
 .inline-group { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .repo-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 12px; max-height: 180px;
   overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin: 6px 0; background: var(--bg); }
