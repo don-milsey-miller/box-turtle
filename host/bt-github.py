@@ -760,7 +760,7 @@ def status_info():
 # ---------- backups (ADR 0025): one private repository, contents only, tokens never leave the host ----------
 BACKUP_MAX_BYTES = 20 * 1024 * 1024
 BACKUP_MAX_FILES = 2000
-BACKUP_PATH_RE = re.compile(r"^(box-turtle-backup\.json|README\.md|turtles\.json|settings\.json"
+BACKUP_PATH_RE = re.compile(r"^(box-turtle-backup\.json|README\.md|turtles\.json|settings\.json|models\.json"
                             r"|profiles/[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.json|workflows/[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.json)$")
 NEW_REPO_URL = "https://github.com/new?name=box-turtle-backup&visibility=private&description=Box+Turtle+backups"
 
