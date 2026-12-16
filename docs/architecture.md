@@ -220,8 +220,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   grants its permissions to profiles. A connected service runs as its own worker process on the host, with its own
   data and credentials folders; a turtle reaches its granted actions only through a channel where the host checks
   every call and every argument, and the supervisor never runs extension code. Installing, enabling and granting are
-  separate steps; none implies another. Host side current (tested without VMs); granting from profiles and
-  workflows, the dashboard, guest tools and triggers planned (#79–#83).
+  separate steps; none implies another. Every call is logged and shown in Activity (Connections), without its
+  arguments or answer. Current: install, grants in profiles and workflow steps (with approval), the checked
+  channel and live revocation, tested live in a real turtle. Planned: guest tools (#80), triggers (#81), the
+  dashboard (#82), the developer standard (#83).
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation

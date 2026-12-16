@@ -371,6 +371,23 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       }
     }
   }
+  // Capability calls (ADR 0034): one Activity entry each, under Connections. The host sends no arguments or answers.
+  const CAP_WORDS = { ok: 'ok', not_granted: 'refused: not granted', disabled: 'refused: the extension is turned off',
+    invalid_args: 'refused: arguments not in the declared format', unavailable: "failed: the service isn't running",
+    approval_denied: 'refused: not approved', failed: 'failed', error: 'failed' };
+  async function collectCalls() {
+    const r = await sup({ op: 'cap_events' });
+    for (const e of r.events || []) {
+      const tu = turtleByInstance(e.instance);
+      const name = tu ? tu.name : 'A turtle';
+      const what = e.action || 'an action it has no access to';
+      const step = e.run && e.run.id ? ` (workflow run, step ${e.run.step})` : '';
+      const ok = e.outcome === 'ok';
+      ev('connection', `${name} called ${what}${step}: ${CAP_WORDS[e.outcome] || `failed (${e.outcome})`}`,
+        { level: ok ? 'info' : 'problem', turtle_id: tu ? tu.id : null,
+          detail: { action: e.action, extension: e.extension, outcome: e.outcome, bytes: e.bytes, ms: e.ms, run: e.run || null } });
+    }
+  }
   // Called when a VM's run ends: a task it was running is interrupted (resumable), not lost
   function vmEnded(vmId, note, instance) {
     if (W) W.onVmEnded(vmId);
@@ -479,7 +496,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
         turtle_id: k.turtle_id, turtle_name: k.turtle_name, started: k.started, created: k.created })) };
   }
 
-  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remove, list, detail, collectReports, vmEnded, reconcile, drain,
+  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remove, list, detail, collectReports, collectCalls, vmEnded, reconcile, drain,
     setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
     // The turtle's own model, or null to use its profile's (and the default). Applies from its next task.
     setModel: (id, b) => {

@@ -686,6 +686,7 @@ class Supervisor:
         self.inst_lock = asyncio.Lock()
         self.gh_states = {}         # single-use GitHub manifest states -> (expiry, "turtle" | "merger")
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
+        self.cap_events = []        # capability calls (ADR 0034), drained by central command for Activity; never args
         self.msg_events = []        # messages sent and acknowledged by turtles (bt-message), drained by central command
         self.notify_times = []      # recent desktop notifications (rate limit)
         self.cred_problem = None    # last rejected renewal: the sign-in needs the owner's attention
@@ -2010,9 +2011,13 @@ class Supervisor:
         finally:
             writer.close()
             if outcome != "malformed" or action:
+                ms = int((time.monotonic() - t0) * 1000)
                 run = f", run {t.cap_run['id']} step {t.cap_run['step']}" if t.cap_run else ""
-                log(f"{t.id}: {action or 'an action it was not granted'} -> {outcome} ({size} bytes, "
-                    f"{int((time.monotonic() - t0) * 1000)} ms{run})")
+                log(f"{t.id}: {action or 'an action it was not granted'} -> {outcome} ({size} bytes, {ms} ms{run})")
+                g = t.grants.get(action) if action else None
+                self.cap_events = self.cap_events[-499:] + [{
+                    "vm": t.id, "instance": t.instance, "action": action, "extension": g["extension"] if g else None,
+                    "outcome": outcome, "bytes": size, "ms": ms, "run": t.cap_run, "time": int(time.time() * 1000)}]
 
     async def cap_relay(self, t, eid, title, spec, ld, req, g):
         """Send one granted call to the extension's worker and check its answer. Returns (answer, answer bytes)."""
@@ -2124,6 +2129,8 @@ class Supervisor:
                 resp = await self.launch({k: req.get(k) for k in ("turtle", "mode", "task", "files", "mem_mb", "rows", "cols", "profile", "instance", "assignment")} | {"mode": req.get("mode") if req.get("mode") in ("job", "interactive") else None})
             elif op == "task_events":
                 resp, self.task_events = {"ok": True, "events": self.task_events}, []
+            elif op == "cap_events":
+                resp, self.cap_events = {"ok": True, "events": self.cap_events}, []
             elif op == "message_events":
                 resp, self.msg_events = {"ok": True, "events": self.msg_events}, []
             elif op == "inbox_put":
