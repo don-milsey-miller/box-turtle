@@ -514,7 +514,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 404, { ok: false, error: 'not found' });
     }
     // ----- backups (#14, ADR 0025) -----
-    if (req.method === 'GET' && url.pathname === '/api/backup') return send(res, 200, { ok: true, ...(await B.status()) });
+    if (req.method === 'GET' && url.pathname === '/api/backup') return send(res, 200, { ok: true, ...(await B.status(url.searchParams.get('cached') === '1')) });
     if (req.method === 'POST' && url.pathname === '/api/backup/enable') {
       const b = await readJson(req);
       if (typeof b.enabled !== 'boolean') return send(res, 400, { ok: false, error: 'enabled must be true or false' });

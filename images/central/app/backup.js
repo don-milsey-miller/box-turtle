@@ -162,10 +162,16 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     db.prepare("DELETE FROM meta WHERE key = 'backup_enabled'").run();   // backup_repo stays: profiles still can't name it
   }
 
-  async function status() {
-    const app = await sup({ op: 'backup_status' }, 60000).catch((e) => ({ ok: false, error: String(e.message || e) }));
-    if (app.ok && app.state === 'ready' && app.repo) q.metaSet.run('backup_repo', app.repo);   // profiles can't name it
-    autoEnable(app);
+  // cached: the last repository check (null before the first) instead of a new one, which takes GitHub a few seconds;
+  // the dashboard shows it at once, then asks again. Only for showing: every backup and restore checks afresh
+  let lastApp = null;
+  async function status(cached = false) {
+    let app = lastApp;
+    if (!cached) {
+      app = lastApp = await sup({ op: 'backup_status' }, 60000).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      if (app.ok && app.state === 'ready' && app.repo) q.metaSet.run('backup_repo', app.repo);   // profiles can't name it
+      autoEnable(app);
+    }
     return {
       enabled: meta('backup_enabled') === '1', busy, last_ok: num('backup_last_ok') || null, last_try: num('backup_last_try') || null,
       last_commit: meta('backup_commit') || null, last_repo: meta('backup_repo') || null, error: meta('backup_error') || null,
