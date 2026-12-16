@@ -10,11 +10,13 @@ const RUN_KIND = { queued: '', waiting: '', running: 'ok', paused: 'warn', appro
 const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]{1,9}$/;
 function issueLink(i) {
   if (!i) return '';
+  if (i.source) return `${esc(i.title)} <span class="hint">(${esc(i.source_title)})</span>`;   // a connected service's event (#81)
   const t = `${esc(i.repo)}#${esc(i.number)}`;
   return ISSUE_URL.test(i.url || '') ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${t}</a>` : t;
 }
 function startedBy(i) {
   if (!i) return '';
+  if (i.source) return `the ${esc(i.source_title)} event <b>${esc(i.title)}</b>${i.occurred_at ? ` (${esc(new Date(i.occurred_at).toLocaleString())})` : ''}`;
   return `${i.kind === 'label' ? `the label <b>${esc(i.label)}</b> on issue` : 'the new issue'} ${issueLink(i)}${i.by ? ` (by ${esc(i.by)})` : ''}`;
 }
 let workflows = { workflows: [], runs: [] };
@@ -184,23 +186,36 @@ $('#wf-list').addEventListener('click', async (e) => {
 
 
 // ----- triggers and automatic runs (#25, ADR 0030) -----
+const filterText = (f) => Object.entries(f || {}).map(([k, v]) => `${esc(k)} = <b>${esc(String(v))}</b>`).join(', ');
 function trigWhat(t) {
+  if (t.source && t.source !== 'github') {
+    const f = filterText(t.filters);
+    return `<b>${esc(t.label || t.type)}</b> from ${esc(t.source_title || t.source)}${f ? ` (${f})` : ''}${t.replay ? ' · replay on' : ''}`;
+  }
   return t.kind === 'label' ? `Label <b>${esc(t.label)}</b> added to an issue on ${esc(t.repo)}` : `New issue on ${esc(t.repo)}`;
 }
 function trigStatus(t) {
   if (!t.enabled) return ['Off', '', t.off_reason ? `Turned itself off: ${t.off_reason}. Turn it on again when that's fixed.` : ''];
-  if (t.missed_at) return ['May have missed events', 'warn', `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
+  if (t.missed_at) return ['May have missed events', 'warn', t.source && t.source !== 'github'
+    ? `On ${when(t.missed_at)} ${t.source_title || t.source} dropped events before Box Turtle read them.`
+    : `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
   if (t.health === 'auth') return ['Action required', 'bad', `${t.health_note || 'GitHub refused access.'} Checked again every 15 minutes.`];
   if (t.health === 'rate') return ['Waiting for GitHub', 'warn', "GitHub's rate limit was reached; checking resumes after its reset."];
   if (t.health === 'error') return ['Retrying', 'warn', t.health_note || ''];
+  if (t.source && t.source !== 'github') return ['Watching', 'ok', t.last_ok ? `Read ${ago(t.last_ok)}` : 'Starting'];
   return ['Watching', 'ok', t.last_ok ? `Checked ${ago(t.last_ok)}` : 'Starting'];
 }
 function autoRunRow(x, remove) {
   return `<div class="row"><span><a href="#run/${encodeURIComponent(x.id)}"><b>${esc(x.name)}</b></a> · ${issueLink(x.issue)}
-      ${x.issue ? `<span class="hint">${esc(x.issue.title)}</span>` : ''}
+      ${x.issue && !x.issue.source ? `<span class="hint">${esc(x.issue.title)}</span>` : ''}
       <span class="badge ${RUN_KIND[x.state] || ''}">${esc(x.state === 'cancelled' && /^Skipped: /.test(x.note || '') ? 'Skipped' : RUN_LABEL[x.state] || x.state)}</span>
       ${x.note ? `<br><span class="hint">${esc(x.note)}</span>` : ''}</span>
     ${remove ? `<button type="button" class="small secondary auto-remove" data-id="${esc(x.id)}">Remove</button>` : ''}</div>`;
+}
+// What the line watches: GitHub is checked once a minute, connected services' outboxes every 15 seconds (#81)
+function autoChecks(ts) {
+  const on = ts.filter((t) => t.enabled), svc = on.some((t) => t.source && t.source !== 'github'), gh = on.some((t) => !t.source || t.source === 'github');
+  return svc && gh ? 'GitHub every minute and connected services every 15 seconds' : svc ? 'connected services every 15 seconds' : 'GitHub every minute';
 }
 let auto = null;
 async function refreshAutomation() {
@@ -211,7 +226,7 @@ async function refreshAutomation() {
   const on = auto.triggers.filter((t) => t.enabled).length;
   $('#auto-line').textContent = auto.paused
     ? 'Paused: triggers still queue runs, but none start until you resume. Running work is not touched.'
-    : `On: Box Turtle checks GitHub every minute (${on} trigger${on === 1 ? '' : 's'} on). One automatic run at a time, first in, first out; at most ${auto.limit} wait in line.`;
+    : `On: Box Turtle checks ${autoChecks(auto.triggers)} (${on} trigger${on === 1 ? '' : 's'} on). One automatic run at a time, first in, first out; at most ${auto.limit} wait in line.`;
   $('#auto-pause').textContent = auto.paused ? 'Resume automatic runs' : 'Pause automatic runs';
   $('#auto-pause').dataset.paused = auto.paused ? '1' : '';
   $('#auto-current').innerHTML = auto.current ? autoRunRow(auto.current, false) : '';
@@ -237,7 +252,54 @@ $('#wf-auto').addEventListener('click', async (e) => {
 });
 
 // The Triggers card in the workflow editor
-let trigs = { triggers: [], repos: [] }, trigEditing = null;
+let trigs = { triggers: [], repos: [], sources: [] }, trigEditing = null;
+const reachableSources = () => (trigs.sources || []).filter((x) => x.triggers.some((t) => t.reachable));
+const canTrigger = () => trigs.repos.length > 0 || reachableSources().length > 0;
+const isSvcSource = () => { const v = $('#trig-form').source.value; return !!v && v !== 'github'; };
+function svcTrigger() {
+  const f = $('#trig-form'), src = (trigs.sources || []).find((x) => x.id === f.source.value);
+  const [type, version] = String(f.type.value || '').split('@');
+  return src && src.triggers.find((t) => t.type === type && String(t.version) === version);
+}
+// The filter form of a service's trigger, built from its declared filters (text, a number, true/false or a list)
+function renderTrigFilters(values) {
+  const tr = svcTrigger(), box = $('#trig-filters');
+  const entries = Object.entries((tr && tr.filters) || {});
+  box.innerHTML = entries.length ? entries.map(([k, sch]) => {
+    const v = values && values[k] != null ? values[k] : '', id = `trig-f-${k}`;
+    const desc = sch.description ? `<span class="hint">${esc(sch.description)}</span>` : '';
+    let input;
+    if (Array.isArray(sch.enum)) input = `<select id="${id}" data-filter="${esc(k)}" data-kind="enum"><option value="">Any</option>${sch.enum.map((x) => `<option value="${esc(JSON.stringify(x))}" ${JSON.stringify(x) === JSON.stringify(v) ? 'selected' : ''}>${esc(String(x))}</option>`).join('')}</select>`;
+    else if (sch.type === 'boolean') input = `<select id="${id}" data-filter="${esc(k)}" data-kind="boolean"><option value="">Any</option><option value="true" ${v === true ? 'selected' : ''}>Yes</option><option value="false" ${v === false ? 'selected' : ''}>No</option></select>`;
+    else if (sch.type === 'integer' || sch.type === 'number') input = `<input id="${id}" type="number" data-filter="${esc(k)}" data-kind="number" value="${esc(String(v))}" placeholder="Any">`;
+    else input = `<input id="${id}" data-filter="${esc(k)}" data-kind="text" value="${esc(String(v))}" maxlength="${Number(sch.maxLength) || 200}" placeholder="Any">`;
+    return `<label for="${id}">${esc(sch.title || k)} ${input}${desc}</label>`;
+  }).join('') : '<p class="hint">This trigger has no filters: every event of its kind starts a run.</p>';
+}
+function collectTrigFilters() {
+  const out = {};
+  for (const el of $('#trig-filters').querySelectorAll('[data-filter]')) {
+    const v = el.value.trim();
+    if (v === '') continue;
+    const k = el.dataset.filter;
+    if (el.dataset.kind === 'enum') out[k] = JSON.parse(v);
+    else if (el.dataset.kind === 'boolean') out[k] = v === 'true';
+    else if (el.dataset.kind === 'number') { const n = Number(v); if (!Number.isFinite(n)) throw new Error(`${k}: a number`); out[k] = n; }
+    else out[k] = v;
+  }
+  return out;
+}
+function renderTrigTypes(sel) {
+  const f = $('#trig-form'), src = (trigs.sources || []).find((x) => x.id === f.source.value);
+  f.type.innerHTML = src ? src.triggers.filter((t) => t.reachable).map((t) => `<option value="${esc(`${t.type}@${t.version}`)}">${esc(t.title || t.type)}${src.triggers.filter((x) => x.type === t.type).length > 1 ? ` (version ${t.version})` : ''}</option>`).join('') : '';
+  if (sel) f.type.value = sel;
+}
+function trigSourceChanged(values) {
+  const svc = isSvcSource();
+  $('#trig-github').hidden = !svc ? false : true;
+  $('#trig-service').hidden = !svc;
+  if (svc) { renderTrigTypes(); renderTrigFilters(values); }
+}
 async function refreshTriggers() {
   if (!editing || !editing.id) {
     $('#trig-add').disabled = true;
@@ -254,15 +316,27 @@ async function refreshTriggers() {
     return `<div class="row trig-row" data-id="${esc(t.id)}"><span class="what">${trigWhat(t)}<br><span class="hint">Goal: ${esc(t.goal.split('\n')[0].slice(0, 140))}</span></span>
       <span><span class="badge ${kind}">${esc(label)}</span>${note ? `<br><span class="hint">${esc(note)}</span>` : ''}</span>
       <span class="acts">
-        <label class="inline"><input type="checkbox" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="On: ${esc(t.kind === 'label' ? `label ${t.label}` : 'new issue')} on ${esc(t.repo)}"> On</label>
+        <label class="inline"><input type="checkbox" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="On: ${esc(t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}` : `${t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`)}"> On</label>
         ${t.missed_at ? '<button type="button" class="small secondary trig-dismiss">Dismiss</button>' : ''}
         <button type="button" class="small secondary trig-edit">Edit</button>
         <button type="button" class="small secondary trig-del">Remove</button></span></div>`;
-  }).join('') : `<p class="hint">${trigs.repos.length ? 'No triggers yet.' : "No triggers yet. This workflow's turtles can't reach any GitHub repository: give a turtle's profile a repository first."}</p>`;
+  }).join('') : `<p class="hint">${canTrigger() ? 'No triggers yet.' : "No triggers yet. This workflow's turtles can't reach any GitHub repository or connected service's trigger: give a turtle's profile a repository or the service's permission first."}</p>`;
 }
 setInterval(() => { if (currentWorkflow && tab === 'triggers' && editing && editing.id && !$('#trig-dialog').open) refreshTriggers(); }, 10000);
 function trigPreview() {
   const f = $('#trig-form'), kind = f.kind.value;
+  if (isSvcSource()) {
+    const tr = svcTrigger(), src = (trigs.sources || []).find((x) => x.id === f.source.value) || {};
+    const fields = Object.keys((tr && tr.filters) || {});
+    const perm = tr ? `<span>Needs the permission "${esc(tr.permission_text)}" in one of this workflow's turtles; it gives no access of its own.</span>` : '';
+    $('#trig-svc-perm').innerHTML = perm;
+    $('#trig-preview').textContent = [f.goal.value.trim() || '(your goal)', '',
+      `${src.title || 'The service'} event: ${(tr && (tr.title || tr.type)) || '…'} (${(tr && tr.type) || '…'}, version ${(tr && tr.version) || '…'}), at <when it happened>.`,
+      `Its reference (for ${src.title || 'the service'}'s actions): <an id only the service understands>`, '',
+      `The details below come from ${src.title || 'the service'}, not from the person who set up this workflow. …`,
+      '-----BEGIN EVENT-----', fields.length ? fields.map((k) => `${k}: <value>`).join('\n') : '(no details)', '-----END EVENT-----'].join('\n');
+    return;
+  }
   $('#trig-label-wrap').hidden = kind !== 'label';
   const repo = f.repo.value || 'owner/repository';
   $('#trig-preview').textContent = [f.goal.value.trim() || '(your goal)', '',
@@ -276,23 +350,52 @@ function openTrigger(t) {
   const f = $('#trig-form');
   f.reset();
   $('#trig-dialog-title').textContent = t ? 'Change the trigger' : 'Add a trigger';
+  const svcT = t && t.source && t.source !== 'github';
+  // Where events come from: GitHub when a turtle reaches a repository, and each enabled service with a reachable
+  // trigger. An existing trigger can't change its source (remove it and add another).
+  const opts = [];
+  if (trigs.repos.length || (t && !svcT)) opts.push('<option value="github">GitHub</option>');
+  for (const x of reachableSources()) opts.push(`<option value="${esc(x.id)}">${esc(x.title)}</option>`);
+  if (svcT && !reachableSources().some((x) => x.id === t.source)) opts.push(`<option value="${esc(t.source)}">${esc(t.source_title || t.source)}</option>`);
+  f.source.innerHTML = opts.join('');
+  f.source.disabled = !!t;
   f.repo.innerHTML = trigs.repos.map((r) => `<option>${esc(r)}</option>`).join('');
-  if (t) { f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; }
-  else f.goal.value = 'Resolve the GitHub issue below.';
+  if (t && svcT) {
+    f.source.value = t.source; trigSourceChanged(t.filters); renderTrigTypes(`${t.type}@${t.version}`); renderTrigFilters(t.filters);
+    f.goal.value = t.goal; f.replay.checked = !!t.replay;
+  } else if (t) { f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; }
+  else { trigSourceChanged(); f.goal.value = isSvcSource() ? 'Handle the event below.' : 'Resolve the GitHub issue below.'; }
   $('#trig-form-msg').textContent = '';
   trigPreview();
   $('#trig-dialog').showModal();
 }
 $('#trig-form').addEventListener('input', trigPreview);
+$('#trig-form').addEventListener('change', (e) => {
+  const f = $('#trig-form');
+  if (e.target === f.source) {
+    const wasDefault = ['Handle the event below.', 'Resolve the GitHub issue below.'].includes(f.goal.value.trim());
+    trigSourceChanged();
+    if (wasDefault) f.goal.value = isSvcSource() ? 'Handle the event below.' : 'Resolve the GitHub issue below.';
+  }
+  if (e.target === f.type) renderTrigFilters();
+  trigPreview();
+});
 $('#trig-add').addEventListener('click', () => {
-  if (!trigs.repos.length) { $('#trig-msg').className = 'msg bad'; $('#trig-msg').textContent = "This workflow's turtles can't reach any GitHub repository: give a turtle's profile a repository first."; return; }
+  if (!canTrigger()) { $('#trig-msg').className = 'msg bad'; $('#trig-msg').textContent = "This workflow's turtles can't reach any GitHub repository or connected service's trigger: give a turtle's profile a repository or the service's permission first."; return; }
   openTrigger(null);
 });
 $('#trig-cancel').addEventListener('click', () => $('#trig-dialog').close());
 $('#trig-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target, m = $('#trig-form-msg');
-  const body = { repo: f.repo.value, kind: f.kind.value, label: f.label.value, goal: f.goal.value };
+  let body;
+  if (isSvcSource()) {
+    const tr = svcTrigger();
+    if (!tr) { m.className = 'msg bad'; m.textContent = 'Choose what starts the run.'; return; }
+    let filters;
+    try { filters = collectTrigFilters(); } catch (er) { m.className = 'msg bad'; m.textContent = er.message; return; }
+    body = { source: f.source.value, type: tr.type, version: tr.version, filters, goal: f.goal.value, replay: f.replay.checked };
+  } else body = { repo: f.repo.value, kind: f.kind.value, label: f.label.value, goal: f.goal.value };
   m.className = 'msg'; m.textContent = 'Saving…';
   try {
     if (trigEditing) await api(`/api/triggers/${encodeURIComponent(trigEditing)}`, body);
@@ -300,7 +403,7 @@ $('#trig-form').addEventListener('submit', async (e) => {
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; return; }
   $('#trig-dialog').close();
   $('#trig-msg').className = 'msg ok';
-  $('#trig-msg').textContent = trigEditing ? 'Saved.' : 'Added. It is off: turn it on when you are ready. Only what happens on GitHub after that starts a run.';
+  $('#trig-msg').textContent = trigEditing ? 'Saved.' : `Added. It is off: turn it on when you are ready. Only what happens ${body.source ? `in ${f.source.selectedOptions[0].textContent}` : 'on GitHub'} after that starts a run${body.replay ? ', unless replay is on' : ''}.`;
   refreshTriggers();
 });
 $('#trig-list').addEventListener('click', async (e) => {
@@ -322,11 +425,13 @@ $('#trig-list').addEventListener('click', async (e) => {
 $('#trig-list').addEventListener('change', async (e) => {
   const box = e.target.closest('.trig-on'); if (!box) return;
   const id = box.closest('.trig-row').dataset.id, m = $('#trig-msg');
-  m.className = 'msg'; m.textContent = box.checked ? 'Turning on: reading where GitHub is now…' : 'Turning off…';
+  const tt = trigs.triggers.find((x) => x.id === id) || {}, svc = tt.source && tt.source !== 'github';
+  m.className = 'msg'; m.textContent = box.checked ? `Turning on: reading where ${svc ? tt.source_title || tt.source : 'GitHub'} is now…` : 'Turning off…';
   box.disabled = true;
   try {
     await api(`/api/triggers/${encodeURIComponent(id)}/${box.checked ? 'enable' : 'disable'}`, {});
-    m.className = 'msg ok'; m.textContent = box.checked ? 'On. Only what happens on GitHub from now on starts a run.' : 'Off. Runs it already queued stay in line.';
+    m.className = 'msg ok'; m.textContent = box.checked ? (svc && tt.replay ? `On. Events ${tt.source_title || tt.source} still holds count too (replay is on).`
+      : `On. Only what happens ${svc ? `in ${tt.source_title || tt.source}` : 'on GitHub'} from now on starts a run.`) : 'Off. Runs it already queued stay in line.';
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
   refreshTriggers();
 });
@@ -1238,7 +1343,9 @@ async function refreshRun() {
       ${failed.length > 0 && r.pause_reason !== 'owner' ? `<p class="hint">Stopped: ${esc(failed.join(', '))}. Steps that were already working finish; nothing new starts until you continue.</p>` : ''}
       <p class="hint">Continue ${r.pause_reason === 'messages' ? 'allows more messages' : r.pause_reason === 'rounds' ? 'allows one more round' : r.pause_reason === 'owner' ? 'starts its turtles again where they were' : 'tries the stopped steps again'} (you can add a note), or cancel the run.</p></section>` : '')
     + (r.state === 'waiting' && r.note ? `<section class="card"><p>${esc(r.note)}. The run starts by itself when all its turtles are free.</p></section>` : '')
-    + (r.state === 'queued' ? `<section class="card"><p>${esc(r.note || 'In line for automatic runs.')}</p><p class="hint">Automatic runs go one at a time, first in, first out. When this one reaches the front, Box Turtle checks the issue again and skips it if it was closed${r.issue && r.issue.kind === 'label' ? ' or the label was removed' : ''}.</p></section>` : '')
+    + (r.state === 'queued' ? `<section class="card"><p>${esc(r.note || 'In line for automatic runs.')}</p><p class="hint">Automatic runs go one at a time, first in, first out. When this one reaches the front, Box Turtle checks ${r.issue && r.issue.source
+      ? `with ${esc(r.issue.source_title)} that the event still counts, and that a turtle still has the permission its trigger needs, and skips it if not`
+      : `the issue again and skips it if it was closed${r.issue && r.issue.kind === 'label' ? ' or the label was removed' : ''}`}.</p></section>` : '')
     + blocked.map((st) => st.task.wait_kind === 'model' ? modelWaitHtml(st.turtle_name, st.task, true)
       : `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
       <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');

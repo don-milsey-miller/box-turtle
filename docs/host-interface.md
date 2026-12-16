@@ -95,6 +95,8 @@ One JSON object per line in, one per line out. Every reply has `"ok": true|false
 | `cap_grants` | `id` (a running turtle), `grants` (as `profile.capabilities`; `[]` clears them) | Narrows or clears the turtle's grants at once: its next call is checked against the new table. Anything wider (a new action, a dropped or widened param) is refused and nothing changes; to add access, the turtle is relaunched. After a full revocation port 1032 stays open and answers `not_granted`. Replies `capabilities`: the action ids it still has |
 | `ext_list` | none | Installed extensions: id, release, kind, title, description, enabled, permissions (with their params), actions (id, title, effect, approval, permission), triggers, config names, the worker's health (`running`, `starting`, `stopped` or `failed`; services only) and the running turtles that have it (`{vm, instance}`: granted one of its actions, or given its guest tool). Never the worker's command or files |
 | `ext_set` | `id`, `enabled` (true/false) | Enable or disable. Disabling refuses every later call from running turtles at once and stops the worker; enabling starts it |
+| `ext_events` | `id` (a connected service), `after` (optional: the cursor), `ack` (optional) | Trigger events from the service's outbox (#81; below). `ack` first deletes the events up to that id (what central command has stored). Without `after`: only `top`, the newest id (a trigger's baseline). With it: up to 100 events after it, oldest first, as `{event_id, source, type, version, occurred_at, ref, meta}`, with `top`, `last` (the last id read, the next cursor), `more`, `missed` (the service dropped events after `after` before they were read) and `rejected` (how many rows didn't match the manifest, by reason). A disabled service answers `status: disabled` |
+| `ext_recheck` | `id`, `type`, `version`, `ref` | Asks the service's worker whether a queued run's event still counts (before the run starts). Answers `current` (true/false), or `status: unavailable` (worker not running), `disabled` or `error` |
 | `ext_remove` | `id`, `forget` (optional, true/false) | Disables it, then removes its snapshot and its worker's unit. Its data and credentials folders are kept, unless `forget` is true: then both are deleted (the data folder only if it carries the extension's mark). Answers `forgot` |
 | `set_limits` | `limits`: any of `reserve_mb`, `vm_mem_max_mb`, `artifact_max_mb`, `artifact_group_mb`, `artifact_total_mb` | Effective limits. Every value is clamped to safe bounds (for example the host reserve never drops below 1 GB or 15% of RAM); stored on the host |
 
@@ -116,6 +118,26 @@ Connected services' actions (ADR 0034). One request per connection, one JSON lin
   unknown error code becomes `failed`, and a message that isn't plain text of at most 2,000 characters is replaced.
 - One journal line per call: turtle, action, outcome, answer size, time and run. Never arguments or answers.
 - Not built yet (ADR 0034 §11): size, rate and time limits, and worker memory, CPU and hardening.
+
+## Trigger events from a connected service (#81)
+A service whose manifest declares `triggers` can start workflows (ADR 0034 §7). It never pushes anything: it writes
+events into a **durable outbox** in its own data folder, and central command reads them through `ext_events`.
+- The outbox is the SQLite file `$BT_EXT_DATA/outbox.sqlite`:
+  `events(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, version INTEGER, occurred_at INTEGER, ref TEXT, meta TEXT)`,
+  ids only going up, and `outbox_state(k TEXT PRIMARY KEY, v INTEGER)`. The worker writes events whether or not a
+  trigger is on. If it must drop events before they were read (to keep the outbox small), it sets `dropped_through`
+  in `outbox_state` to the highest id it dropped; a read past it says `missed`.
+- `type` and `version` name one of the manifest's triggers; `occurred_at` is milliseconds since 1970; `ref` (at most
+  200 characters, plain text) is an id only the worker understands, such as a message id; `meta` is a JSON object.
+- The supervisor checks every row against the manifest before anything leaves the host. A row with an undeclared
+  type or a bad `ref` is skipped and counted. `meta` keeps **only the trigger's declared filter fields**, each with a
+  valid value; everything else in it is dropped. Events must never hold bodies, attachments, subjects, addresses or
+  credentials. Nothing about an event is logged but how many were skipped and why.
+- Central command keeps the cursor and acknowledges what it has stored on its next read; the supervisor then deletes
+  those rows. A restart on either side resumes from the cursor.
+- When a run an event queued reaches the front of the line, the supervisor sends the worker
+  `{"call": "<12 hex>", "recheck": {"type", "version", "ref"}}` on its socket and expects
+  `{"ok": true, "result": {"current": true|false}}`. Not current, or the service turned off, skips the run.
 
 ## Extensions (host)
 An extension is a folder with a `manifest.json` (`box-turtle-extension`, contract version 1; ADR 0034 §2) and the

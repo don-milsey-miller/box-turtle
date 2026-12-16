@@ -547,6 +547,11 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #trig-form { grid-template-columns: 1fr; align-items: start; border: 0; padding: 0; }
 #trig-form .wide { grid-column: 1 / -1; }
 #trig-preview { max-height: 220px; font-size: 13px; margin: 6px 0 0; }
+#trig-form .trig-part { display: grid; gap: 12px; }
+#trig-form .trig-part[hidden] { display: none; }
+.trig-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 16px; }
+.trig-filters label { display: flex; flex-direction: column; gap: 4px; }
+#trig-service > p.hint { margin: -8px 0 0 28px; }
 #wf-auto h3 { margin: 12px 0 4px; font-size: 1rem; }
 #wf-auto .list:empty::after { content: 'None'; color: var(--muted, #888); font-size: 13px; }
 .list .trig-row { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr) 250px; gap: 6px 16px; align-items: start; }

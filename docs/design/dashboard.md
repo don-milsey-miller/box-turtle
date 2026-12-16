@@ -214,12 +214,24 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   and a preview of what the turtles get (the goal, then the issue, its text marked as written by someone else). The
   dialog says: only people start runs (labels added by apps and issues from people outside the repository don't
   count), and turning it on starts from now (nothing that already happened starts a run).
+- **Triggers from connected services** (#81, ADR 0034 §7): the dialog starts with **Where events come from**:
+  GitHub (when a turtle reaches a repository) and each enabled service with a trigger this workflow's turtles have
+  the permission for. A service shows **What starts a run** (its triggers this workflow can reach; the permission it
+  needs is named, with "it gives no access of its own"), **Only events where** (a field per declared filter: a list
+  with Any, a number, text, or Yes / No / Any; empty means any), **Replay** (off by default: "when turned on, events
+  the service still holds count too"), the goal ("Handle the event below.") and the preview (the goal, the event's
+  name, time and reference, then its filter fields fenced as written by someone else). An existing trigger's source
+  can't change. In the list a service trigger reads "**Actionable message** from Mail (category = invoice)", with
+  "replay on" when it is, and the same statuses (Watching, read 10 s ago; Off and why; Retrying; May have missed
+  events).
 - **Automatic runs** (#25, in All runs above the runs table, once a trigger exists): "On: Box Turtle checks GitHub
   every minute" or "Paused", with **Pause automatic runs** / **Resume**; **Running now** (the run, its issue, its
   state); **Next in line**, first in first out, each with its issue, workflow, why it is waiting ("after Fix issues,
   waiting for your approval") and **Remove**; **Recent** outcomes (Done, Skipped and why, Cancelled); and every
   trigger with its workflow and status. In Runs, a queued run shows **In line (automatic)**; the run page says
-  "Started by the label go on issue #12" with a link to the issue.
+  "Started by the label go on issue #12" with a link to the issue, or "Started by the Mail event **Actionable
+  message**" with its time; a queued one says what is checked at the front (the service confirms the event still
+  counts, and a turtle still has the permission).
 
 ### Connections (#34)
 - **Header:** "Connect and manage the services your turtles and workflows use", with a folded "How your keys are kept".
@@ -266,7 +278,8 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   failed its check ("failed Check model"); it can still be chosen.
 - **Extensions** (#82, ADR 0034 §4): a card per installed connected service, under Model servers: its name, id and
   release, description, status, worker (Running, Starting, Not running, Failed, or Stopped when disabled), the
-  profiles granted it, the turtles using it now, its triggers, a folded **Permissions and what they allow** (each
+  profiles granted it, the turtles using it now, its triggers (each with the workflows using it, "(off)" when that
+  trigger is off, or "no workflow uses it"), a folded **Permissions and what they allow** (each
   permission with its actions: reads or changes things, asks you each time), and a folded **Update** saying it is a
   command on this computer (an update that gives turtles more asks for approval there). **Enable** / **Disable** and
   **Remove…**. Status: Connected (enabled, worker running), Checking (starting), Action required (enabled, worker not

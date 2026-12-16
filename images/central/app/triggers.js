@@ -7,6 +7,10 @@
 // - Only people start runs: labels added by apps (bots) are ignored; new issues count only from the owner, members
 //   and collaborators of the repository.
 // - A qualifying event queues an automatic run (workflows.js): one at a time, first in, first out.
+// - Connected services (#81, dev ADR 0034 §7) are a second kind of source behind the same machinery: a trigger names
+//   the extension (source), one of its declared trigger types and filter values. The host reads the service's outbox
+//   (ext_events); central keeps the cursor per source and acknowledges what it has stored. Subscribing needs the
+//   trigger's permission in one of the workflow's turtles; a trigger never grants anything. GitHub's code is unchanged.
 'use strict';
 const crypto = require('node:crypto');
 
@@ -20,6 +24,11 @@ const GOAL_MAX = 4000;
 const KINDS = { label: 'labels', issue: 'issues' };   // trigger kind -> what the host polls
 const TRUSTED_AUTHORS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const EXT_RE = /^[a-z][a-z0-9-]{1,30}$/;
+const SVC_POLL_MS = 10 * 1000;                   // a service's outbox is on this computer: shorter than the 15 s tick, so every tick reads it
+const SVC_PAGES = 10;                            // pages of events read per tick at most; the rest next tick
+const EXT_CACHE_MS = 10 * 1000;
+const isSvc = (t) => !!t && (t.source || 'github') !== 'github';
 
 module.exports = function triggers({ db, sup, P, q, T, W, ev = () => {} }) {
   db.exec(`
@@ -31,6 +40,15 @@ CREATE TABLE IF NOT EXISTS wf_trigger_seen (trigger_id TEXT NOT NULL, key INTEGE
 CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT NULL, etag TEXT, since_id INTEGER,
   since_time INTEGER, next_poll INTEGER DEFAULT 0, failures INTEGER DEFAULT 0, status TEXT, note TEXT, last_ok INTEGER,
   PRIMARY KEY (repo, what));`);
+  // #81 (ADR 0034 §7): connected-service triggers. For one, repo holds the extension id, kind is 'event' and label the
+  // trigger's title; its poll row is (extension id, 'events') and since_id the cursor in the service's outbox.
+  const trigCols = db.prepare('PRAGMA table_info(wf_triggers)').all().map((c) => c.name);
+  for (const col of ["source TEXT DEFAULT 'github'", 'type TEXT', 'version INTEGER', 'filters TEXT', 'replay INTEGER DEFAULT 0']) {
+    if (!trigCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE wf_triggers ADD COLUMN ${col}`);
+  }
+  if (!db.prepare('PRAGMA table_info(wf_trigger_polls)').all().some((c) => c.name === 'source')) {
+    db.exec("ALTER TABLE wf_trigger_polls ADD COLUMN source TEXT DEFAULT 'github'");
+  }
   const s = {
     all: db.prepare('SELECT * FROM wf_triggers ORDER BY created'),
     ofWf: db.prepare('SELECT * FROM wf_triggers WHERE workflow_id = ? ORDER BY created'),
@@ -43,6 +61,10 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     off: db.prepare('UPDATE wf_triggers SET enabled = 0, off_reason = ? WHERE id = ?'),
     missed: db.prepare('UPDATE wf_triggers SET missed_at = ? WHERE id = ?'),
     del: db.prepare('DELETE FROM wf_triggers WHERE id = ?'),
+    insertSvc: db.prepare(`INSERT INTO wf_triggers (id, workflow_id, repo, kind, label, goal, enabled, created, updated, source, type, version, filters, replay)
+      VALUES (?, ?, ?, 'event', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`),
+    updateSvc: db.prepare('UPDATE wf_triggers SET label = ?, goal = ?, type = ?, version = ?, filters = ?, replay = ?, updated = ? WHERE id = ?'),
+    ofSource: db.prepare('SELECT * FROM wf_triggers WHERE source = ? ORDER BY created'),
     seenGet: db.prepare('SELECT 1 FROM wf_trigger_seen WHERE trigger_id = ? AND key = ?'),
     seenAdd: db.prepare('INSERT OR IGNORE INTO wf_trigger_seen (trigger_id, key, seen) VALUES (?, ?, ?)'),
     seenDelTrigger: db.prepare('DELETE FROM wf_trigger_seen WHERE trigger_id = ?'),
@@ -55,11 +77,26 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       status = 'ok', note = NULL, last_ok = ? WHERE repo = ? AND what = ?`),
     pollFail: db.prepare('UPDATE wf_trigger_polls SET next_poll = ?, failures = ?, status = ?, note = ? WHERE repo = ? AND what = ?'),
     pollDel: db.prepare('DELETE FROM wf_trigger_polls WHERE repo = ? AND what = ?'),
+    pollInsertSvc: db.prepare(`INSERT INTO wf_trigger_polls (repo, what, since_id, next_poll, status, last_ok, source)
+      VALUES (?, 'events', ?, ?, 'ok', ?, ?) ON CONFLICT (repo, what) DO NOTHING`),
   };
 
   class TriggerError extends T.TurtleError {}
   const rid = () => 'g-' + crypto.randomBytes(4).toString('hex');
-  const label = (t) => (t.kind === 'label' ? `label "${t.label}" on ${t.repo}` : `new issue on ${t.repo}`);
+  // Installed extensions as the host reports them, kept a few seconds (the host asks systemd about each worker)
+  let extCache = null, extAt = 0;
+  async function exts(fresh = false) {
+    if (!fresh && extCache && Date.now() - extAt < EXT_CACHE_MS) return extCache;
+    const r = await sup({ op: 'ext_list' }, 30000);
+    if (!r.ok) throw new TriggerError(`Couldn't ask the host about its extensions: ${r.error || 'no answer'}`, 502);
+    extCache = r.extensions || []; extAt = Date.now();
+    return extCache;
+  }
+  const extTitle = (eid) => ((extCache || []).find((e) => e.id === eid) || {}).title || eid;
+  const pollKey = (t) => (isSvc(t) ? `${t.repo} events` : `${t.repo} ${KINDS[t.kind]}`);
+  const label = (t) => (isSvc(t) ? `"${t.label || t.type}" from ${extTitle(t.source || t.repo)}`
+    : t.kind === 'label' ? `label "${t.label}" on ${t.repo}` : `new issue on ${t.repo}`);
+  const filtersOf = (t) => { try { return JSON.parse(t.filters || '{}') || {}; } catch { return {}; } };
   const wfName = (id) => { try { return W.get(id).name; } catch { return 'a deleted workflow'; } };
 
   // The repositories a workflow's turtles may reach: what each step allows (a step's own list narrows its profile's)
@@ -76,6 +113,89 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const b = (q.metaGet.get('backup_repo') || {}).value;
     if (b) for (const r of [...out]) if (r.toLowerCase() === b.toLowerCase()) out.delete(r);
     return [...out].sort();
+  }
+
+  // The extension permissions a workflow's turtles have (each profile's grants, narrowed by its step)
+  function workflowCaps(workflowId) {
+    const w = W.get(workflowId);
+    const out = [];
+    for (const st of w.steps) {
+      if (st.kind === 'approval') continue;
+      const tu = T.internals.t.get.get(st.turtle_id);
+      const prof = tu && q.profGet.get(tu.profile_id);
+      if (prof) out.push(...P.intersectCaps(P.capsOf(prof), st.capabilities == null ? null : st.capabilities));
+    }
+    return out;
+  }
+  const svcReachable = (workflowId, eid, perm) => {
+    try { return workflowCaps(workflowId).some((c) => c.extension === eid && c.permission === perm); } catch { return false; }
+  };
+  // The services whose triggers this workflow may subscribe to: enabled, with a trigger whose permission a turtle has
+  async function sources(workflowId) {
+    let list;
+    try { list = await exts(true); } catch { return []; }
+    const caps = workflowCaps(workflowId);
+    return list.filter((e) => e.kind === 'service' && e.enabled && (e.triggers || []).length).map((e) => ({
+      id: e.id, title: e.title,
+      triggers: e.triggers.map((t) => ({ ...t, reachable: caps.some((c) => c.extension === e.id && c.permission === t.permission),
+        permission_text: ((e.permissions || []).find((p) => p.id === t.permission) || {}).text || t.permission })),
+    }));
+  }
+
+  // A filter value against the filter's declared schema (text, a number, true/false or an enum)
+  function filterValue(name, v, sch) {
+    const bad = (why) => new TriggerError(`${name}: ${why}.`);
+    if (Array.isArray(sch.enum)) { if (!sch.enum.some((x) => x === v)) throw bad(`one of ${sch.enum.map((x) => JSON.stringify(x)).join(', ')}`); return v; }
+    if (sch.type === 'boolean') { if (typeof v !== 'boolean') throw bad('true or false'); return v; }
+    if (sch.type === 'integer' || sch.type === 'number') {
+      if (typeof v !== 'number' || !Number.isFinite(v) || (sch.type === 'integer' && !Number.isInteger(v))) throw bad(sch.type === 'integer' ? 'a whole number' : 'a number');
+      if (sch.minimum != null && v < sch.minimum) throw bad(`${sch.minimum} or more`);
+      if (sch.maximum != null && v > sch.maximum) throw bad(`${sch.maximum} or less`);
+      return v;
+    }
+    if (typeof v !== 'string') throw bad('text');
+    const t = v.trim();
+    if (sch.minLength != null && t.length < sch.minLength) throw bad(`at least ${sch.minLength} characters`);
+    if (t.length > (sch.maxLength || 200)) throw bad(`at most ${sch.maxLength || 200} characters`);
+    if (/[\x00-\x1f\x7f]/.test(t)) throw bad('no control characters');
+    return t;
+  }
+  function checkGoal(b) {
+    const goal = String(b.goal || '').trim();
+    if (!goal || goal.length > GOAL_MAX) throw new TriggerError(`Goal: 1 to ${GOAL_MAX.toLocaleString('en')} characters. The event is added to it.`);
+    return goal;
+  }
+  // A connected-service trigger: the extension is installed and on, the type is declared, a turtle of the workflow
+  // has its permission, and each filter is declared and valid. shapeOnly: a restored trigger (it comes back off and is
+  // checked fully when it is turned on).
+  async function checkSvc(b, workflowId, shapeOnly = false) {
+    W.get(workflowId);
+    const eid = String(b.source || '');
+    if (!EXT_RE.test(eid)) throw new TriggerError('Choose where the event comes from.');
+    const type = String(b.type || ''), version = Number(b.version);
+    if (!type.startsWith(eid + '.') || !Number.isInteger(version) || version < 1) throw new TriggerError('Choose what starts the run.');
+    const raw = b.filters == null ? {} : typeof b.filters === 'string' ? JSON.parse(b.filters) : b.filters;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new TriggerError('Filters: an object of name → value.');
+    const goal = checkGoal(b);
+    const replay = b.replay === true || b.replay === 1;
+    if (shapeOnly) return { source: eid, type, version, filters: raw, goal, replay: false, label: String(b.label || type).slice(0, 80) };
+    const e = (await exts(true)).find((x) => x.id === eid);
+    if (!e || e.kind !== 'service') throw new TriggerError(`${eid} isn't installed on this computer as a connected service.`);
+    if (!e.enabled) throw new TriggerError(`${e.title} is turned off. Turn it on in Connections first.`);
+    const tr = (e.triggers || []).find((t) => t.type === type && t.version === version);
+    if (!tr) throw new TriggerError(`${e.title} has no trigger ${type} (version ${version}).`);
+    if (!svcReachable(workflowId, eid, tr.permission)) {
+      const pt = ((e.permissions || []).find((p) => p.id === tr.permission) || {}).text || tr.permission;
+      throw new TriggerError(`None of this workflow's turtles has the ${e.title} permission "${pt}". A trigger can't widen access: grant it in a turtle's profile first.`);
+    }
+    const filters = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (v === '' || v == null) continue;
+      const sch = (tr.filters || {})[k];
+      if (!sch) throw new TriggerError(`${tr.title || type} has no filter "${String(k).slice(0, 40)}".`);
+      filters[k] = filterValue(k, v, sch);
+    }
+    return { source: eid, type, version, filters, goal, replay, label: tr.title || type };
   }
 
   function check(b, workflowId) {
@@ -99,20 +219,45 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     if (!goal || goal.length > GOAL_MAX) throw new TriggerError(`Goal: 1 to ${GOAL_MAX.toLocaleString('en')} characters. The issue is added to it.`);
     return { repo, kind, label: lab, goal };
   }
+  const wantsSvc = (b) => b && b.source != null && b.source !== 'github';
 
+  // GitHub's is checked at once (as before); a service's asks the host, so it returns a promise
   function create(workflowId, b) {
+    if (wantsSvc(b)) return createSvc(workflowId, b);
     const c = check(b, workflowId);
-    if (s.ofWf.all(workflowId).length >= MAX_PER_WORKFLOW) throw new TriggerError(`A workflow has at most ${MAX_PER_WORKFLOW} triggers.`);
-    if (s.all.all().length >= MAX_TRIGGERS) throw new TriggerError(`Box Turtle has at most ${MAX_TRIGGERS} triggers.`);
+    room(workflowId);
     const id = rid(), now = Date.now();
     s.insert.run(id, workflowId, c.repo, c.kind, c.label, c.goal, now, now);
     ev('workflow', `Added a trigger to ${wfName(workflowId)}: ${label(c)} (off until you turn it on)`);
+    return id;
+  }
+  function room(workflowId) {
+    if (s.ofWf.all(workflowId).length >= MAX_PER_WORKFLOW) throw new TriggerError(`A workflow has at most ${MAX_PER_WORKFLOW} triggers.`);
+    if (s.all.all().length >= MAX_TRIGGERS) throw new TriggerError(`Box Turtle has at most ${MAX_TRIGGERS} triggers.`);
+  }
+  async function createSvc(workflowId, b) {
+    const c = await checkSvc(b, workflowId);
+    room(workflowId);
+    const id = rid(), now = Date.now();
+    s.insertSvc.run(id, workflowId, c.source, c.label, c.goal, now, now, c.source, c.type, c.version, JSON.stringify(c.filters), c.replay ? 1 : 0);
+    ev('workflow', `Added a trigger to ${wfName(workflowId)}: ${label({ ...c, repo: c.source })} (off until you turn it on)`);
     return id;
   }
 
   async function update(id, b) {
     const t = s.get.get(id);
     if (!t) throw new TriggerError('No such trigger.', 404);
+    if (isSvc(t)) {
+      const c = await checkSvc({ ...b, source: t.source }, t.workflow_id);
+      const watchChanged = c.type !== t.type || c.version !== t.version || JSON.stringify(c.filters) !== JSON.stringify(filtersOf(t));
+      s.updateSvc.run(c.label, c.goal, c.type, c.version, JSON.stringify(c.filters), c.replay ? 1 : 0, Date.now(), id);
+      ev('workflow', `Changed a trigger of ${wfName(t.workflow_id)}: ${label({ ...t, ...c })}`);
+      if (t.enabled && watchChanged) {
+        s.off.run(null, id);
+        try { await enable(id, true); } catch (e) { s.off.run(`couldn't start watching again: ${e.message}`, id); throw e; }
+      }
+      return { ok: true };
+    }
     const c = check(b, t.workflow_id);
     const watchChanged = c.repo !== t.repo || c.kind !== t.kind || c.label !== t.label;
     s.update.run(c.repo, c.kind, c.label, c.goal, Date.now(), id);
@@ -130,6 +275,20 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const t = s.get.get(id);
     if (!t) throw new TriggerError('No such trigger.', 404);
     if (t.enabled) return { ok: true };
+    if (isSvc(t)) {
+      await checkSvc({ ...t, filters: filtersOf(t) }, t.workflow_id);   // still installed, on and reachable?
+      const r = await sup({ op: 'ext_events', id: t.source }, 60000);
+      if (!r.ok) throw new TriggerError(`Couldn't read ${extTitle(t.source)}'s events: ${r.error || 'no answer'}. Try again in a minute.`, 502);
+      const now = Date.now(), base = t.replay ? 0 : (r.top || 0);
+      s.seenDelTrigger.run(id);
+      s.on.run(base, now, id);
+      s.pollInsertSvc.run(t.source, base, now, now, t.source);
+      if (!quiet) {
+        ev('workflow', `Turned on the trigger ${label(t)} for ${wfName(t.workflow_id)}. ${t.replay
+          ? 'Events the service still holds count too (replay is on).' : 'Only what happens from now on starts a run.'}`);
+      }
+      return { ok: true };
+    }
     check(t, t.workflow_id);   // still allowed?
     const what = KINDS[t.kind];
     const r = await sup({ op: 'github_poll', repo: t.repo, what }, 60000);
@@ -176,7 +335,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     return { ok: true };
   }
   function dropUnusedPolls() {
-    const used = new Set(s.enabled.all().map((t) => `${t.repo} ${KINDS[t.kind]}`));
+    const used = new Set(s.enabled.all().map(pollKey));
     for (const p of s.pollAll.all()) if (!used.has(`${p.repo} ${p.what}`)) s.pollDel.run(p.repo, p.what);
   }
 
@@ -195,6 +354,23 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     return null;
   }
   const QUIET = new Set(['pull request', 'other label']);
+  // A service's event: the trigger's type and version, and every filter it sets (text compared without case)
+  function rejectSvc(t, x) {
+    if (x.type !== t.type || x.version !== t.version) return 'other type';
+    const meta = x.meta || {};
+    for (const [k, v] of Object.entries(filtersOf(t))) {
+      const m = meta[k];
+      if (typeof v === 'string' ? String(m ?? '').toLowerCase() !== v.toLowerCase() : m !== v) return 'filter';
+    }
+    return null;
+  }
+
+  // Stop every trigger of a service (it was turned off or removed). Runs already queued are skipped when they reach
+  // the front of the line.
+  function stopSource(eid, why = 'off') {
+    const reason = why === 'removed' ? `${extTitle(eid)} was removed from this computer` : `${extTitle(eid)} was turned off`;
+    for (const t of s.ofSource.all(eid)) if (t.enabled) disable(t.id, reason);
+  }
 
   let polling = false;
   async function tick() {
@@ -204,7 +380,23 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       s.seenPrune.run(Date.now() - KEEP_SEEN_MS);
       const on = s.enabled.all();
       const groups = new Map();
+      let ext = null;
+      if (on.some(isSvc)) { try { ext = await exts(true); } catch { ext = null; } }   // once a tick, only when a service trigger is on
       for (const t of on) {
+        if (isSvc(t)) {
+          if (ext) {   // when the host can't say, nothing turns off; the read below fails and retries
+            const e = ext.find((x) => x.id === t.source);
+            if (!e) { disable(t.id, `${t.source} was removed from this computer`); continue; }
+            if (!e.enabled) { disable(t.id, `${e.title} was turned off`); continue; }
+            const tr = (e.triggers || []).find((x) => x.type === t.type && x.version === t.version);
+            if (!tr) { disable(t.id, `${e.title} no longer has this trigger (${t.type} version ${t.version})`); continue; }
+            if (!svcReachable(t.workflow_id, t.source, tr.permission)) { disable(t.id, `none of the workflow's turtles has the permission it needs any more`); continue; }
+          }
+          const k = pollKey(t);
+          if (!groups.has(k)) groups.set(k, []);
+          groups.get(k).push(t);
+          continue;
+        }
         // The workflow changed so its turtles can't reach this repository any more: the trigger turns itself off
         let ok = false;
         try { ok = allowedRepos(t.workflow_id).includes(t.repo); } catch { ok = false; }
@@ -217,7 +409,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
         const [repo, what] = k.split(' ');
         const p = s.pollGet.get(repo, what);
         if (!p || Date.now() < p.next_poll) continue;
-        await pollOne(p, list);
+        if (isSvc(list[0])) await pollSvc(p, list); else await pollOne(p, list);
       }
     } finally { polling = false; }
   }
@@ -272,13 +464,63 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     s.pollOk.run(r.etag || null, Math.max(r.top || 0, p.since_id || 0), r.top_time || p.since_time, now + POLL_MS, now, p.repo, p.what);
   }
 
+  // A service's events since the cursor, a page at a time. Each call acknowledges what was stored before it, so a
+  // restart on either side resumes from the cursor; the seen set keeps an event from counting twice.
+  async function pollSvc(p, list) {
+    const eid = p.repo, title = extTitle(eid);
+    let cursor = p.since_id || 0, missed = false;
+    for (let page = 0; page < SVC_PAGES; page++) {
+      let r;
+      try { r = await sup({ op: 'ext_events', id: eid, after: cursor, ack: cursor }, 60000); }
+      catch (e) { r = { ok: false, status: 'error', error: String(e.message || e) }; }
+      const now = Date.now();
+      if (!r.ok) {
+        if (r.status === 'disabled') { stopSource(eid, 'off'); return; }
+        const n = (p.failures || 0) + 1, wait = BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)];
+        s.pollFail.run(now + wait, n, 'error', String(r.error || 'error').slice(0, 300), p.repo, p.what);
+        if (p.status !== 'error') ev('connection', `Couldn't read ${title}'s events (${String(r.error || 'no answer').replace(/[.?!]+$/, '')}); trying again in ${Math.round(wait / 60000)} min.`);
+        return;
+      }
+      if (p.status && p.status !== 'ok' && page === 0) ev('connection', `Triggers can read ${title}'s events again`);
+      if (r.missed) missed = true;
+      for (const x of r.events || []) {
+        for (const t of list) {
+          const fresh = s.get.get(t.id);
+          if (!fresh || !fresh.enabled || x.event_id <= (fresh.baseline || 0) || s.seenGet.get(t.id, x.event_id)) continue;
+          s.seenAdd.run(t.id, x.event_id, now);
+          if (rejectSvc(fresh, x)) continue;
+          const out = W.enqueueAuto(fresh, { event: x, title: fresh.label || x.type, source_title: title });
+          if (out.full) disable(fresh.id, `${out.limit} automatic runs are already waiting in line`);
+        }
+      }
+      cursor = Math.max(cursor, r.last || 0);
+      s.pollOk.run(null, cursor, null, now + SVC_POLL_MS, now, p.repo, p.what);
+      p = { ...p, status: 'ok', failures: 0 };
+      if (!r.more) break;
+    }
+    if (missed) {
+      const now = Date.now();
+      for (const t of list) s.missed.run(now, t.id);
+      ev('workflow', `Triggers on ${title} may have missed events: it dropped some before Box Turtle read them.`, { level: 'attention', ref: list[0] ? `trigger:${list[0].id}` : null });
+    }
+  }
+
   // ---------- backup (ADR 0025, 0030): settings only; a restored trigger comes back turned off ----------
-  const docOf = (workflowId) => s.ofWf.all(workflowId).map((t) => ({ id: t.id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal }));
+  // A service trigger keeps its source, type, version, filters and goal; never its cursor, events or the replay choice
+  const docOf = (workflowId) => s.ofWf.all(workflowId).map((t) => (isSvc(t)
+    ? { id: t.id, source: t.source, type: t.type, version: t.version, filters: filtersOf(t), label: t.label, goal: t.goal }
+    : { id: t.id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal }));
   // The shape of a backup's trigger list, checked before anything is applied (null: an older backup without triggers)
   function parseDoc(list, where) {
     if (list === undefined) return null;
     if (!Array.isArray(list) || list.length > MAX_PER_WORKFLOW) throw new TriggerError(`${where}: triggers must be a list of at most ${MAX_PER_WORKFLOW}.`);
     return list.map((x, i) => {
+      if (x && typeof x === 'object' && x.source != null && x.source !== 'github') {
+        if (!/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !EXT_RE.test(String(x.source)) || typeof x.type !== 'string' || !String(x.type).startsWith(x.source + '.')
+          || !Number.isInteger(x.version) || x.version < 1 || typeof x.goal !== 'string' || (x.label != null && typeof x.label !== 'string')
+          || !x.filters || typeof x.filters !== 'object' || Array.isArray(x.filters)) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
+        return { id: x.id, source: x.source, type: x.type, version: x.version, filters: x.filters, label: x.label == null ? null : x.label, goal: x.goal };
+      }
       if (!x || typeof x !== 'object' || !/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !KINDS[x.kind] || !REPO_RE.test(String(x.repo || ''))
         || typeof x.goal !== 'string' || (x.label != null && typeof x.label !== 'string')) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
       return { id: x.id, repo: x.repo, kind: x.kind, label: x.label == null ? null : x.label, goal: x.goal };
@@ -289,6 +531,17 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const out = { added: 0, changed: 0, removed: 0 };
     const keep = new Set();
     for (const x of list) {
+      if (x.source != null && x.source !== 'github') {   // checked fully when it is turned on again
+        if (!x.goal.trim() || x.goal.length > GOAL_MAX) throw new TriggerError(`Goal: 1 to ${GOAL_MAX.toLocaleString('en')} characters.`);
+        let id = x.id, local = s.get.get(id);
+        if (local && local.workflow_id !== workflowId) { id = rid(); local = null; }
+        keep.add(id);
+        const f = JSON.stringify(x.filters), lab = String(x.label || x.type).slice(0, 80);
+        if (local && isSvc(local) && local.source === x.source && local.type === x.type && local.version === x.version && local.filters === f && local.goal === x.goal) continue;
+        if (local) { s.del.run(id); s.seenDelTrigger.run(id); out.changed++; } else out.added++;
+        s.insertSvc.run(id, workflowId, x.source, lab, x.goal.trim(), Date.now(), Date.now(), x.source, x.type, x.version, f, 0);
+        continue;
+      }
       const c = check(x, workflowId);
       let id = x.id, local = s.get.get(id);
       if (local && local.workflow_id !== workflowId) { id = rid(); local = null; }   // that id belongs to another workflow here
@@ -305,8 +558,10 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
 
   // ---------- views ----------
   function view(t) {
-    const p = t.enabled ? s.pollGet.get(t.repo, KINDS[t.kind]) : null;
-    return { id: t.id, workflow_id: t.workflow_id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, enabled: !!t.enabled,
+    const p = t.enabled ? s.pollGet.get(t.repo, isSvc(t) ? 'events' : KINDS[t.kind]) : null;
+    const svc = isSvc(t) ? { source: t.source, source_title: extTitle(t.source), type: t.type, version: t.version, filters: filtersOf(t), replay: !!t.replay }
+      : { source: 'github' };
+    return { ...svc, id: t.id, workflow_id: t.workflow_id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, enabled: !!t.enabled,
       enabled_at: t.enabled_at, missed_at: t.missed_at, off_reason: t.off_reason,
       health: !t.enabled ? 'off' : !p ? 'starting' : p.status || 'ok', health_note: p ? p.note : null,
       last_ok: p ? p.last_ok : null, next_poll: p ? p.next_poll : null };
@@ -316,6 +571,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const get = (id) => s.get.get(id);
 
   return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, ofWorkflow, all, get, tick,
+    sources, stopSource, svcReachable,
     docOf, parseDoc, restoreFor,
     reject, KINDS, POLL_MS };
 };

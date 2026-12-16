@@ -405,9 +405,9 @@
               <tbody id="we-run-rows"></tbody></table>
           </div>
 
-          <!-- Triggers (#25, ADR 0030): GitHub events that start this workflow -->
+          <!-- Triggers (#25, ADR 0030; #81, ADR 0034): GitHub or connected-service events that start this workflow -->
           <section id="we-triggers" role="tabpanel" aria-labelledby="tab-triggers" hidden>
-            <div class="card-head"><p class="hint">A trigger starts this workflow when something happens on GitHub. Automatic
+            <div class="card-head"><p class="hint">A trigger starts this workflow when something happens on GitHub or in a connected service. Automatic
               runs wait in one line and go one at a time; anything you start yourself goes first.</p>
               <span class="card-actions"><button type="button" id="trig-add" class="small secondary">+ Trigger</button></span></div>
             <p id="trig-msg" class="msg" role="status"></p>
@@ -476,18 +476,29 @@
   <dialog id="trig-dialog" aria-labelledby="trig-dialog-title">
     <form id="trig-form" novalidate>
       <h2 id="trig-dialog-title" class="wide">Add a trigger</h2>
-      <label class="wide">Repository <select name="repo" required></select>
+      <label class="wide">Where events come from <select name="source"></select>
+        <span class="hint">GitHub, or a connected service that one of this workflow's turtles already has a permission for.</span></label>
+      <div class="wide trig-part" id="trig-github">
+      <label class="wide">Repository <select name="repo"></select>
         <span class="hint">Only repositories this workflow's turtles can already reach. A trigger never adds access.</span></label>
       <fieldset class="wide"><legend>What starts a run</legend>
         <label class="inline"><input type="radio" name="kind" value="label" checked> A label is added to an issue</label>
         <label class="inline"><input type="radio" name="kind" value="issue"> A new issue is opened</label></fieldset>
       <label class="wide" id="trig-label-wrap">Label <input name="label" maxlength="50" placeholder="e.g. box-turtle"></label>
-      <label class="wide">Goal <textarea name="goal" rows="4" maxlength="4000" required></textarea>
-        <span class="hint">The issue is added after it. Each step's instructions still set its job and limits.</span></label>
-      <div class="wide"><b>What the turtles get</b><pre id="trig-preview" class="preview"></pre></div>
       <p class="wide hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
-        a member or a collaborator of the repository, don't count. Turning a trigger on starts from that moment:
-        nothing that already happened starts a run. Box Turtle checks GitHub once a minute.</p>
+        a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.</p>
+      </div>
+      <div class="wide trig-part" id="trig-service" hidden>
+        <label class="wide">What starts a run <select name="type"></select>
+          <span class="hint" id="trig-svc-perm"></span></label>
+        <fieldset class="wide"><legend>Only events where</legend><div id="trig-filters" class="trig-filters"></div></fieldset>
+        <label class="wide inline"><input type="checkbox" name="replay"> Replay: when turned on, events the service still holds count too</label>
+        <p class="wide hint">Off by default: then only what happens after you turn the trigger on starts a run.</p>
+      </div>
+      <label class="wide">Goal <textarea name="goal" rows="4" maxlength="4000" required></textarea>
+        <span class="hint">The issue or event is added after it. Each step's instructions still set its job and limits.</span></label>
+      <div class="wide"><b>What the turtles get</b><pre id="trig-preview" class="preview" tabindex="0" aria-label="What the turtles get"></pre></div>
+      <p class="wide hint">Turning a trigger on starts from that moment: nothing that already happened starts a run.</p>
       <div class="wide dialog-actions">
         <button type="submit">Save trigger</button>
         <button type="button" id="trig-cancel" class="secondary">Close</button>

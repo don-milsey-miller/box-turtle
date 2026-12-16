@@ -140,6 +140,11 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | A profile says "needs <extension>" | The profile grants something this computer doesn't have. Install and enable the extension, or untick the grant in the profile's Extensions |
 | A turtle can't use a tool or service its profile grants | Check it is enabled. A grant applies from the turtle's next start; a disabled extension refuses calls at once |
 | An automatic run was "Skipped: it needs the extension …" | That extension was disabled or removed when the run reached the front of the line. Enable it; the next event queues a new run |
+| A service's trigger **turned itself off** | It says why: the service was turned off or removed (enable or install it, then turn the trigger on again), it no longer has that trigger after an update, or none of the workflow's turtles has the permission it needs any more (grant it in a profile) |
+| A service's trigger says **Retrying** | Box Turtle couldn't read the service's events (its outbox). Check the service's card on Connections and its log, `journalctl --user-unit bt-ext-<id>`; reading resumes where it stopped |
+| A service's trigger says **May have missed events** | The service dropped events before Box Turtle read them (for example after central command was stopped a long time). Check the service for missed work, then **Dismiss** |
+| An automatic run is held "Next in line, but <service> couldn't be asked" | Its worker isn't running or didn't answer whether the event still counts. Fix the service; Box Turtle asks again every minute. **Remove** the run from the line to skip it |
+| An automatic run was "Skipped: <service> says the event no longer counts" | The service decided the item was no longer actionable (for Gmail, for example, no longer released) between queuing and the start |
 | Saving a profile says a limit "isn't a limit … has" or "should be …" | The extension doesn't have that limit, or it is the wrong kind (a list, a whole number). Fix it in the profile's Extensions |
 
 ## Starting over

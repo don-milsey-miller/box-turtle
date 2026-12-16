@@ -510,12 +510,24 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/models/default') return send(res, 200, { ok: true, default: M.describe(M.setDefault(await readJson(req))) });
     // ----- extensions (ADR 0034 §4, #82): installing is a host command; here they are listed, turned on or off, removed
-    if (req.method === 'GET' && url.pathname === '/api/extensions') return send(res, 200, { ok: true, extensions: await X.list() });
+    if (req.method === 'GET' && url.pathname === '/api/extensions') {
+      // Each declared trigger with the workflows subscribed to it (#81)
+      const subs = TR.all();
+      const list = (await X.list()).map((e) => ({ ...e, triggers: (e.triggers || []).map((t) => ({ ...t,
+        workflows: subs.filter((x) => x.source === e.id && x.type === t.type && x.version === t.version)
+          .map((x) => ({ id: x.workflow_id, name: x.workflow_name, enabled: x.enabled, trigger: x.id })) })) }));
+      return send(res, 200, { ok: true, extensions: list });
+    }
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})$/))) {
-      return send(res, 200, await X.setEnabled(m[1], (await readJson(req)).enabled));
+      const on = (await readJson(req)).enabled;
+      const r = await X.setEnabled(m[1], on);
+      if (on === false) TR.stopSource(m[1], 'off');   // ADR 0034 §4: its triggers stop
+      return send(res, 200, r);
     }
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})\/remove$/))) {
-      return send(res, 200, await X.remove(m[1], (await readJson(req)).forget === true));
+      const r = await X.remove(m[1], (await readJson(req)).forget === true);
+      TR.stopSource(m[1], 'removed');
+      return send(res, 200, r);
     }
     if (req.method === 'POST' && url.pathname === '/api/connections') return send(res, 200, { ok: true, connection: await M.put(await readJson(req)) });
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/connections\/(c-[0-9a-f]{8})(\/[a-z-]+)$/))) {
@@ -709,7 +721,7 @@ const server = http.createServer(async (req, res) => {
     if ((m = url.pathname.match(/^\/api\/workflows\/(w-[0-9a-f]{8})(\/[a-z]+)?$/))) {
       const id = m[1], sub = m[2] || '';
       if (req.method === 'GET' && sub === '') return send(res, 200, { ok: true, workflow: W.get(id) });
-      if (req.method === 'GET' && sub === '/triggers') return send(res, 200, { ok: true, triggers: TR.ofWorkflow(id), repos: TR.allowedRepos(id) });
+      if (req.method === 'GET' && sub === '/triggers') return send(res, 200, { ok: true, triggers: TR.ofWorkflow(id), repos: TR.allowedRepos(id), sources: await TR.sources(id) });
       if (req.method === 'GET' && sub === '/export') {
         const body = JSON.stringify(IMP.exportFile(id), null, 2);
         res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${id}.box-turtle-workflow.json"`, 'cache-control': 'no-store' });
@@ -721,7 +733,7 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/delete') { const r = W.remove(id); TR.removeOfWorkflow(id); return send(res, 200, r); }
       if (sub === '/duplicate') return send(res, 200, { ok: true, id: W.duplicate(id) });
       if (sub === '/run') return send(res, 200, await W.startRun(id, b.goal));
-      if (sub === '/triggers') return send(res, 200, { ok: true, id: TR.create(id, b) });
+      if (sub === '/triggers') return send(res, 200, { ok: true, id: await TR.create(id, b) });
       return send(res, 404, { ok: false, error: 'not found' });
     }
     // Triggers and automatic runs (#25, ADR 0030)

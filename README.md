@@ -87,7 +87,7 @@ Windows and macOS are not supported.
 | Workflows: steps run by turtles, in a line or in branches that work at the same time (up to 4) and join; runs that reserve their turtles (or wait in line), a fresh workspace per run, typed hand-offs (exact commit, pinned files), send-back with a round limit, messages between a run's turtles | Works |
 | Workflows page: a library of workflow cards with pictures (search; new from a template or blank; duplicate, rename, export, delete), a whole-window canvas designer (place and wire steps, undo, keyboard for every action, step settings that open when needed) and a live run monitor on the same canvas; approval before merging to main (Approve and merge each tested commit, Send back, Reject); pause a run | Works |
 | Workflow files: draft a workflow (and its profiles) with your own coding agent, import it with a review and approval of any new access, export ([docs/workflow-format.md](docs/workflow-format.md)) | Works |
-| Triggers: a GitHub label or new issue starts a workflow; automatic runs go one at a time in one line, your own work first | Works |
+| Triggers: a GitHub label or new issue, or a connected service's event, starts a workflow; automatic runs go one at a time in one line, your own work first | Works |
 | Overview, Activity (30-day plain-language history, diagnostics export), Settings (manual limits, notifications, self-test), "needs you" notifications with sound | Works |
 | Optional backup to your own private repository (automatic once you set it up: daily if changed; restore with preview and undo; [docs/backup.md](docs/backup.md)) | Works |
 
