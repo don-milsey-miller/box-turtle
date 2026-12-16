@@ -632,7 +632,7 @@ def unit_text(eid):
     return ("# Box Turtle extension worker. Written by the host supervisor from the extension's manifest (ADR 0034);\n"
             "# changes here are overwritten. Logs: journalctl --user-unit bt-ext-" + eid + "\n"
             f"[Unit]\nDescription=Box Turtle extension: {m['title']}\n\n"
-            f"[Service]\nType=simple\nWorkingDirectory={_sd_quote(snap)}\n"
+            f"[Service]\nType=simple\nWorkingDirectory={snap.replace('%', '%%')}\n"   # a path as-is: systemd refuses quotes here
             + "".join(f"Environment={_sd_quote(f'{k}={v}')}\n" for k, v in env.items())
             + f"ExecStartPre=/usr/bin/mkdir -p -m 700 {_sd_quote(SOCK_DIR)}\n"
             + "ExecStart=" + " ".join(_sd_quote(x) for x in cmd) + "\n"
