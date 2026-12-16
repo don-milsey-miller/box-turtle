@@ -237,7 +237,12 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   (#80; the first guest tool is `json-check`); the dashboard (#82): a Connections card per connected service with a
   Disabled state, Settings → Tools for guest tools, enable, disable and remove (keep or forget data), and grants with
   their limits in the profile editor. Disabling also skips automatic runs that need it and turns its triggers off; triggers
-  from connected services (#81, below). Planned: the developer standard (#83).
+  from connected services (#81, below); the developer standard (#83): [Extension format](extension-format.md), a
+  guest tool and a connected service template, and the contract tests (`scripts/extension-test.py`). Two kinds are
+  built: a **guest tool** runs only inside the turtle and reaches only what the turtle already reaches; a **connected
+  service** runs on the host as the owner's user (trusted, reviewed code, not a sandbox) and is reached only through
+  the checked channel. Planned: an **isolated worker** in its own VM for untrusted code, packages for extensions,
+  write actions with per-call approval, and limits on calls and workers.
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation

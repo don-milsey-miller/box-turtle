@@ -1,0 +1,8 @@
+{
+  "calls": [
+    { "name": "counts a short text", "action": "my-tool.count", "args": { "text": "one two\nthree" },
+      "expect": { "ok": true, "result_has": { "characters": 13, "words": 3, "lines": 2 } } },
+    { "name": "an empty text", "action": "my-tool.count", "args": { "text": "" },
+      "expect": { "ok": true, "result_has": { "characters": 0, "words": 0, "lines": 0 } } }
+  ]
+}

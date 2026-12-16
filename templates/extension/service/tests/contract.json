@@ -1,0 +1,24 @@
+{
+  "data_files": {
+    "notes.json": [
+      { "id": "n1", "title": "Invoice from ACME", "text": "Please pay by Friday.", "tags": ["work"], "flagged": true },
+      { "id": "n2", "title": "Shopping", "text": "Milk.", "tags": ["home"], "flagged": false },
+      { "id": "n3", "title": "Invoice reminder", "text": "Second notice.", "tags": ["work"], "flagged": false }
+    ]
+  },
+  "calls": [
+    { "name": "search finds notes", "action": "my-service.search", "args": { "query": "invoice" },
+      "expect": { "ok": true, "result_has": { "items": [{ "id": "n1" }, { "id": "n3" }] } } },
+    { "name": "the grant's tags restrict what search sees", "action": "my-service.search", "args": { "query": "" },
+      "params": { "tags": ["home"] }, "expect": { "ok": true, "result_has": { "items": [{ "id": "n2" }] } } },
+    { "name": "get returns one note", "action": "my-service.get", "args": { "id": "n1" },
+      "expect": { "ok": true, "result_has": { "id": "n1", "title": "Invoice from ACME" } } },
+    { "name": "a note outside the grant isn't there", "action": "my-service.get", "args": { "id": "n1" },
+      "params": { "tags": ["home"] }, "expect": { "ok": false, "error": "failed" } }
+  ],
+  "events": [ { "type": "my-service.note.flagged", "version": 1, "ref": "n1", "meta": { "tag": "work" } } ],
+  "recheck": [
+    { "type": "my-service.note.flagged", "version": 1, "ref": "n1", "current": true },
+    { "type": "my-service.note.flagged", "version": 1, "ref": "n2", "current": false }
+  ]
+}

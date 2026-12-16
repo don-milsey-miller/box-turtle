@@ -27,9 +27,9 @@ in the dashboard may use normal capitalisation (e.g. "Changelog Writer").
 - Images become read-only VM disks. Don't rely on changing the image at run time.
 
 ## Extensions
-An extension adds tools or a connected service without changing Box Turtle's own code (ADR 0034). The contract is
-the manifest (`box-turtle-extension`, version 1). [Host interface](host-interface.md) has how it is installed,
-granted and delivered.
+An extension adds tools or a connected service without changing Box Turtle's own code. The whole contract, the
+templates and the contract tests are in [Extension format](extension-format.md); [Host interface](host-interface.md)
+has how the host installs, grants and delivers it. Every extension passes `scripts/extension-test.py`.
 - **Guest tools** run only inside the turtle. They need no credentials and use no private data.
   - The bundle is `guest/index.ts` (or a `guest/package.json` naming its Pi extension). Its default export receives
     Pi's `pi` object and calls `pi.registerTool`.
