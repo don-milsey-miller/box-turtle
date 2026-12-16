@@ -1266,24 +1266,36 @@ function backupAppHtml(a) {
     <div class="card-actions"><a class="button secondary" href="#settings">Backup settings</a>
       <button type="button" class="secondary gh-disconnect" data-app="backup">Disconnect</button>${msg}</div>`;
 }
+// The repository check with GitHub takes a few seconds: show the last answer at once (from this page, or central
+// command's last check, or with no check yet "Checking…"), then the new one
 async function refreshBackup() {
+  if (backup) renderBackup();
+  else { try { backup = await api('/api/backup?cached=1'); renderBackup(); } catch { /* the full answer follows */ } }
   try { backup = await api('/api/backup'); } catch (e) { backup = { app: { ok: false, error: e.message } }; }
+  renderBackup();
+}
+function renderBackup() {
+  const checking = !backup.app;   // this computer's own record only, no repository check yet
   const a = backup.app || {};
   const ready = a.state === 'ready';
-  const bad = a.ok === false || a.state === 'attention';
-  conn.backup = a.ok === false ? 'error' : ready ? 'connected' : bad || a.state === 'not_installed' ? 'action' : 'off';
-  $('#bk-detail').innerHTML = backupAppHtml(a);
-  renderConnections();
+  if (!checking) {
+    const bad = a.ok === false || a.state === 'attention';
+    conn.backup = a.ok === false ? 'error' : ready ? 'connected' : bad || a.state === 'not_installed' ? 'action' : 'off';
+    $('#bk-detail').innerHTML = backupAppHtml(a);
+    renderConnections();
+  }
   // Settings card
   const on = !!backup.enabled;
-  setBadge($('#bk-mode'), !on ? 'Off' : backup.error || !ready ? 'Action required' : 'On', !on ? '' : backup.error || !ready ? 'warn' : 'ok');
+  if (checking) setBadge($('#bk-mode'), on ? 'Checking…' : 'Off', '');
+  else setBadge($('#bk-mode'), !on ? 'Off' : backup.error || !ready ? 'Action required' : 'On', !on ? '' : backup.error || !ready ? 'warn' : 'ok');
   $('#bk-enabled').checked = on;
-  $('#bk-enabled').disabled = !on && !ready;
-  $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, GitHub, Backups'}</dd>
+  $('#bk-enabled').disabled = checking || (!on && !ready);
+  $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${checking ? 'checking…' : ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, GitHub, Backups'}</dd>
     <dt>Last backup</dt><dd>${backup.last_ok ? esc(when(backup.last_ok)) : 'none yet'}</dd>`;
   $('#bk-note').innerHTML = backup.error ? `<p class="note">The last backup failed${backup.last_try && !backup.busy ? ` (${esc(when(backup.last_try))})` : ''}: ${esc(backup.error)}</p>` : '';
-  $('#bk-now').hidden = $('#bk-restore').hidden = !ready;   // nothing to do until the repository is set up
-  $('#bk-now').disabled = !on || backup.busy;
+  $('#bk-now').hidden = $('#bk-restore').hidden = !ready && !checking;   // nothing to do until the repository is set up
+  $('#bk-now').disabled = $('#bk-restore').disabled = checking;
+  if (!checking) $('#bk-now').disabled = !on || backup.busy;
   $('#bk-undo').hidden = !backup.undo;
   if (backup.undo) $('#bk-undo').title = `Puts back what the restore of ${when(backup.undo)} replaced`;
 }

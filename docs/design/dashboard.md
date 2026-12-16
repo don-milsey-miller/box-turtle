@@ -285,7 +285,9 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Backups** (#14): Off/On/Needs attention; **Back up automatically** (daily if changed; disabled until the
   repository is ready, then on by default; turning it off is remembered until the backup app is disconnected); repository and last backup; the last failure, when and why; **Back up now**, **Restore…** (choose a
   version, Show what would change, then Restore this version: the button stays off until the shown preview matches
-  the choices), **Undo last restore**. The review lists **Model servers** (Added, with how many models and "without
+  the choices), **Undo last restore**. The card shows at once what central command last knew; the repository
+  check with GitHub (a few seconds) updates it. Before the first check it says Checking… and its controls wait.
+  The review lists **Model servers** (Added, with how many models and "without
   a key"; or how many models changed), and the default model and turtles' own models under Settings.
 - **Default model** (#44): the model for every turtle whose profile and turtle have no model of their own. One
   list (ChatGPT, or a model on a model server), **Save**, and a line saying it applies from each turtle's next task.
