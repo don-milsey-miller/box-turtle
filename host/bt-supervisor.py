@@ -15,13 +15,15 @@ Runs on the host as the user (systemd --user). It:
   python3 -I bt-supervisor.py run                 # run in the foreground (what the systemd unit does)
   python3 -I bt-supervisor.py call '{"op":"list"}' # talk to the control API from the host
   python3 -I bt-supervisor.py selftest            # boot a turtle, check the model answers and the network rules
+  python3 -I bt-supervisor.py ext install FOLDER [--approve]   # install or update an extension (ADR 0034)
+  python3 -I bt-supervisor.py ext list|enable ID|disable ID|remove ID
 
 Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016.
 """
 import asyncio, base64, collections, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, \
     socket, subprocess, sys, tempfile, threading, time, tty, fcntl
 
-API_VERSION = 2
+API_VERSION = 3   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BT_HOME = os.environ.get("BT_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "box-turtle")
@@ -42,6 +44,7 @@ RELAY = ("127.0.0.1", int(os.environ.get("BT_PORT", "8770")))
 BT_CRED = os.environ.get("BT_CRED") or os.path.join(HERE, "bt-cred.py")
 BT_GITHUB = os.environ.get("BT_GITHUB") or os.path.join(HERE, "bt-github.py")
 BT_INFERENCE = os.environ.get("BT_INFERENCE") or os.path.join(HERE, "bt-inference.py")
+BT_EXT = os.environ.get("BT_EXT") or os.path.join(HERE, "bt-ext.py")
 
 MB, GB = 1024 * 1024, 1024 * 1024 * 1024
 MGMT_MEM_MB, MGMT_VCPUS = 384, 2
@@ -76,6 +79,10 @@ MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_m
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 MSG_ID_RE = re.compile(r"^m-[0-9a-f]{12}$")
+CALL_RE = re.compile(r"^[0-9a-f]{12}$")
+# Capability calls (port 1032, ADR 0034 §6): the fixed set of error codes a turtle can get back
+CAP_ERRORS = ("not_granted", "disabled", "invalid_args", "approval_denied", "unavailable", "failed")
+CAP_LINE_MAX = 64 * MB   # the socket's read buffer: sized never to get in the way of a real request or answer, not a policy limit
 
 
 LOG_RING = collections.deque(maxlen=3000)   # recent log lines for the dashboard's diagnostics export
@@ -190,6 +197,7 @@ def load_module(name, path):
 btcred = load_module("btcred", BT_CRED)
 btgithub = load_module("btgithub", BT_GITHUB)
 btinf = load_module("btinf", BT_INFERENCE)
+btext = load_module("btext", BT_EXT)
 
 
 class Refused(Exception):
@@ -543,6 +551,10 @@ class Turtle:
         self.model_conn, self.model = None, None    # an OpenAI-compatible connection id and model (ADR 0033)
         self.model_wait = False                     # a model call is waiting for a free stream of its server
         self.probe_token = None                     # Check model: what the model must read back
+        # Capabilities (ADR 0034): the live grant table, action id -> {extension, permission, params}; the checked
+        # manifest of each granted extension as it was at launch (a running turtle keeps its release); the workflow
+        # run and step it works for, passed to the worker
+        self.grants, self.cap_ext, self.cap_run = {}, {}, None
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -567,7 +579,100 @@ class Turtle:
                 "started": self.started, "ended": self.ended, "profile": self.profile, "profile_name": self.profile_name,
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
                 "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
-                "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait}
+                "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait,
+                "capabilities": sorted(self.grants)}
+
+
+# ---------------- capabilities (ADR 0034) ----------------
+ACTION_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}\.[a-z][a-z0-9_]{0,40}$")
+RUN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def grant_table(caps, manifests=None):
+    """A turtle's grant table from the capabilities central command computed for it (profile ∩ step):
+    [{"extension", "permission"?, "params"?}]. manifests: the extensions to use ({id: checked manifest}, a running
+    turtle's own releases); None: the live releases, enabled ones only. Returns (grants {action id: {extension,
+    permission, params}}, {id: checked manifest}, skipped [text]). Something malformed raises ValueError; an
+    extension that isn't installed or enabled, or a permission it doesn't declare, is skipped (granted nothing)."""
+    if caps is None:
+        return {}, {}, []
+    if not isinstance(caps, list) or len(caps) > 200:
+        raise ValueError('a list of {"extension", "permission", "params"}')
+    grants, exts, skipped, seen = {}, {}, [], set()
+    for i, c in enumerate(caps):
+        if not isinstance(c, dict) or set(c) - {"extension", "permission", "params"}:
+            raise ValueError(f'[{i}]: {{"extension", "permission", "params"}} only')
+        eid, pid, params = c.get("extension"), c.get("permission"), c.get("params")
+        params = {} if params is None else params
+        if not isinstance(eid, str) or not btext.ID_RE.match(eid):
+            raise ValueError(f"[{i}]: bad extension id")
+        if pid is not None and (not isinstance(pid, str) or not ACTION_RE.match(pid) or not pid.startswith(eid + ".")):
+            raise ValueError(f"[{i}]: bad permission id")
+        if not isinstance(params, dict):
+            raise ValueError(f"[{i}]: params is an object")
+        if (eid, pid) in seen:
+            raise ValueError(f"{pid or eid} is listed twice")
+        seen.add((eid, pid))
+        ld = (btext.load(eid) if btext.enabled(eid) else None) if manifests is None else manifests.get(eid)
+        if ld is None:
+            skipped.append(eid + (f" ({pid})" if pid else ""))
+            continue
+        if pid is None:   # a guest tool: only whether its bundle is copied in (#80); it reaches nothing on the host
+            continue
+        perm = next((p for p in ld["manifest"].get("permissions") or [] if p["id"] == pid), None)
+        if perm is None:
+            skipped.append(f"{eid} ({pid})")
+            continue
+        btext.validate(params, btext.params_schema(perm), ld["refs"], f"{pid} params")
+        exts[eid] = ld
+        for a in ld["manifest"].get("actions") or []:
+            if a.get("permission") == pid:
+                grants[a["id"]] = {"extension": eid, "permission": pid, "params": params}
+    return grants, exts, skipped
+
+
+def params_narrower(old, new):
+    """Params only restrict (ADR 0034 §5): absent means not restricted. So new is at least as narrow as old when it
+    keeps every param old set, with the same value, or for a list a subset of it. It may add params old left unset."""
+    for k, v in old.items():
+        if k not in new:
+            return False
+        n = new[k]
+        if isinstance(v, list) and isinstance(n, list):
+            if not all(any(btext._same(x, y) for y in v) for x in n):
+                return False
+        elif not btext._same(v, n):
+            return False
+    return True
+
+
+def check_cap_run(r):
+    """The workflow run and step a turtle works for, passed to workers with each call (or None)."""
+    if r is None:
+        return None
+    if not isinstance(r, dict) or set(r) - {"id", "step"} or not isinstance(r.get("id"), str) or not RUN_RE.match(r["id"]) \
+            or type(r.get("step")) is not int or not 1 <= r["step"] <= 1000:
+        raise ValueError('capability_run: {"id": run id, "step": number}')
+    return {"id": r["id"], "step": r["step"]}
+
+
+def start_workers():
+    """At start: the workers of enabled services (their units have no install target, so they don't start alone)."""
+    try:
+        st_all = btext.state()
+    except (OSError, ValueError) as e:
+        log(f"extensions: can't read their state ({e}); no workers started")
+        return
+    for eid, st in st_all.items():
+        try:   # one broken extension never stops the supervisor from starting
+            ld = btext.load(eid)
+            if st.get("enabled") and ld and ld["manifest"]["kind"] == "service":
+                note = btext.write_unit(eid)
+                note = btext.unit_ctl("start", eid) or note
+                log(f"extension {eid} {ld['manifest']['release']}: worker {'started' if not note else 'not started: ' + note}")
+        except Exception as e:
+            log(f"extension {eid}: worker not started ({e!r})")
+
 
 
 class Supervisor:
@@ -824,7 +929,13 @@ class Supervisor:
                 settings, model_conn = pi_settings(profile.get("settings"))
             except ValueError as e:
                 return {"ok": False, "reason": "model" if "connection" in str(e) else None, "error": f"profile {e}"}
-            profile = {**profile, "github": gh or None, "pi_settings": settings, "model_conn": model_conn}
+            try:
+                grants, cap_ext, skipped = grant_table(profile.get("capabilities"))
+                cap_run = check_cap_run(profile.get("capability_run"))
+            except ValueError as e:
+                return {"ok": False, "error": f"capabilities: {e}"}
+            profile = {**profile, "github": gh or None, "pi_settings": settings, "model_conn": model_conn,
+                       "grants": grants, "cap_ext": cap_ext, "cap_run": cap_run, "cap_skipped": skipped}
         assignment = req.get("assignment")
         if assignment is not None:
             if inst is None or not isinstance(assignment, dict):
@@ -914,6 +1025,7 @@ class Supervisor:
                         fh.write(data)
             if profile is not None:
                 t.profile, t.profile_name = profile["id"], profile["name"]
+                t.grants, t.cap_ext, t.cap_run = profile["grants"], profile["cap_ext"], profile["cap_run"]
                 for k, fname in (("append_system", "APPEND_SYSTEM.md"), ("agents_md", "AGENTS.md")):
                     if (profile.get(k) or "").strip():
                         with open(os.path.join(sdir, fname), "w") as fh:
@@ -959,7 +1071,7 @@ class Supervisor:
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032)]
             seed_mb = 8 + 2 * sum(len(d) for _, d in decoded) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -1014,10 +1126,12 @@ class Supervisor:
                 handlers.append((1028, self.handle_task))         # the turtle reports on its task (bt-task)
             if t.task:
                 handlers.append((1030, self.handle_message))      # messages: within its workflow run (bt-message); Continue
+            if t.grants:
+                handlers.append((1032, self.handle_cap))          # its granted actions of connected services (ADR 0034)
         try:
             for port, h in handlers:
                 srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
-                                                      limit=64 * 1024)
+                                                      limit=CAP_LINE_MAX if port == 1032 else 64 * 1024)
                 os.chmod(t.vsock + f"_{port}", 0o600)
                 t.servers.append(srv)
             write_private(t.cfg, json.dumps(cfg))
@@ -1045,7 +1159,9 @@ class Supervisor:
         log(f"launched {tid} ({mode}, {turtle}, slot {slot}, {mem} MB"
             f"{', instance ' + iid if iid else ''}{', profile ' + t.profile if t.profile else ''}"
             f"{', task ' + t.task if t.task else ''})")
-        return {"ok": True, "id": tid, "slot": slot}
+        if profile and profile["cap_skipped"]:
+            log(f"{tid}: not granted at launch (not installed, disabled or unknown): {', '.join(profile['cap_skipped'])}")
+        return {"ok": True, "id": tid, "slot": slot, **({"capabilities_skipped": profile["cap_skipped"]} if profile and profile["cap_skipped"] else {})}
 
     async def boot_watchdog(self, t):
         await asyncio.sleep(BOOT_TIMEOUT_S)
@@ -1837,6 +1953,155 @@ class Supervisor:
         except btinf.InferenceError as e:
             return {"ok": False, "kind": e.kind, "error": str(e)}
 
+    # ---------------- capabilities (ADR 0034 §6) ----------------
+    async def handle_cap(self, t, reader, writer):
+        """A turtle's call to an action of a connected service. One JSON line each way:
+        {"call": 12 hex, "action": "<ext>.<name>", "args": {...}} -> {"ok": true, "result": {...}} or
+        {"ok": false, "error": <code>, "message": text}. Checked in this order, refusing at the first failure: the
+        turtle hasn't ended; the action is in its live grant table; the extension is still installed and enabled;
+        args match the action's input exactly. Then relayed to the extension's worker with the grant and turtle,
+        never credentials, and its answer is checked against the declared output before it is passed on.
+        Logged: action, turtle, run, outcome, size and time; never arguments or answers."""
+        t0, action, outcome, size = time.monotonic(), None, "malformed", 0
+
+        def refuse(code, msg):
+            nonlocal outcome
+            outcome = code
+            return {"ok": False, "error": code, "message": msg}
+        try:
+            if t.ended is not None:
+                return
+            try:
+                req = json.loads(await asyncio.wait_for(reader.readline(), 30))
+            except Exception:
+                req = None
+            if not isinstance(req, dict) or set(req) - {"call", "action", "args"} or not isinstance(req.get("call"), str) \
+                    or not CALL_RE.match(req["call"]) or not isinstance(req.get("action"), str):
+                resp = refuse("invalid_args", 'A request is one JSON line: {"call": 12 hex digits, "action": "<extension>.<name>", "args": {...}}.')
+            elif req["action"] not in t.grants:
+                action = req["action"] if ACTION_RE.match(req["action"]) else None
+                resp = refuse("not_granted", f"This turtle has no access to {action or 'that action'}." if t.grants else
+                              "This turtle has no access to any service's actions now.")
+            else:
+                action = req["action"]
+                g = t.grants[action]
+                eid = g["extension"]
+                ld = t.cap_ext[eid]
+                spec = next(a for a in ld["manifest"]["actions"] if a["id"] == action)
+                title = ld["manifest"]["title"]
+                if not btext.enabled(eid):
+                    resp = refuse("disabled", f"{title} is turned off in Box Turtle.")
+                else:
+                    try:
+                        btext.validate(req.get("args", {}), spec["input"], ld["refs"], "args")
+                        bad = None
+                    except ValueError as e:
+                        bad = str(e)
+                    if bad:
+                        resp = refuse("invalid_args", bad)
+                    else:
+                        resp, size = await self.cap_relay(t, eid, title, spec, ld, req, g)
+                        outcome = "ok" if resp["ok"] else resp["error"]
+            writer.write(json.dumps(resp).encode() + b"\n")
+            await writer.drain()
+        except Exception as e:
+            outcome = "error"
+            log(f"capability channel error ({t.id}): {type(e).__name__}")
+        finally:
+            writer.close()
+            if outcome != "malformed" or action:
+                run = f", run {t.cap_run['id']} step {t.cap_run['step']}" if t.cap_run else ""
+                log(f"{t.id}: {action or 'an action it was not granted'} -> {outcome} ({size} bytes, "
+                    f"{int((time.monotonic() - t0) * 1000)} ms{run})")
+
+    async def cap_relay(self, t, eid, title, spec, ld, req, g):
+        """Send one granted call to the extension's worker and check its answer. Returns (answer, answer bytes)."""
+        msg = {"call": req["call"], "action": spec["id"], "args": req.get("args", {}),
+               "grant": {"permission": g["permission"], "params": g["params"]},
+               "turtle": {"id": t.id, "name": t.profile_name}, "run": t.cap_run}
+        try:
+            r, w = await asyncio.open_unix_connection(btext.socket_path(eid), limit=CAP_LINE_MAX)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return {"ok": False, "error": "unavailable", "message": f"{title} isn't running on the host right now."}, 0
+        try:
+            w.write(json.dumps(msg).encode() + b"\n")
+            await w.drain()
+            line = await r.readline()
+        except (OSError, ValueError, asyncio.LimitOverrunError):
+            line = b""
+        finally:
+            w.close()
+        fail = {"ok": False, "error": "failed", "message": f"{title} gave an answer Box Turtle couldn't accept."}
+        try:
+            ans = json.loads(line)
+        except ValueError:
+            return fail, len(line)
+        if not isinstance(ans, dict) or not isinstance(ans.get("ok"), bool):
+            return fail, len(line)
+        if ans["ok"]:
+            if set(ans) - {"ok", "result"}:
+                return fail, len(line)
+            try:
+                btext.validate(ans.get("result"), spec["output"], ld["refs"], "result")
+            except ValueError:
+                return fail, len(line)
+            return {"ok": True, "result": ans["result"]}, len(line)
+        code, text = ans.get("error"), ans.get("message")
+        if code not in CAP_ERRORS or code == "approval_denied":
+            code = "failed"
+        if not isinstance(text, str) or not 0 < len(text) <= 2000 or btext.CONTROL_RE.search(text):
+            text = f"{title} couldn't do that."
+        return {"ok": False, "error": code, "message": text}, len(line)
+
+    def cap_grants(self, req):
+        """Narrow or clear a running turtle's grants at once: revocation. Anything wider is refused and nothing changes;
+        to add access, the turtle is relaunched. After a full revocation port 1032 stays open, answering not_granted."""
+        t = self.turtles.get(req.get("id") if isinstance(req.get("id"), str) else "")
+        if not t or t.ended is not None:
+            return {"ok": False, "error": "no running turtle with that id"}
+        if not isinstance(req.get("grants"), list):
+            return {"ok": False, "error": 'grants: a list of {"extension", "permission", "params"} ([] clears them)'}
+        try:
+            new, _, _ = grant_table(req["grants"], t.cap_ext)
+        except ValueError as e:
+            return {"ok": False, "error": f"grants: {e}"}
+        wider = sorted(a for a, g in new.items() if a not in t.grants or t.grants[a]["permission"] != g["permission"]
+                       or not params_narrower(t.grants[a]["params"], g["params"]))
+        if wider:
+            return {"ok": False, "error": f"cap_grants only narrows; widening needs a relaunch ({', '.join(wider[:10])})"}
+        removed = sorted(set(t.grants) - set(new))
+        changed = sorted(a for a in new if new[a]["params"] != t.grants[a]["params"])
+        t.grants = new
+        if removed or changed:
+            log(f"{t.id}: grants narrowed{': removed ' + ', '.join(removed) if removed else ''}"
+                f"{'; narrower params for ' + ', '.join(changed) if changed else ''}")
+        return {"ok": True, "capabilities": sorted(new)}
+
+    async def ext_control(self, op, req):
+        """Installed extensions for central command: list, enable or disable, remove. Installing is a host command."""
+        try:
+            if op == "ext_list":
+                exts = await asyncio.to_thread(btext.list_public)
+                for e in exts:
+                    e["turtles"] = [t.id for t in self.turtles.values() if t.ended is None
+                                    and any(g["extension"] == e["id"] for g in t.grants.values())]
+                return {"ok": True, "extensions": exts}
+            eid = req.get("id")
+            if not isinstance(eid, str) or not btext.ID_RE.match(eid):
+                return {"ok": False, "error": "bad extension id"}
+            if op == "ext_set":
+                if not isinstance(req.get("enabled"), bool):
+                    return {"ok": False, "error": "enabled: true or false"}
+                r = await asyncio.to_thread(btext.set_enabled, eid, req["enabled"])
+                log(f"extension {eid} {'enabled' if r['enabled'] else 'disabled'}{': ' + r['worker'] if r['worker'] else ''}")
+                return {"ok": True, **r}
+            r = await asyncio.to_thread(btext.remove, eid)
+            log(f"extension {eid} removed (its data and credentials folders are kept)")
+            return {"ok": True, **r}
+        except btext.ExtError as e:
+            return {"ok": False, "error": str(e)}
+
+
     async def handle_control(self, reader, writer):
         try:
             line = await asyncio.wait_for(reader.readline(), 30)
@@ -1947,6 +2212,10 @@ class Supervisor:
                 resp = await self.probe_model(req)
             elif op in ("conn_list", "conn_put", "conn_delete", "conn_discover"):   # model connections (ADR 0033)
                 resp = await self.connections(op, req)
+            elif op == "cap_grants":   # narrow or clear a running turtle's grants at once (revocation, ADR 0034 §6)
+                resp = self.cap_grants(req)
+            elif op in ("ext_list", "ext_set", "ext_remove"):   # installed extensions; installing is a host command
+                resp = await self.ext_control(op, req)
             elif op == "cred_status":
                 try:
                     resp = {"ok": True, **btcred.status_info(), "needs_attention": self.cred_problem}
@@ -2088,6 +2357,8 @@ class Supervisor:
         except BlockingIOError:
             sys.exit("bt-supervisor: another supervisor is already running")
         sweep_stale()
+        os.makedirs(btext.SOCK_DIR, mode=0o700, exist_ok=True)
+        await asyncio.to_thread(start_workers)
         self.cg = Cgroups()
         if not tap_slots():
             log("warning: no bt-tapN network devices; turtles cannot start. Run ./onboard.sh.")
@@ -2156,6 +2427,41 @@ def selftest_cli():
     sys.exit(0 if resp.get("ok") else 1)
 
 
+def ext_cli(args):
+    """Install and manage extensions from the host (ADR 0034; owner, 2026-12-16). Works on the host's files
+    directly, never through the control socket, so central command can't install anything."""
+    try:
+        if args[:1] == ["install"] and len(args) in (2, 3) and args[2:] in ([], ["--approve"]):
+            r = btext.install(args[1], approve=args[2:] == ["--approve"])
+            what = {"installed": "installed (disabled: enable it, then grant it to a profile)", "unchanged": "already installed",
+                    "updated": f"updated from {r.get('from')}"}[r["action"]]
+            print(f"{r['id']} {r['release']}: {what}")
+            for x in r.get("widening") or []:
+                print(f"  you approved: {x}")
+            if r.get("worker"):
+                print(f"  worker: {r['worker']}")
+        elif args == ["list"]:
+            exts = btext.list_public()
+            for e in exts:
+                print(f"{e['id']:<24} {e.get('release') or '?':<12} {e.get('kind', '?'):<8} {'enabled' if e['enabled'] else 'disabled':<9}"
+                      f"{' worker ' + e['worker'] if e.get('worker') else ''}{' ' + e['error'] if e.get('error') else ''}")
+            if not exts:
+                print("no extensions installed")
+        elif len(args) == 2 and args[0] in ("enable", "disable"):
+            r = btext.set_enabled(args[1], args[0] == "enable")
+            print(f"{r['id']}: {'enabled' if r['enabled'] else 'disabled'}{' (worker: ' + r['worker'] + ')' if r['worker'] else ''}")
+        elif len(args) == 2 and args[0] == "remove":
+            btext.remove(args[1])
+            print(f"{args[1]}: removed (its data and credentials folders are kept)")
+        else:
+            print("usage: bt-supervisor.py ext install FOLDER [--approve] | list | enable ID | disable ID | remove ID", file=sys.stderr)
+            return 2
+    except btext.ExtError as e:
+        print(f"bt-supervisor ext: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     if sys.argv[1:2] == ["run"]:
@@ -2164,6 +2470,8 @@ if __name__ == "__main__":
         call(sys.argv[2])
     elif sys.argv[1:] == ["selftest"]:
         selftest_cli()
+    elif sys.argv[1:2] == ["ext"]:
+        sys.exit(ext_cli(sys.argv[2:]))
     else:
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         sys.exit(2)

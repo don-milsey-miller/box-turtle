@@ -215,6 +215,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   backup or restore the host checks that it is installed on exactly one repository, that the repository is private,
   belongs to your account and that the turtle app is not installed on it; turtles are never given a token for it.
   Current.
+- **Extensions** (ADR 0034, #70): tools and connected services added without new core code. An extension declares
+  its actions and permissions in a manifest; the owner installs it on the host with a command, enables it, and
+  grants its permissions to profiles. A connected service runs as its own worker process on the host, with its own
+  data and credentials folders; a turtle reaches its granted actions only through a channel where the host checks
+  every call and every argument, and the supervisor never runs extension code. Installing, enabling and granting are
+  separate steps; none implies another. Host side current (tested without VMs); granting from profiles and
+  workflows, the dashboard, guest tools and triggers planned (#79–#83).
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation
@@ -223,6 +230,9 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   can't reach the supervisor's management requests.
 - A turtle can read its own access tokens, and code it runs could misuse them until they expire. Grant only what
   the job needs.
+- Extension grants are different: they are checked by the host on every call, so narrowing or revoking them, or
+  disabling the extension, refuses a running turtle's next call at once. GitHub tokens still last until the turtle
+  stops or they expire.
 - Onboarding's self-test checks the network rules on each computer. Release validation (#13) tested from inside
   turtles on the reference machine: the host on every address and port it listens on, the local network, cloud
   metadata addresses and other turtles were unreachable; only the VM's own host channels answered; no refresh token

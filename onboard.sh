@@ -184,7 +184,7 @@ bash "$ROOT/scripts/build-image.sh" central $REBUILD
 step "5/7 Host supervisor service"
 mkdir -p "$BT_HOME/host" "$UNIT_DIR"
 changed=
-for f in bt-supervisor.py bt-cred.py bt-github.py bt-inference.py; do
+for f in bt-supervisor.py bt-cred.py bt-github.py bt-inference.py bt-ext.py; do
   cmp -s "$ROOT/host/$f" "$BT_HOME/host/$f" || { install -m 600 "$ROOT/host/$f" "$BT_HOME/host/$f"; changed=1; }
 done
 install -m 644 "$ROOT/images/central/app/public/favicon-64.png" "$BT_HOME/host/icon.png"   # desktop notifications
