@@ -132,6 +132,16 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Restore says a file "doesn't match the backup's manifest" | That version was changed or damaged in the repository. Choose another version |
 | A profile can't list a repository: "… is your Box Turtle backup repository" | By design: turtles never get access to your backups |
 
+## Extensions
+| Problem | Fix |
+|---|---|
+| A connected service says **Error** or **Action required** on Connections | Its worker failed or isn't running. **Disable**, then **Enable** it to start it again. Its log: `journalctl --user-unit bt-ext-<id>` |
+| An extension isn't listed anywhere | It isn't installed. Install it on this computer: `python3 -I ~/.local/share/box-turtle/host/bt-supervisor.py ext install FOLDER`, then enable it (Settings → Tools for a tool, Connections for a service) |
+| A profile says "needs <extension>" | The profile grants something this computer doesn't have. Install and enable the extension, or untick the grant in the profile's Extensions |
+| A turtle can't use a tool or service its profile grants | Check it is enabled. A grant applies from the turtle's next start; a disabled extension refuses calls at once |
+| An automatic run was "Skipped: it needs the extension …" | That extension was disabled or removed when the run reached the front of the line. Enable it; the next event queues a new run |
+| Saving a profile says a limit "isn't a limit … has" or "should be …" | The extension doesn't have that limit, or it is the wrong kind (a list, a whole number). Fix it in the profile's Extensions |
+
 ## Starting over
 ```bash
 ./onboard.sh --remove           # keeps profiles, history and sign-ins

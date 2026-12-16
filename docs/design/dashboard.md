@@ -84,8 +84,17 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 ### Profile editor
 - **Basic:** name, role in one line, responsibilities, instructions (added to Pi's own), connections (ChatGPT always;
   GitHub repositories with read only or read and write).
-- **Approval:** widening access (a new repository, read to write) shows what it allows and needs an explicit
-  "I approve this access" before saving. Turtles can never widen their own access.
+- **Extensions** (#82, ADR 0034): under Connections, a tick box per installed guest tool ("a tool that runs inside the
+  turtle") and per permission of each connected service, in the extension's own words. A ticked permission that
+  declares limits shows a field per limit (a list as comma-separated words, a number, yes/no/any; empty means not
+  limited). A disabled extension says "(disabled: turtles get it once it is enabled)". A grant this computer can't
+  show (the extension isn't installed, or no longer has that permission) stays ticked with "needs <extension>" and is
+  kept unless unticked. The profile list's Access column names a profile's extensions, with "needs <extension>" or
+  "(disabled)".
+- **Approval:** widening access (a new repository, read to write, a new extension permission or tool, or a wider or
+  dropped limit) shows what it allows and needs an explicit "I approve this access" before saving. A narrower limit
+  (a shorter list, a limit added) needs none; a changed number does, as Box Turtle can't tell which way it narrows.
+  Turtles can never widen their own access.
 - **Lock main:** for each repository with write access, whether main is locked (only merges you approve can update
   it) and a **Lock main** button; if merging isn't set up, a link to Connections; for a private repository on
   GitHub Free, that GitHub can't lock it.
@@ -255,11 +264,25 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   result. The panel says it uses a turtle slot for up to 3 minutes and a little of a hosted service's quota, and that
   it tests whether Pi can work with the model, not how good the model is. Model lists elsewhere mark a model that
   failed its check ("failed Check model"); it can still be chosen.
+- **Extensions** (#82, ADR 0034 §4): a card per installed connected service, under Model servers: its name, id and
+  release, description, status, worker (Running, Starting, Not running, Failed, or Stopped when disabled), the
+  profiles granted it, the turtles using it now, its triggers, a folded **Permissions and what they allow** (each
+  permission with its actions: reads or changes things, asks you each time), and a folded **Update** saying it is a
+  command on this computer (an update that gives turtles more asks for approval there). **Enable** / **Disable** and
+  **Remove…**. Status: Connected (enabled, worker running), Checking (starting), Action required (enabled, worker not
+  running), Error (worker failed, or its files can't be read; says how to restart it and where its log is) and
+  **Disabled** (turned off: turtles can't use it and automatic runs that need it are skipped). Search finds a card by
+  its name, id or permissions. Installing is a host command, so services never appear in Add more connections.
+- **Remove…** (a dialog, from a card or from Settings → Tools): says what happens (disabled, files deleted, access
+  taken from the named profiles, so installing it again grants nothing until approved again). For a connected service:
+  **Keep** its data and credentials on this computer (the default; installing it again picks them up) or **Forget**
+  them. Cancel and Escape return focus to Remove…; after removing, focus goes to the page heading.
 - The ChatGPT card's **Used by** counts what uses ChatGPT: the default, profiles, turtles.
 - **Add more connections** and the catalog list only connections Box Turtle supports. No placeholders for services it
   doesn't support.
 - **Status words**, the same everywhere (and on Overview): Connected (green), Not set up (grey), Action required
-  (amber), Error (red), Checking. Always text plus an icon, never colour alone.
+  (amber), Error (red), Checking, and Disabled (grey, a pause icon) for an extension turned off. Always text plus an
+  icon, never colour alone.
 - Secrets are never shown.
 
 ### Activity
@@ -292,6 +315,11 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Default model** (#44): the model for every turtle whose profile and turtle have no model of their own. One
   list (ChatGPT, or a model on a model server), **Save**, and a line saying it applies from each turtle's next task.
   Starts as ChatGPT, automatic.
+- **Tools** (#82, ADR 0034 §4): the installed guest tools (they run inside a turtle and reach nothing on this
+  computer): name, id, release, description, the profiles that use them, the turtles that have them, what they can
+  do, status Enabled or Disabled, **Enable** / **Disable** and **Remove…**. Disabled: new turtles don't get it; a
+  turtle that already has it keeps it until it stops. A folded **Install or update a tool** gives the host command
+  (installing never goes through the dashboard; a new tool starts disabled; `./onboard.sh` installs Box Turtle's own).
 - **Dashboard access**, **About this installation** (versions, self-test, diagnostics).
 
 ## Tasks and hand-offs

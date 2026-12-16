@@ -62,10 +62,11 @@ const q = {
                     substr(answer, 1, 300) AS answer FROM runs ORDER BY created DESC LIMIT 200`),
   get: db.prepare('SELECT id, turtle, mode, task, status, created, finished, exit_code, answer, console, files_list, note FROM runs WHERE id = ?'),
   tar: db.prepare('SELECT files_tar FROM runs WHERE id = ?'),
-  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools,
+  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools, p.capabilities,
       (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
+  profCaps: db.prepare('UPDATE profiles SET capabilities = ?, updated = ? WHERE id = ?'),
   profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
     agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted, capabilities)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -247,7 +248,8 @@ setInterval(() => T.collectReports().catch(() => {}), 3000);
 setInterval(() => T.collectCalls().catch(() => {}), 3000);
 setInterval(() => T.drain().catch(() => {}), 10000);
 // Workflows (#10, ADR 0022): runs reserve turtles, carry hand-offs, and deliver messages between their turtles
-const W = require('./workflows.js')({ db, sup, P, q, T, ev: E.ev });
+const X = require('./extensions.js')({ sup, P, q, T, ev: E.ev });
+const W = require('./workflows.js')({ db, sup, P, q, T, ev: E.ev, extEnabled: () => X.enabledIds() });
 T.setWorkflows(W);
 setInterval(() => W.collectMessages().catch((e) => console.log(`BT-MGMT: messages: ${e.message}`)), 3000);
 setInterval(() => W.tick().catch((e) => console.log(`BT-MGMT: workflow runs: ${e.message}`)), 5000);
@@ -319,6 +321,7 @@ const STATIC = {
   '/canvas.js': ['canvas.js', 'text/javascript'],
   '/workflows-ui.js': ['workflows-ui.js', 'text/javascript'],
   '/models-ui.js': ['models-ui.js', 'text/javascript'],
+  '/extensions-ui.js': ['extensions-ui.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
   '/logo.png': ['logo.png', 'image/png'],
   '/favicon-32.png': ['favicon-32.png', 'image/png'],
@@ -506,6 +509,14 @@ const server = http.createServer(async (req, res) => {
         openai_models: list.models || [], openai_used_by: M.usersOf(M.BUILTIN) });
     }
     if (req.method === 'POST' && url.pathname === '/api/models/default') return send(res, 200, { ok: true, default: M.describe(M.setDefault(await readJson(req))) });
+    // ----- extensions (ADR 0034 §4, #82): installing is a host command; here they are listed, turned on or off, removed
+    if (req.method === 'GET' && url.pathname === '/api/extensions') return send(res, 200, { ok: true, extensions: await X.list() });
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})$/))) {
+      return send(res, 200, await X.setEnabled(m[1], (await readJson(req)).enabled));
+    }
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})\/remove$/))) {
+      return send(res, 200, await X.remove(m[1], (await readJson(req)).forget === true));
+    }
     if (req.method === 'POST' && url.pathname === '/api/connections') return send(res, 200, { ok: true, connection: await M.put(await readJson(req)) });
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/connections\/(c-[0-9a-f]{8})(\/[a-z-]+)$/))) {
       const id = m[1], sub = m[2], b = await readJson(req);
@@ -543,9 +554,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all() });
     if (req.method === 'POST' && url.pathname === '/api/profiles') {
       const b = await readJson(req);
-      // The editor doesn't send capabilities yet (#82): a save without them keeps the profile's own
+      // A save without capabilities (an older page) keeps the profile's own
       const keep = b.id && b.capabilities === undefined ? q.profGet.get(b.id) : null;
       const p = P.check(keep ? { ...b, capabilities: keep.capabilities } : b);
+      if (!keep) await X.checkGrants(p.capabilities);
       refuseBackupRepo(p);
       if (p.model_conn && p.model_conn !== M.BUILTIN) M.checkSel({ conn: p.model_conn, model: p.model }, true);
       const now = Date.now();
@@ -753,7 +765,7 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { ok: false, error: 'not found' });
   } catch (e) {
-    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError || e instanceof B.BackupError || e instanceof M.ModelError ? e.status : 502;
+    const status = e instanceof P.InputError ? 400 : e instanceof T.TurtleError || e instanceof B.BackupError || e instanceof M.ModelError || e instanceof X.ExtError ? e.status : 502;
     return send(res, status, { ok: false, error: String(e.message || e) });
   }
 });

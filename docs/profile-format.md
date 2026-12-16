@@ -83,8 +83,11 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
   sees is only a convenience. Narrowing a profile's capabilities, turning the extension off or removing it refuses a
   running turtle's next call at once; wider grants apply from its next start.
 - Box Turtle writes version 3 only when the profile has capabilities.
-- Planned: the dashboard's profile editor shows and edits capabilities (#82); today they come from files and the API,
-  and saving a profile in the editor keeps them.
+- The profile editor shows them under **Extensions** (#82): a tick box per installed guest tool and per permission of
+  a connected service, with a field per limit (param) the permission declares. Saving checks each limit against what
+  the extension declares (an unknown limit, or one of the wrong kind, is refused). A grant for an extension that isn't
+  installed, or a permission it doesn't declare, is kept as it is and marked "needs <extension>"; the profile list says
+  so too. A save from an older page that sends no capabilities keeps the profile's own.
 
 ## What a turtle receives
 Box Turtle assembles the turtle's instructions (added to Pi's own system prompt) from `name`, `role`,

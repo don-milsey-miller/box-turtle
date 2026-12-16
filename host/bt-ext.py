@@ -590,8 +590,9 @@ def set_enabled(eid, on):
     return {"id": eid, "enabled": bool(on), "worker": note}
 
 
-def remove(eid):
-    """Disable, then drop the snapshot and the worker's unit. Its data and credentials folders are kept."""
+def remove(eid, forget=False):
+    """Disable, then drop the snapshot and the worker's unit. Its data and credentials folders are kept unless forget
+    (the owner's "Forget data"): then both go too. The data folder is deleted only if it carries the extension mark."""
     if eid not in state():
         raise ExtError(f"{eid} is not installed")
     set_enabled(eid, False)
@@ -607,7 +608,17 @@ def remove(eid):
     if os.path.exists(unit):
         os.unlink(unit)
         unit_ctl("daemon-reload", None)
-    return {"id": eid, "removed": True}
+    forgot = False
+    if forget:
+        data = os.path.join(BT_HOME, eid)
+        if os.path.exists(os.path.join(data, MARK)):
+            shutil.rmtree(data, ignore_errors=True)
+            forgot = True
+        cred = os.path.join(CRED_HOME, eid)
+        if os.path.isdir(cred):
+            shutil.rmtree(cred, ignore_errors=True)
+            forgot = True
+    return {"id": eid, "removed": True, "forgot": forgot}
 
 
 # ---------------- workers: systemd --user units ----------------
