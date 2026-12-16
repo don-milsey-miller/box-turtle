@@ -244,6 +244,7 @@ async function notifyOwner(row, force = false) {
 }
 E.onEvent((row) => { if (row.level === 'attention') notifyOwner(row).catch(() => {}); });
 setInterval(() => T.collectReports().catch(() => {}), 3000);
+setInterval(() => T.collectCalls().catch(() => {}), 3000);
 setInterval(() => T.drain().catch(() => {}), 10000);
 // Workflows (#10, ADR 0022): runs reserve turtles, carry hand-offs, and deliver messages between their turtles
 const W = require('./workflows.js')({ db, sup, P, q, T, ev: E.ev });
