@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const FORMAT = 'box-turtle-profile';
-const FORMAT_VERSION = 2;          // 2: "model" may name a model server (#44); a file is written as version 1 when it doesn't
-const READS = [1, 2];
+const FORMAT_VERSION = 3;          // 2: "model" may name a model server (#44); 3: "capabilities" (ADR 0034). Written at the lowest version that holds it
+const READS = [1, 2, 3];
 const MAX_TEXT = 100000;
 const MAX_ROLE = 200;
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -19,6 +19,9 @@ const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;       // ids on an
 const CONN_RE = /^c-[0-9a-f]{8}$/;
 const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const FILE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+const EXT_RE = /^[a-z][a-z0-9-]{1,30}$/;                            // an extension's id (ADR 0034)
+const PERM_RE = /^[a-z][a-z0-9-]{1,30}\.[a-z][a-z0-9_]{0,40}$/;     // "<extension>.<name>"
+const MAX_CAPS = 50;
 const EXAMPLES_DIR = path.join(__dirname, 'examples');
 // Something wrong with what the person (or an imported file) gave: answered with HTTP 400 and the message
 class InputError extends Error {}
@@ -26,7 +29,8 @@ class InputError extends Error {}
 function migrate(db) {
   const cols = () => db.prepare('PRAGMA table_info(profiles)').all().map((c) => c.name);
   for (const col of ['role TEXT', 'responsibilities TEXT', 'instructions TEXT', 'info_sources TEXT', 'model TEXT',
-    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT', 'model_conn TEXT', 'model_wanted TEXT']) {
+    'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT', 'model_conn TEXT', 'model_wanted TEXT',
+    'capabilities TEXT']) {
     if (!cols().includes(col.split(' ')[0])) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
   }
   // #44 (ADR 0033): a profile that named a ChatGPT model keeps it as its own choice; the others use the default
@@ -61,6 +65,59 @@ function modelByRef(r) {
   }
   if (!MODEL_ID_RE.test(id)) throw new InputError(`Model: the id of a model on ${name}, as the server names it (up to 200 characters).`);
   return conn ? { model_conn: conn, model: id, model_wanted: null } : { model_conn: null, model: '', model_wanted: JSON.stringify({ connection: name, id }) };
+}
+
+// ---------- capabilities (ADR 0034) ----------
+// A profile grants extensions' permissions: [{extension, permission?, params?}]. A guest tool (no permission) only
+// decides whether its bundle is copied into the turtle. Params only restrict: absent means not restricted. Central
+// command checks the shape; the host checks params against the extension's manifest at launch.
+const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
+  ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+const sameJson = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+const capKey = (c) => `${c.extension}|${c.permission || ''}`;
+function checkCaps(v, where = 'Capabilities') {
+  if (v == null || v === '') return [];
+  if (typeof v === 'string') {   // a stored row
+    try { v = JSON.parse(v); } catch { throw new InputError(`${where}: not valid JSON.`); }
+  }
+  if (!Array.isArray(v)) throw new InputError(`${where}: a list of {"extension", "permission", "params"}.`);
+  if (v.length > MAX_CAPS) throw new InputError(`${where}: at most ${MAX_CAPS}.`);
+  const out = [], seen = new Set();
+  for (const c of v) {
+    onlyKeys(c, ['extension', 'permission', 'params'], where);
+    if (typeof c.extension !== 'string' || !EXT_RE.test(c.extension)) throw new InputError(`${where}: "${String(c.extension).slice(0, 40)}" is not an extension id (lowercase letters, digits and -).`);
+    if (c.permission != null && (typeof c.permission !== 'string' || !PERM_RE.test(c.permission) || !c.permission.startsWith(c.extension + '.'))) {
+      throw new InputError(`${where}: "${String(c.permission).slice(0, 80)}" is not a permission of ${c.extension} ("${c.extension}.<name>").`);
+    }
+    if (c.params != null && (typeof c.params !== 'object' || Array.isArray(c.params))) throw new InputError(`${where}: params of ${c.permission || c.extension} is an object.`);
+    if (c.params != null && c.permission == null) throw new InputError(`${where}: params need a permission.`);
+    const clean = { extension: c.extension, ...(c.permission ? { permission: c.permission } : {}),
+      ...(c.params && Object.keys(c.params).length ? { params: canon(c.params) } : {}) };
+    if (seen.has(capKey(clean))) throw new InputError(`${where}: ${clean.permission || clean.extension} is listed twice.`);
+    seen.add(capKey(clean));
+    out.push(clean);
+  }
+  return out.sort((a, b) => (capKey(a) < capKey(b) ? -1 : 1));
+}
+const capsOf = (row) => { try { return checkCaps(row && row.capabilities); } catch { return []; } };
+// new is at least as narrow as old: it keeps every param old set, with the same value (a list: a subset of it)
+function paramsNarrower(old = {}, nw = {}) {
+  return Object.entries(old || {}).every(([k, v]) => {
+    const n = (nw || {})[k];
+    if (n === undefined) return false;
+    if (Array.isArray(v) && Array.isArray(n)) return n.every((x) => v.some((y) => sameJson(x, y)));
+    return sameJson(v, n);
+  });
+}
+const covers = (wide, c) => wide.some((w) => capKey(w) === capKey(c) && paramsNarrower(w.params, c.params));
+// What of caps the ceiling doesn't cover (new grants, or params widened or dropped)
+const capsWider = (ceiling, caps) => caps.filter((c) => !covers(ceiling, c));
+// A step's capabilities within its profile's (null: all of the profile's); anything not covered is left out
+const intersectCaps = (profile, step) => (step == null ? profile : step.filter((c) => covers(profile, c)));
+function capText(c) {
+  if (!c.permission) return `the ${c.extension} tool (it runs inside the turtle)`;
+  const lim = Object.entries(c.params || {}).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join('; ');
+  return `${c.permission} from the ${c.extension} extension${lim ? ` (limited to ${lim})` : ''}`;
 }
 
 // Validate a profile as sent by the editor or an import. Returns the clean fields.
@@ -100,29 +157,34 @@ function check(b) {
     info_sources: text(b.info_sources, MAX_TEXT, 'Where to find information'),
     agents_md: text(b.agents_md, MAX_TEXT, 'AGENTS.md'),
     github_repos: repos, github_access: repos.length ? (b.github_access === 'read' ? 'read' : 'write') : '',
+    capabilities: checkCaps(b.capabilities),
   };
 }
 
 const reposOf = (row) => (row && row.github_repos ? row.github_repos.split('\n').filter(Boolean) : []);
 
-// What a change would add: repositories not granted before, or read → write. Anything here needs the owner's approval.
+// What a change would add: repositories not granted before, read → write, or capabilities (new, or wider params).
+// Anything here needs the owner's approval.
 function expansion(oldRow, p) {
   const before = new Set(reposOf(oldRow));
   const added = p.github_repos.filter((r) => !before.has(r));
   const toWrite = p.github_access === 'write' && (!oldRow || oldRow.github_access !== 'write') ? p.github_repos.filter((r) => before.has(r)) : [];
   const writeNew = p.github_access === 'write' ? added : [];
-  return { added, toWrite, writeNew, any: added.length > 0 || toWrite.length > 0 };
+  const caps = capsWider(capsOf(oldRow), p.capabilities || []);
+  return { added, toWrite, writeNew, caps, any: added.length > 0 || toWrite.length > 0 || caps.length > 0 };
 }
 
 function describeExpansion(e, access) {
   const parts = [];
   if (e.added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to ${e.added.join(', ')}`);
   if (e.toWrite.length) parts.push(`write access (push branches, open pull requests) to ${e.toWrite.join(', ')}`);
+  const github = parts.length > 0;
+  if (e.caps && e.caps.length) parts.push(e.caps.map(capText).join(', '));
   // #13: write tokens can merge through GitHub's API; say so instead of promising they can't
-  const note = access === 'write' || e.toWrite.length
-    ? 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
-    : "Read only: they can't change anything there.";
-  return `This gives turtles from this profile ${parts.join(' and ')}. ${note}`;
+  const note = !github ? '' : access === 'write' || e.toWrite.length
+    ? ' They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
+    : " Read only: they can't change anything there.";
+  return `This gives turtles from this profile ${parts.join(' and ')}.${note}`;
 }
 
 // The instructions added to Pi's system prompt (APPEND_SYSTEM.md). Fresh context per task (D9); D6 rules.
@@ -223,13 +285,15 @@ function modelForFile(row) {
 function toExport(row, files) {
   const s = settingsOf(row);
   const model = modelForFile(row);
+  const caps = capsOf(row);
   return {
-    format: FORMAT, version: typeof model === 'object' ? 2 : 1,
+    format: FORMAT, version: caps.length ? 3 : typeof model === 'object' ? 2 : 1,
     profile: {
       name: row.name, role: row.role || '', responsibilities: row.responsibilities || '', instructions: row.instructions || '',
       info_sources: row.info_sources || '', agents_md: row.agents_md || '',
       model, thinking: s.thinking, tools: s.tools, mem_mb: row.mem_mb || DEFAULT_MEM, workspace_gb: row.workspace_gb || DEFAULT_WORKSPACE_GB,
       github: { repos: reposOf(row), access: row.github_access || '' },
+      ...(caps.length ? { capabilities: caps } : {}),
       files: files.map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') })),
     },
   };
@@ -238,7 +302,7 @@ function toExport(row, files) {
 // Every field a file may contain. Anything else is refused by name, so a file can't carry settings Box Turtle
 // doesn't define (its own rules, approvals, "example" status): those stay with Box Turtle and the person.
 const PROFILE_KEYS = ['name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'model', 'thinking',
-  'tools', 'mem_mb', 'workspace_gb', 'github', 'files'];
+  'tools', 'mem_mb', 'workspace_gb', 'github', 'capabilities', 'files'];
 function onlyKeys(o, allowed, where) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new InputError(`${where}: expected an object.`);
   const extra = Object.keys(o).filter((k) => !allowed.includes(k));
@@ -247,7 +311,7 @@ function onlyKeys(o, allowed, where) {
 
 function parseExport(d) {
   if (!d || typeof d !== 'object' || d.format !== FORMAT) throw new InputError(`Not a Box Turtle profile (expected "format": "${FORMAT}").`);
-  if (!READS.includes(d.version)) throw new InputError(`Unsupported profile version ${d.version} (this Box Turtle reads versions ${READS.join(' and ')}).`);
+  if (!READS.includes(d.version)) throw new InputError(`Unsupported profile version ${d.version} (this Box Turtle reads versions ${READS.join(', ')}).`);
   onlyKeys(d, ['format', 'version', 'profile'], 'Profile file');
   return parseProfile(d.profile, 'Profile', d.version);
 }
@@ -262,7 +326,9 @@ function parseProfile(p, where, version = 1) {
     if (version < 2) throw new InputError(`${where}: "model" names a model server, which needs profile format version 2.`);
     ref = p.model;
   } else if (p.model != null && typeof p.model !== 'string') throw new InputError(`${where}: "model" must be text or {"connection", "id"}.`);
-  const fields = check({ ...p, model: ref ? '' : p.model, model_ref: ref, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access });
+  if (p.capabilities != null && version < 3) throw new InputError(`${where}: "capabilities" needs profile format version 3.`);
+  const fields = check({ ...p, model: ref ? '' : p.model, model_ref: ref, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access,
+    capabilities: p.capabilities == null ? [] : p.capabilities });
   const files = [];
   let total = 0;
   for (const f of Array.isArray(p.files) ? p.files : []) {
@@ -277,5 +343,5 @@ function parseProfile(p, where, version = 1) {
   return { fields, files };
 }
 
-module.exports = { InputError, migrate, check, parseProfile, useModelNames, modelForFile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
+module.exports = { InputError, migrate, check, parseProfile, checkCaps, capsOf, paramsNarrower, capsWider, intersectCaps, capText, capKey, useModelNames, modelForFile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
   reposOf, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };

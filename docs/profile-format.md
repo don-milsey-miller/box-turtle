@@ -1,4 +1,4 @@
-# Profile file format (versions 1 and 2)
+# Profile file format (versions 1, 2 and 3)
 
 A **profile** describes one turtle role. The dashboard can **export** a profile to a file and **import** one, so an AI
 coding agent (or a person) can draft a profile as a file. Examples: [`images/central/app/examples/`](../images/central/app/examples/)
@@ -28,7 +28,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 
 | Field | Rules | Becomes |
 |---|---|---|
-| `format`, `version` | Exactly `"box-turtle-profile"` and `1` or `2`. Other versions are refused. Version 2 only adds a `model` that names a model server | |
+| `format`, `version` | Exactly `"box-turtle-profile"` and `1`, `2` or `3`. Other versions are refused. Version 2 only adds a `model` that names a model server; version 3 adds `capabilities` | |
 | `name` | 1–60 characters, unique (an import gets " (2)" added if taken) | Profile name |
 | `role` | One line, up to 200 characters | First lines of the turtle's instructions |
 | `responsibilities`, `instructions`, `info_sources` | Text, up to 100,000 characters each | Sections of the turtle's instructions |
@@ -39,6 +39,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 | `mem_mb` | 128–4096; a turtle starts only within the host's limit (2048 by default) | Turtle memory |
 | `workspace_gb` | 1–50 | Workspace size when it is first created |
 | `github.repos`, `github.access` | Up to 20 `owner/name` of the connected GitHub account; `read` or `write` | Repositories cloned into `/work`, 1-hour passes |
+| `capabilities` | Version 3. Up to 50 of `{"extension", "permission", "params"}` (see below) | Extensions' actions its turtles may call, checked by the host on every call |
 | `files` | Up to 50, 10 MB total; names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}` | `/work/inputs` at every start |
 
 ## A model on a model server (version 2)
@@ -55,6 +56,32 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
   that model on the Connections page, or choose another model for the profile. Once the server exists the profile
   uses it, even if you later rename the server.
 
+## Capabilities (version 3)
+```json
+"capabilities": [
+  { "extension": "gmail", "permission": "gmail.read_released", "params": { "labels": ["inbox"] } },
+  { "extension": "json-check" }
+]
+```
+- An **extension** adds tools or a connected service to Box Turtle (ADR 0034). The owner installs it on this computer
+  and turns it on; a profile then grants its permissions. Installing, turning on and granting are separate: an
+  installed extension gives no turtle anything until a profile grants it.
+- `extension` is the extension's id. `permission` is one of the permissions it declares (`"<extension>.<name>"`);
+  the turtle may call every action of the extension that needs that permission. A guest tool (one that runs inside
+  the turtle, with no access to anything on the host) is listed by `extension` alone.
+- `params` (optional) **only restrict** a permission, with the names and types the extension declares: a label
+  list, a date window. A param left out means not restricted. Narrower means: every param kept, with the same value,
+  or for a list a subset of it; adding a param is narrower. Box Turtle can't tell which way a number narrows, so a
+  changed number counts as new access.
+- A file names extensions and permissions, never anything of this computer's. A grant for an extension that isn't
+  installed or turned on here is kept but grants nothing until it is.
+- The host checks each call against the turtle's grants and the action's declared arguments; the tool the model
+  sees is only a convenience. Narrowing a profile's capabilities, turning the extension off or removing it refuses a
+  running turtle's next call at once; wider grants apply from its next start.
+- Box Turtle writes version 3 only when the profile has capabilities.
+- Planned: the dashboard's profile editor shows and edits capabilities (#82); today they come from files and the API,
+  and saving a profile in the editor keeps them.
+
 ## What a turtle receives
 Box Turtle assembles the turtle's instructions (added to Pi's own system prompt) from `name`, `role`,
 `responsibilities`, `instructions` and `info_sources`, followed by fixed **Box Turtle rules**: each task starts with
@@ -67,9 +94,10 @@ Box Turtle's own rules, approvals and settings can't be set by a file. Exported 
 also travel inside a [workflow file](workflow-format.md).
 
 ## Access needs the owner's approval
-Importing a profile that lists GitHub repositories, and any edit that adds a repository or changes read to write,
-asks the owner to approve that access. A file can't grant itself access. Duplicating a profile doesn't copy its
-GitHub access.
+Importing a profile that lists GitHub repositories or capabilities, any edit that adds a repository, changes read to
+write, adds a capability or widens its params, and restoring a backup that would do any of these, asks the owner to
+approve that access. A file can't grant itself access. Duplicating a profile doesn't copy its GitHub access or
+capabilities.
 
 ## Writing a good profile (for AI agents)
 - One job. If it needs two jobs, make two profiles.

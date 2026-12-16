@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   }
   // priority (#25, ADR 0030): 0 = started by the person, 1 = for an automatic run; the person's work starts first
   if (!db.prepare('PRAGMA table_info(launch_queue)').all().some((c) => c.name === 'priority')) db.exec('ALTER TABLE launch_queue ADD COLUMN priority INTEGER DEFAULT 0');
+  // The capabilities each running VM was launched with, and its step's narrowing (null: none), so a profile edit can
+  // narrow a running turtle at once (ADR 0034 §6). Kept in the database so it survives a restart of central command.
+  db.exec('CREATE TABLE IF NOT EXISTS vm_caps (vm TEXT PRIMARY KEY, profile_id TEXT NOT NULL, step_caps TEXT, launched TEXT NOT NULL, created INTEGER)');
   let W = null;   // workflows.js, set after both exist (runs reserve turtles, use their own workspaces and sessions)
 
   const t = {
@@ -46,6 +49,10 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       ORDER BY tu.name COLLATE NOCASE`),
     get: db.prepare('SELECT * FROM turtles WHERE id = ?'),
     byName: db.prepare('SELECT id FROM turtles WHERE lower(name) = lower(?)'),
+    capsPut: db.prepare('INSERT OR REPLACE INTO vm_caps (vm, profile_id, step_caps, launched, created) VALUES (?, ?, ?, ?, ?)'),
+    capsOfProfile: db.prepare('SELECT * FROM vm_caps WHERE profile_id = ?'),
+    capsSet: db.prepare('UPDATE vm_caps SET launched = ? WHERE vm = ?'),
+    capsDel: db.prepare('DELETE FROM vm_caps WHERE vm = ?'),
     byInstance: db.prepare('SELECT * FROM turtles WHERE instance_id = ?'),
     ofProfile: db.prepare('SELECT * FROM turtles WHERE profile_id = ? ORDER BY created'),
     insert: db.prepare('INSERT INTO turtles (id, name, profile_id, grp, created) VALUES (?, ?, ?, ?, ?)'),
@@ -125,8 +132,8 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     return r.instance.id;
   }
 
-  // ctx (workflow runs): { instance, workflow (prompt section), repos, read_only, tools } narrows what the profile allows;
-  // it never widens it (the profile is the ceiling the owner approved)
+  // ctx (workflow runs): { instance, workflow (prompt section), repos, read_only, tools, capabilities, run } narrows what
+  // the profile allows; it never widens it (the profile is the ceiling the owner approved)
   async function launch(tu, rows, cols, assignment = null, ctx = null) {
     const prof = q.profGet.get(tu.profile_id);
     if (!prof) return { ok: false, error: "This turtle's profile no longer exists." };
@@ -144,10 +151,45 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       if (ctx.read_only) access = 'read';
       if (ctx.tools && ctx.tools.length) settings.tools = settings.tools.filter((x) => ctx.tools.includes(x));
     }
-    return sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
+    // Capabilities (ADR 0034): the profile's grants, narrowed by the step; the host checks every call against them
+    const stepCaps = ctx && ctx.capabilities != null ? ctx.capabilities : null;
+    const caps = P.intersectCaps(P.capsOf(prof), stepCaps);
+    const r = await sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
       rows: rows || 40, cols: cols || 140, files, instance, assignment,
       profile: { id: prof.id, name: tu.name, append_system: P.composeSystem({ ...prof, name: tu.name }, ctx && ctx.workflow),
-        agents_md: prof.agents_md || '', settings, github: repos.length ? { repos, access } : null } });
+        agents_md: prof.agents_md || '', settings, github: repos.length ? { repos, access } : null,
+        ...(caps.length ? { capabilities: caps, ...(ctx && ctx.run ? { capability_run: ctx.run } : {}) } : {}) } });
+    if (r.ok && caps.length) t.capsPut.run(r.id, prof.id, stepCaps == null ? null : JSON.stringify(stepCaps), JSON.stringify(caps), Date.now());
+    return r;
+  }
+
+  // A profile's capabilities changed: narrow its running turtles at once (cap_grants). A turtle keeps only what both
+  // its launch and the new profile (within its step) allow; anything new or wider waits for its next launch.
+  async function narrowRunning(pid) {
+    const prof = q.profGet.get(pid);
+    const rows = t.capsOfProfile.all(pid);
+    if (!rows.length) return [];
+    const l = await sup({ op: 'list' }).catch(() => ({ vms: [] }));
+    const live = new Set((l.vms || []).map((v) => v.id));
+    const out = [];
+    for (const row of rows) {
+      if (!live.has(row.vm)) { t.capsDel.run(row.vm); continue; }
+      const launched = JSON.parse(row.launched);
+      const want = prof ? P.intersectCaps(P.capsOf(prof), row.step_caps == null ? null : JSON.parse(row.step_caps)) : [];
+      // each launched grant becomes the narrower of it and the new one; one the profile dropped, or that can't be
+      // compared with the new one (neither is narrower), is revoked
+      const grants = launched.flatMap((x) => {
+        const c = want.find((y) => P.capKey(y) === P.capKey(x));
+        if (!c) return [];
+        if (P.paramsNarrower(x.params, c.params)) return [c];
+        return P.paramsNarrower(c.params, x.params) ? [x] : [];
+      });
+      if (JSON.stringify(grants) === JSON.stringify(launched)) continue;
+      const r = await sup({ op: 'cap_grants', id: row.vm, grants }).catch((e) => ({ ok: false, error: e.message }));
+      if (r.ok) t.capsSet.run(JSON.stringify(grants), row.vm);
+      out.push({ vm: row.vm, ok: !!r.ok, error: r.ok ? null : r.error });
+    }
+    return out;
   }
 
   // All workspaces of a turtle: its own, and one per workflow run it took part in
@@ -450,5 +492,5 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     },
     rename: (id, name) => { const tu = t.get.get(id); if (!tu) throw new TurtleError('No such turtle.', 404); const n = checkName(name, id); t.rename.run(n, id); ev('turtle', `Renamed ${tu.name} to ${n}`, { turtle_id: id }); return { ok: true }; },
     ofProfile: (pid) => t.ofProfile.all(pid), dequeue: (id) => t.dequeue.run(id), queuedFor: (id) => t.queuedFor.get(id),
-    nameForInstance, ACTIVE };
+    nameForInstance, narrowRunning, ACTIVE };
 };

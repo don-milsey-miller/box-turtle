@@ -1,4 +1,4 @@
-// Workflow files: import (with review) and export, format box-turtle-workflow version 2 (#12, dev ADR 0026 and 0031,
+// Workflow files: import (with review) and export, format box-turtle-workflow version 4 (#12, dev ADR 0026, 0031, 0034,
 // docs/workflow-format.md). Version 1 files still import: they have no `after`, so their steps are a line. A file
 // holds a workflow and, optionally, the profiles its steps use, so a person's own coding agent can draft a whole
 // proposal. Box Turtle runs no AI for this.
@@ -7,12 +7,13 @@
 // - Same rules as by hand: profiles go through P.parseProfile, workflows through W.save (a step can only narrow its
 //   profile's access), turtles through T.create.
 // - Preview runs the whole import in a transaction that is rolled back; apply runs the same code and commits.
-// - New GitHub access in a file's profiles is only a proposal: nothing is saved until the person approves it.
+// - New GitHub access or capabilities in a file's profiles are only a proposal: nothing is saved until the person
+//   approves them. A step's capabilities only narrow its profile's.
 'use strict';
 
 const FORMAT = 'box-turtle-workflow';
-const FORMAT_VERSION = 3;   // 3: a profile's "model" may name a model server (#44); written as 2 when none does
-const READS = [1, 2, 3];
+const FORMAT_VERSION = 4;   // 3: a profile's "model" may name a model server (#44); 4: capabilities (ADR 0034). Written at the lowest version that holds it
+const READS = [1, 2, 3, 4];
 const MAX_PROFILES = 8;
 const KEY_RE = /^s[0-9]{1,3}$/;
 const TOP_KEYS = ['format', 'version', 'workflow', 'profiles'];
@@ -21,6 +22,7 @@ const TURTLE_STEP_KEYS = ['key', 'kind', 'profile', 'turtle', 'title', 'instruct
   'rework_to', 'max_rounds', 'talk_to'];
 const APPROVAL_STEP_KEYS = ['key', 'kind', 'title', 'instructions'];
 const V2_STEP_KEYS = ['after', 'x', 'y'];   // ADR 0031: what a step comes after, and its place on the canvas
+const V4_STEP_KEYS = ['capabilities'];      // ADR 0034: absent means all of the profile's, [] none
 
 module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfile, insertFiles, refuseBackupRepo }) {
   const tt = T.internals.t;
@@ -42,13 +44,13 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
 
   function parse(d) {
     if (!d || typeof d !== 'object' || d.format !== FORMAT) throw bad(`Not a Box Turtle workflow (expected "format": "${FORMAT}").`);
-    if (!READS.includes(d.version)) throw bad(`Unsupported workflow version ${d.version} (this Box Turtle reads versions ${READS.join(' and ')}).`);
+    if (!READS.includes(d.version)) throw bad(`Unsupported workflow version ${d.version} (this Box Turtle reads versions ${READS.join(', ')}).`);
     P.onlyKeys(d, TOP_KEYS, 'Workflow file');
     P.onlyKeys(d.workflow, WF_KEYS, 'Workflow');
     const rawProfiles = d.profiles == null ? [] : d.profiles;
     if (!Array.isArray(rawProfiles)) throw bad('"profiles": a list of profiles.');
     if (rawProfiles.length > MAX_PROFILES) throw bad(`At most ${MAX_PROFILES} profiles in one file.`);
-    const profiles = rawProfiles.map((p, i) => P.parseProfile(p, `Profile ${i + 1}`, d.version >= 3 ? 2 : 1));
+    const profiles = rawProfiles.map((p, i) => P.parseProfile(p, `Profile ${i + 1}`, d.version >= 4 ? 3 : d.version >= 3 ? 2 : 1));
     const seen = new Set();
     for (const p of profiles) {
       if (seen.has(lc(p.fields.name))) throw bad(`Two profiles in the file are called "${p.fields.name}".`);
@@ -61,7 +63,8 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
       const n = i + 1, where = `Step ${n}`;
       const kind = x && x.kind != null ? x.kind : 'turtle';
       if (kind !== 'turtle' && kind !== 'approval') throw bad(`${where}: "kind" is "turtle" or "approval".`);
-      P.onlyKeys(x, (kind === 'approval' ? APPROVAL_STEP_KEYS : TURTLE_STEP_KEYS).concat(d.version >= 2 ? V2_STEP_KEYS : []), where);
+      P.onlyKeys(x, (kind === 'approval' ? APPROVAL_STEP_KEYS : TURTLE_STEP_KEYS).concat(d.version >= 2 ? V2_STEP_KEYS : [],
+        d.version >= 4 && kind !== 'approval' ? V4_STEP_KEYS : []), where);
       const key = x.key == null ? `s${n}` : x.key;
       if (typeof key !== 'string' || !KEY_RE.test(key)) throw bad(`${where}: "key" is like s1, s2 (s and up to 3 digits).`);
       if (keys.has(key)) throw bad(`${where}: another step already has the key ${key}.`);
@@ -81,7 +84,7 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
       return { ...common, profile: x.profile.trim(), turtle: textOr(x.turtle, `${where} turtle`).trim(),
         repos: strings(x.repos, `${where} repos`), read_only: x.read_only === true, tools: strings(x.tools, `${where} tools`),
         rework_to: x.rework_to || null, max_rounds: x.max_rounds == null ? undefined : x.max_rounds,
-        talk_to: strings(x.talk_to, `${where} talk_to`) };
+        talk_to: strings(x.talk_to, `${where} talk_to`), ...(x.capabilities != null ? { capabilities: P.checkCaps(x.capabilities, `${where} capabilities`) } : {}) };
     });
     for (const st of steps) for (const k of st.talk_to || []) if (!keys.has(k)) throw bad(`Step ${st.key}: "talk_to" names ${k}, which isn't a step key.`);
     for (const st of steps) for (const k of st.after || []) if (!keys.has(k)) throw bad(`Step ${st.key}: "after" names ${k}, which isn't a step key.`);
@@ -92,7 +95,7 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
   // An existing profile with the same name and the same contents is reused; otherwise the file's profile is added.
   function sameProfile(row, fields, files) {
     const have = P.check({ ...row, ...P.settingsOf(row), mem_mb: row.mem_mb, workspace_gb: row.workspace_gb,
-      github_repos: P.reposOf(row), github_access: row.github_access });
+      github_repos: P.reposOf(row), github_access: row.github_access, capabilities: P.capsOf(row) });
     const strip = ({ name, ...rest }) => rest;
     if (JSON.stringify(strip(have)) !== JSON.stringify(strip(fields))) return false;
     const f1 = q.filesData.all(row.id).map((f) => `${f.name}:${Buffer.from(f.data).toString('base64')}`).sort();
@@ -127,9 +130,9 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
       insertFiles(id, files);
       byFileName.set(lc(from), id);
       const e = P.expansion(null, fields);
-      if (e.any) plan.access.push({ profile: fields.name, repos: fields.github_repos, access: fields.github_access, text: P.describeExpansion(e, fields.github_access) });
+      if (e.any) plan.access.push({ profile: fields.name, repos: fields.github_repos, access: fields.github_access, capabilities: e.caps, text: P.describeExpansion(e, fields.github_access) });
       plan.profiles.push({ name: fields.name, action: 'create', renamed_from: fields.name !== from ? from : null,
-        repos: fields.github_repos, access: fields.github_access, tools: fields.tools,
+        repos: fields.github_repos, access: fields.github_access, tools: fields.tools, capabilities: fields.capabilities,
         model_missing: (fields.model_wanted ? (() => { const w = JSON.parse(fields.model_wanted); return `${w.id} on ${w.connection}`; })() : null) });   // its model server isn't set up here (#44)
     }
     const usedHere = new Set();
@@ -165,6 +168,7 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
           repos: st.repos.length ? allowed.filter((r) => st.repos.includes(r)) : allowed,
           access: allowed.length ? (st.read_only ? 'read' : prof.github_access || 'write') : '',
           tools: st.tools.length ? tools.filter((t) => st.tools.includes(t)) : tools,
+          capabilities: P.intersectCaps(P.capsOf(prof), st.capabilities == null ? null : st.capabilities),
           rework_to: st.rework_to ? w.steps.find((x) => x.key === st.rework_to).n : null, max_rounds: st.max_rounds, after };
       }) };
     return plan;
@@ -202,7 +206,7 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
     const turtles = plan.turtles.filter((t) => t.action === 'create').map((t) => t.name);
     E.ev('workflow', `Imported the workflow ${plan.workflow.name}` +
       (made.length ? `; new profiles: ${made.join(', ')}` : '') + (turtles.length ? `; new turtles: ${turtles.join(', ')}` : '') +
-      (plan.access.length ? `; you approved: ${plan.access.map((a) => `${a.access} access to ${a.repos.join(', ')} for ${a.profile}`).join('; ')}` : ''));
+      (plan.access.length ? `; you approved: ${plan.access.map((a) => `${a.text.replace(/^This gives turtles from this profile /, '')} (${a.profile})`).join('; ')}` : ''));
     return { status: 200, body: { ok: true, id: plan.workflow.id, name: plan.workflow.name } };
   }
 
@@ -216,10 +220,12 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
       const tu = tt.get.get(st.turtle_id), prof = q.profGet.get(tu.profile_id);
       if (!profiles.has(prof.id)) profiles.set(prof.id, P.toExport(prof, q.filesData.all(prof.id)).profile);
       return { key: st.key, kind: 'turtle', profile: prof.name, turtle: tu.name, title: st.title, instructions: st.instructions,
-        repos: st.repos, read_only: st.read_only, tools: st.tools, rework_to: st.rework_to, max_rounds: st.max_rounds, talk_to: st.talk_to, ...place };
+        repos: st.repos, read_only: st.read_only, tools: st.tools, rework_to: st.rework_to, max_rounds: st.max_rounds, talk_to: st.talk_to,
+        ...(st.capabilities != null ? { capabilities: st.capabilities } : {}), ...place };
     });
     const servers = [...profiles.values()].some((p) => p.model && typeof p.model === 'object');
-    return { format: FORMAT, version: servers ? 3 : 2, workflow: { name: w.name, description: w.description || '', steps }, profiles: [...profiles.values()] };
+    const caps = [...profiles.values()].some((p) => p.capabilities) || steps.some((st) => st.capabilities);
+    return { format: FORMAT, version: caps ? 4 : servers ? 3 : 2, workflow: { name: w.name, description: w.description || '', steps }, profiles: [...profiles.values()] };
   }
 
   return { parse, preview, importFile, exportFile, FORMAT, FORMAT_VERSION };

@@ -1339,11 +1339,16 @@ function planHtml(p) {
     <h3>Settings</h3>${p.settings.length ? `<ul>${p.settings.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="hint">No change.</p>'}
     ${p.removed.length ? `<h3>Removed</h3><ul>${p.removed.map((x) => `<li>${esc(x.type)} ${esc(x.name)}</li>`).join('')}</ul>` : ''}
     ${p.kept.length ? `<p class="hint">Kept (not in this backup): ${p.kept.map((x) => `${esc(x.type)} ${esc(x.name)}${x.why ? ` (${esc(x.why)})` : ''}`).join(', ')}</p>` : ''}
-    ${p.profiles.some((x) => x.github.repos.length && x.change !== 'unchanged') ? '<p class="note">Restoring approves the GitHub access listed above for those profiles.</p>' : ''}
     <p><b>${changed ? `${changed} change${changed === 1 ? '' : 's'}.` : 'Nothing would change.'}</b></p>`;
 }
 let restorePreviewed = null;
-function restoreReset() { restorePreviewed = null; $('#restore-plan').innerHTML = ''; $('#restore-go').disabled = true; }
+function restoreReset() {
+  restorePreviewed = null; $('#restore-plan').innerHTML = ''; $('#restore-go').disabled = true;
+  $('#restore-approve').hidden = true; $('#restore-approve-check').checked = false; $('#restore-approve-text').innerHTML = '';
+}
+// New access in a backup (GitHub access or capabilities this computer's profiles don't have) needs the owner's tick
+function restoreReady() { $('#restore-go').disabled = !restorePreviewed || (restorePreviewed.needs && !$('#restore-approve-check').checked); }
+$('#restore-approve-check').addEventListener('change', restoreReady);
 $('#bk-restore').addEventListener('click', async () => {
   const d = $('#restore-dialog'), sel = $('#restore-version'), msg = $('#restore-msg');
   restoreReset(); sel.innerHTML = ''; msg.className = 'msg'; msg.textContent = 'Reading your backups…';
@@ -1364,16 +1369,20 @@ $('#restore-preview').addEventListener('click', async () => {
   try {
     const r = await api('/api/backup/preview', { commit, remove_missing: remove });
     $('#restore-plan').innerHTML = planHtml(r.plan);
-    msg.textContent = 'The backup is complete and valid.';
-    restorePreviewed = { commit, remove };
-    $('#restore-go').disabled = false;
+    const access = r.plan.access || [];
+    msg.textContent = access.length ? 'The backup is complete and valid. It gives turtles more access: approve it below to restore.' : 'The backup is complete and valid.';
+    $('#restore-approve-text').innerHTML = access.map((a) => `<p><b>${esc(a.profile)}</b>: ${esc(a.text)}</p>`).join('');
+    $('#restore-approve').hidden = !access.length;
+    restorePreviewed = { commit, remove, needs: access.length > 0 };
+    restoreReady();
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
 });
 $('#restore-go').addEventListener('click', async () => {
   if (!restorePreviewed) return;
   const msg = $('#restore-msg'); msg.className = 'msg'; msg.textContent = 'Restoring…'; $('#restore-go').disabled = true;
   try {
-    await api('/api/backup/restore', { commit: restorePreviewed.commit, remove_missing: restorePreviewed.remove, confirm: true });
+    await api('/api/backup/restore', { commit: restorePreviewed.commit, remove_missing: restorePreviewed.remove, confirm: true,
+      approve_access: restorePreviewed.needs && $('#restore-approve-check').checked });
     $('#restore-dialog').close();
     $('#bk-msg').className = 'msg'; $('#bk-msg').textContent = 'Restored. Nothing was started. Undo last restore puts back what was replaced.';
     refreshProfiles(); refreshTurtles(); refreshBackup();

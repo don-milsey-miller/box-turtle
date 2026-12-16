@@ -56,8 +56,8 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     anyLive: db.prepare(`SELECT count(*) AS n FROM wf_runs WHERE state IN (${W.LIVE.map(() => '?').join(',')})`),
     anyTask: db.prepare(`SELECT count(*) AS n FROM tasks WHERE state IN (${T.ACTIVE.map(() => '?').join(',')})`),
     profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
-      agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted, capabilities)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   };
 
   // ---------- what a backup holds ----------
@@ -242,7 +242,9 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
   };
   // Apply items to the database (the caller holds a transaction). Returns what changed, for review or the event.
   function applyItems(it, removeMissing, serversAdded = []) {
-    const plan = { profiles: [], turtles: [], workflows: [], servers: [], settings: [], kept: [], removed: [] };
+    // access: what the restore would give turtles that this computer's profiles don't have now (GitHub access,
+    // capabilities). It needs the owner's approval, as it does in the editor and on import (ADR 0034 §5).
+    const plan = { profiles: [], turtles: [], workflows: [], servers: [], settings: [], kept: [], removed: [], access: [] };
     const now = Date.now();
     const backupRepo = (meta('backup_repo') || '').toLowerCase();
     for (const p of it.profiles) {
@@ -252,19 +254,22 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
       }
       const access = { repos: f.github_repos, access: f.github_access };
       const name = free((n) => { const o = q.profByName.get(n); return o && o.id !== p.id; }, f.name);
+      const caps = f.capabilities.length ? JSON.stringify(f.capabilities) : null;
+      const wider = P.expansion(local || null, f);
+      if (wider.any) plan.access.push({ profile: name, repos: wider.added.concat(wider.toWrite), capabilities: wider.caps, text: P.describeExpansion(wider, f.github_access) });
       if (local) {
         const same = JSON.stringify(P.toExport(local, q.filesData.all(p.id))) === JSON.stringify(P.toExport(
           { ...local, name, role: f.role, responsibilities: f.responsibilities, instructions: f.instructions, info_sources: f.info_sources,
             agents_md: f.agents_md, mem_mb: f.mem, workspace_gb: f.workspace_gb, model: f.model, model_conn: f.model_conn, model_wanted: f.model_wanted, thinking: f.thinking, tools: JSON.stringify(f.tools),
-            github_repos: f.github_repos.join('\n'), github_access: f.github_access }, p.files));
+            github_repos: f.github_repos.join('\n'), github_access: f.github_access, capabilities: caps }, p.files));
         if (same) { plan.profiles.push({ id: p.id, name, change: 'unchanged', github: access }); continue; }
         q.profUpdate.run(name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
-          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, f.model_conn, f.model_wanted, p.id);
+          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, f.model_conn, f.model_wanted, caps, p.id);
         q.filesDeleteAll.run(p.id);
         plan.profiles.push({ id: p.id, name, change: 'replaced', github: access, was: { github: { repos: P.reposOf(local), access: local.github_access || '' } } });
       } else {
         s.profInsert.run(p.id, name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
-          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now, f.model_conn, f.model_wanted);
+          f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now, f.model_conn, f.model_wanted, caps);
         plan.profiles.push({ id: p.id, name, change: 'added', github: access });
       }
       for (const file of p.files) q.fileUpsert.run(p.id, file.name, file.data, file.data.length);
@@ -395,15 +400,24 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     ev('system', `Restored ${label}: profiles ${count(plan.profiles, 'added')} added, ${count(plan.profiles, 'replaced')} replaced; `
       + `turtles ${count(plan.turtles, 'added')} added; workflows ${count(plan.workflows, 'added')} added, ${count(plan.workflows, 'replaced')} replaced`
       + (plan.servers.some((x) => x.change === 'added') ? `; model servers ${count(plan.servers, 'added')} added` : '')
-      + (plan.removed.length ? `; ${plan.removed.length} removed` : '') + '. Nothing was started.', { detail: plan });
+      + (plan.removed.length ? `; ${plan.removed.length} removed` : '')
+      + (plan.access.length ? `; you approved: ${plan.access.map((a) => `${a.text.replace(/^This gives turtles from this profile /, '')} (${a.profile})`).join('; ')}` : '')
+      + '. Nothing was started.', { detail: plan });
     return plan;
   }
 
-  async function restore(commit, removeMissing) {
+  // New access in a backup (GitHub access or capabilities this computer's profiles don't have) needs approve === true:
+  // otherwise 409 with what it would give, and nothing changes, not even on the host (ADR 0034 §5)
+  async function restore(commit, removeMissing, approve) {
     const v = await fetchVersion(commit);
     const it = parse(v.files);
+    const check = inTransaction(() => applyItems(it, removeMissing === true), false);
+    if (check.access.length && approve !== true) {
+      return { status: 409, body: { ok: false, needs_approval: true, access: check.access,
+        error: `This backup gives turtles access they don't have now. ${check.access.map((a) => `${a.profile}: ${a.text}`).join(' ')}` } };
+    }
     const plan = await restoreItems(it, removeMissing, `the backup of ${v.time || commit.slice(0, 12)} from ${v.repo}`);
-    return { ok: true, plan };
+    return { status: 200, body: { ok: true, plan } };
   }
 
   // Put back what the last restore replaced (profiles and workflows it added are removed again if unused)

@@ -67,11 +67,11 @@ const q = {
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
   profInsert: db.prepare(`INSERT INTO profiles (id, name, description, role, responsibilities, instructions, info_sources,
-    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    agents_md, mem_mb, workspace_gb, model, thinking, tools, github_repos, github_access, kind, example_id, created, updated, model_conn, model_wanted, capabilities)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   profUpdate: db.prepare(`UPDATE profiles SET name = ?, description = ?, role = ?, responsibilities = ?, instructions = ?,
     info_sources = ?, agents_md = ?, mem_mb = ?, workspace_gb = ?, model = ?, thinking = ?, tools = ?, github_repos = ?,
-    github_access = ?, updated = ?, model_conn = ?, model_wanted = ? WHERE id = ?`),
+    github_access = ?, updated = ?, model_conn = ?, model_wanted = ?, capabilities = ? WHERE id = ?`),
   profByName: db.prepare('SELECT id FROM profiles WHERE lower(name) = lower(?)'),
   profByExample: db.prepare('SELECT id FROM profiles WHERE example_id = ?'),
   metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
@@ -102,9 +102,13 @@ function uniqueName(name) {
 function insertProfile(p, kind = 'custom', exampleId = null) {
   const id = newProfileId(p.name), now = Date.now();
   q.profInsert.run(id, p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
-    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now, p.model_conn, p.model_wanted);
+    p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now, p.model_conn, p.model_wanted,
+    capsJson(p));
   return id;
 }
+const capsJson = (p) => (p.capabilities && p.capabilities.length ? JSON.stringify(p.capabilities) : null);
+// What a profile change gave turtles, for Activity: "you approved …", or nothing
+const approvedText = (e, access) => (e.any ? `you approved: ${P.describeExpansion(e, access).replace(/^This gives turtles from this profile /, '')}` : '');
 function insertFiles(id, files) { for (const f of files) q.fileUpsert.run(id, f.name, f.data, f.data.length); }
 // The backup repository is never given to a turtle (ADR 0025; bt-github refuses its tokens too)
 function refuseBackupRepo(p) {
@@ -530,14 +534,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/backup/restore') {
       const b = await readJson(req);
       if (b.confirm !== true) return send(res, 400, { ok: false, error: 'Review the changes and confirm the restore.' });
-      return send(res, 200, await B.restore(b.commit, b.remove_missing === true));
+      const r = await B.restore(b.commit, b.remove_missing === true, b.approve_access);
+      return send(res, r.status, r.body);
     }
     if (req.method === 'POST' && url.pathname === '/api/backup/undo') return send(res, 200, await B.undo());
     // ----- profiles -----
     if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all() });
     if (req.method === 'POST' && url.pathname === '/api/profiles') {
       const b = await readJson(req);
-      const p = P.check(b);
+      // The editor doesn't send capabilities yet (#82): a save without them keeps the profile's own
+      const keep = b.id && b.capabilities === undefined ? q.profGet.get(b.id) : null;
+      const p = P.check(keep ? { ...b, capabilities: keep.capabilities } : b);
       refuseBackupRepo(p);
       if (p.model_conn && p.model_conn !== M.BUILTIN) M.checkSel({ conn: p.model_conn, model: p.model }, true);
       const now = Date.now();
@@ -549,16 +556,20 @@ const server = http.createServer(async (req, res) => {
         const need = approvalNeeded(old, p, b.approve_access);
         if (need) return send(res, 409, need);
         q.profUpdate.run(p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
-          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, p.model_conn, p.model_wanted, b.id);
+          p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, p.model_conn, p.model_wanted, capsJson(p), b.id);
         const e = P.expansion(old, p);
-        E.ev('profile', e.any ? `Changed the profile ${p.name}; you approved: ${P.describeExpansion(e, p.github_access).replace(/^This gives turtles from this profile /, '')}` : `Changed the profile ${p.name}`);
+        E.ev('profile', e.any ? `Changed the profile ${p.name}; ${approvedText(e, p.github_access)}` : `Changed the profile ${p.name}`);
+        // Narrower capabilities reach running turtles at once; wider ones wait for their next start
+        const narrowed = await T.narrowRunning(b.id);
+        for (const n of narrowed.filter((x) => !x.ok)) E.ev('profile', `Couldn't narrow a running turtle of ${p.name} at once (${n.error}); stop it to be sure`);
         return send(res, 200, { ok: true, id: b.id });
       }
       if (q.profByName.get(p.name)) return send(res, 400, { ok: false, field: 'name', error: `Another profile is already called "${p.name}". Choose a different name.` });
       const need = approvalNeeded(null, p, b.approve_access);
       if (need) return send(res, 409, need);
       const nid = insertProfile(p);
-      E.ev('profile', `Created the profile ${p.name}${p.github_repos.length ? ` (you approved ${p.github_access} access to ${p.github_repos.join(', ')})` : ''}`);
+      const ne = P.expansion(null, p);
+      E.ev('profile', `Created the profile ${p.name}${ne.any ? ` (${approvedText(ne, p.github_access)})` : ''}`);
       return send(res, 200, { ok: true, id: nid });
     }
     if (req.method === 'POST' && url.pathname === '/api/profiles/examples') {
@@ -575,7 +586,8 @@ const server = http.createServer(async (req, res) => {
       if (need) return send(res, 409, need);
       const id = insertProfile(fields);
       insertFiles(id, files);
-      E.ev('profile', `Imported the profile ${fields.name}${fields.github_repos.length ? ` (you approved ${fields.github_access} access to ${fields.github_repos.join(', ')})` : ''}`);
+      const ie = P.expansion(null, fields);
+      E.ev('profile', `Imported the profile ${fields.name}${ie.any ? ` (${approvedText(ie, fields.github_access)})` : ''}`);
       return send(res, 200, { ok: true, id, name: fields.name, model_missing: (fields.model_wanted ? (() => { const w = JSON.parse(fields.model_wanted); return `${w.id} on ${w.connection}`; })() : null) });
     }
     if (req.method === 'GET' && url.pathname === '/api/github/protection') {
@@ -588,7 +600,7 @@ const server = http.createServer(async (req, res) => {
       const prof = q.profGet.get(id);
       if (!prof) return send(res, 404, { ok: false, error: 'no such profile' });
       if (req.method === 'GET' && sub === '') {
-        return send(res, 200, { ok: true, profile: { ...prof, ...P.settingsOf(prof), github_repos: P.reposOf(prof), files: q.filesOf.all(id) } });
+        return send(res, 200, { ok: true, profile: { ...prof, ...P.settingsOf(prof), github_repos: P.reposOf(prof), capabilities: P.capsOf(prof), files: q.filesOf.all(id) } });
       }
       if (req.method === 'GET' && sub === '/export') {
         const body = JSON.stringify(P.toExport(prof, q.filesData.all(id)), null, 2);
@@ -596,8 +608,8 @@ const server = http.createServer(async (req, res) => {
         return res.end(body);
       }
       if (req.method === 'POST' && sub === '/duplicate') {
-        // A copy never inherits GitHub access: granting it to the new profile needs its own approval
-        const p = P.check({ ...prof, ...P.settingsOf(prof), mem_mb: prof.mem_mb, name: uniqueName(`${prof.name} (copy)`), github_repos: [] });
+        // A copy never inherits GitHub access or capabilities: granting them to the new profile needs its own approval
+        const p = P.check({ ...prof, ...P.settingsOf(prof), mem_mb: prof.mem_mb, name: uniqueName(`${prof.name} (copy)`), github_repos: [], capabilities: [] });
         const nid = insertProfile(p);
         insertFiles(nid, q.filesData.all(id));
         return send(res, 200, { ok: true, id: nid, name: p.name });

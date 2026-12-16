@@ -137,7 +137,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   const prio = (run) => (run && run.source === 'trigger' ? 1 : 0);   // launch queue: the person's work goes first
 
   // ---------- definitions ----------
-  // A step can only narrow what its turtle's profile allows (repositories, write access, tools); never widen it.
+  // A step can only narrow what its turtle's profile allows (repositories, write access, tools, capabilities); never widen it.
   function check(b, selfId = null) {
     const name = String(b.name || '').trim();
     if (!name || name.length > 60) throw new WorkflowError('Name: 1 to 60 characters.');
@@ -186,10 +186,17 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       for (const r of repos) if (!allowedRepos.includes(r)) throw new WorkflowError(`Step ${n}: ${tu.name}'s profile doesn't allow ${r}. A step can only narrow access, not add to it.`);
       const tools = [...new Set((Array.isArray(x.tools) ? x.tools : []).map(String).filter(Boolean))];
       for (const t of tools) if (!allowedTools.includes(t)) throw new WorkflowError(`Step ${n}: ${tu.name}'s profile doesn't allow the tool ${t}.`);
+      // Capabilities (ADR 0034): absent means all of the profile's, [] none; each one the profile grants, params narrower
+      let capabilities = null;
+      if (x.capabilities != null) {
+        try { capabilities = P.checkCaps(x.capabilities, `Step ${n} capabilities`); } catch (e) { throw new WorkflowError(e.message); }
+        const wider = P.capsWider(P.capsOf(prof), capabilities);
+        if (wider.length) throw new WorkflowError(`Step ${n}: ${tu.name}'s profile doesn't allow ${P.capText(wider[0])}. A step can only narrow access, not add to it.`);
+      }
       const maxRounds = x.max_rounds == null || x.max_rounds === '' ? DEFAULT_ROUNDS : Number(x.max_rounds);
       if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw new WorkflowError(`Step ${n}: rounds 1 to ${MAX_ROUNDS}.`);
       return { key, kind: 'turtle', turtle_id: tu.id, title, instructions, repos, read_only: x.read_only === true, tools,
-        rework_to: x.rework_to ? String(x.rework_to) : null, max_rounds: maxRounds,
+        rework_to: x.rework_to ? String(x.rework_to) : null, max_rounds: maxRounds, ...(capabilities ? { capabilities } : {}),
         talk_to: [...new Set((Array.isArray(x.talk_to) ? x.talk_to : []).map(String))], after, ...place };
     });
     if (!turtleSteps(steps).length) throw new WorkflowError('A workflow needs at least one turtle step.');
@@ -646,6 +653,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     ].filter(Boolean).join(' ');
     const num = (k) => steps.findIndex((y) => y.key === k) + 1;
     return { instance: iid, repos: st.repos, read_only: st.read_only, tools: st.tools,
+      capabilities: st.capabilities == null ? null : st.capabilities, run: { id: run.id, step: me + 1 },
       workflow: { name: run.name, me: me + 1, peers: peersOf(run.id, tu.id), rework, before: nb.before, same: nb.same, after: nb.after,
         steps: steps.map((x, i) => ({ n: i + 1, title: x.title, turtle: x.kind === 'approval' ? 'the person approves' : turtleName(x.turtle_id), after: x.after.map(num) })) } };
   }

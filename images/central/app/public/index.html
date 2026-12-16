@@ -800,6 +800,11 @@
     <div class="card-actions"><button type="button" class="secondary" id="restore-preview">Show what would change</button>
       <span id="restore-msg" class="msg" role="status"></span></div>
     <div id="restore-plan" aria-live="polite" tabindex="0" role="region" aria-label="What would change"></div>
+    <div id="restore-approve" class="approve" hidden>
+      <b>More access needs your approval</b>
+      <div id="restore-approve-text"></div>
+      <label class="inline"><input type="checkbox" id="restore-approve-check"> I approve this access</label>
+    </div>
     <div class="card-actions">
       <button type="button" id="restore-go" disabled>Restore this version</button>
       <button type="button" class="secondary" id="restore-cancel">Cancel</button>
