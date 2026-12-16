@@ -45,7 +45,7 @@ function showPage(name, focus = false) {
   if (name === 'run') refreshRun();
   if (name === 'overview') refreshOverview();
   if (name === 'activity') loadActivity(true);
-  if (name === 'settings') { loadSettings(); refreshBackup(); loadDefaultModel(); }
+  if (name === 'settings') { loadSettings(); refreshBackup(); loadDefaultModel(); refreshExts(); }
   if (name === 'terminal') setTimeout(fitTerm, 0);
   if (name === 'connections') refreshConnections();
 }
@@ -669,7 +669,8 @@ $('#turtle-form').addEventListener('submit', async (e) => {
 let profiles = [];
 function accessText(p) {
   const n = (p.github_repos || '').split('\n').filter(Boolean).length;
-  return n ? `ChatGPT; GitHub ${p.github_access === 'read' ? 'read only' : 'read and write'} (${n} ${n === 1 ? 'repository' : 'repositories'})` : 'ChatGPT only';
+  const caps = typeof capsNote === 'function' ? capsNote(p) : '';   // extensions-ui.js
+  return (n ? `ChatGPT; GitHub ${p.github_access === 'read' ? 'read only' : 'read and write'} (${n} ${n === 1 ? 'repository' : 'repositories'})` : caps ? 'ChatGPT' : 'ChatGPT only') + caps;
 }
 function renderProfiles() {
   $('#profile-rows').innerHTML = profiles.length ? profiles.map((p) => {
@@ -715,13 +716,16 @@ function updateApproval() {
   const before = new Set(original?.repos || []);
   const added = repos.filter((r) => !before.has(r));
   const toWrite = access === 'write' && original?.access !== 'write' ? repos.filter((r) => before.has(r)) : [];
+  const caps = typeof capsNewText === 'function' ? capsNewText(original?.caps) : [];   // extensions-ui.js
   const box = $('#approve-box');
-  if (!added.length && !toWrite.length) { box.hidden = true; $('#approve-check').checked = false; }
+  if (!added.length && !toWrite.length && !caps.length) { box.hidden = true; $('#approve-check').checked = false; }
   else {
     const parts = [];
     if (added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to <b>${added.map(esc).join(', ')}</b>`);
     if (toWrite.length) parts.push(`write access (push branches, open pull requests) to <b>${toWrite.map(esc).join(', ')}</b>`);
-    const note = access === 'write' || toWrite.length
+    if (caps.length) parts.push(caps.map((c) => `<b>${esc(c)}</b>`).join(', '));
+    const note = !added.length && !toWrite.length ? ''
+      : access === 'write' || toWrite.length
       ? 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
       : "Read only: they can't change anything there.";
     $('#approve-text').innerHTML = `This gives turtles from this profile ${parts.join(' and ')}. ${note}`;
@@ -782,8 +786,10 @@ async function openProfile(pid) {
   for (const k of ['id', 'name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'thinking', 'mem_mb', 'workspace_gb']) pform[k].value = prof[k] ?? '';
   await fillProfileModel(pid ? prof : null);   // models-ui.js
   pform.github_access.value = prof.github_access || 'write';
-  original = pid ? { repos: prof.github_repos, access: prof.github_access } : { repos: [], access: '' };
+  original = pid ? { repos: prof.github_repos, access: prof.github_access, caps: prof.capabilities || [] } : { repos: [], access: '', caps: [] };
   renderRepoPicker(prof.github_repos || []);
+  await refreshExts();   // extensions-ui.js: fresh, so the editor shows what is installed now
+  openCaps(pid ? prof.capabilities || [] : []);
   renderTools(prof.tools || []);
   renderProfileFiles(prof.files || []);
   $('#profile-dialog-title').textContent = pid ? `Edit profile: ${prof.name}${prof.kind === 'example' ? ' (example)' : ''}` : 'New profile';
@@ -802,6 +808,7 @@ function profileBody() {
     tools: [...document.querySelectorAll('#tool-list input:checked')].map((i) => i.value),
     mem_mb: Number(pform.mem_mb.value), workspace_gb: Number(pform.workspace_gb.value),
     github_repos: repos, github_access: repos.length ? pform.github_access.value || 'write' : '',
+    capabilities: collectCaps(),   // extensions-ui.js; throws a message for a limit it can't read
     approve_access: $('#approve-check').checked };
 }
 async function saveProfile() {
@@ -811,7 +818,8 @@ async function saveProfile() {
   if (!$('#approve-box').hidden && !$('#approve-check').checked) {
     msg.className = 'msg bad'; msg.textContent = 'Approve the new access first (or remove it).'; $('#approve-check').focus(); return null;
   }
-  const body = profileBody();
+  let body;
+  try { body = profileBody(); } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; return null; }
   if (pform.id.value) body.id = pform.id.value;
   const r = await fetch('/api/profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.json());
   if (!r.ok) {
@@ -822,7 +830,8 @@ async function saveProfile() {
   }
   const isNew = !pform.id.value;
   pform.id.value = r.id;
-  original = { repos: body.github_repos, access: body.github_access };
+  original = { repos: body.github_repos, access: body.github_access, caps: body.capabilities };
+  capsOrig = body.capabilities;
   updateApproval();
   refreshProfiles();
   return { id: r.id, isNew };
@@ -925,6 +934,7 @@ const connState = { model: null, github: null };
 const STATUS = {
   connected: ['Connected', 'ok', 'i-check'], off: ['Not set up', '', 'i-off'], action: ['Action required', 'warn', 'i-alert'],
   error: ['Error', 'bad', 'i-error'], checking: ['Checking…', '', 'i-clock'],
+  disabled: ['Disabled', '', 'i-pause'],   // an installed extension turned off (#82)
 };
 function setStatus(el, key, label = null) {
   if (!el) return;
@@ -1126,7 +1136,7 @@ function renderConnections() {
     card.querySelectorAll('.conn[data-conn]').forEach((el) => {
       const k = el.dataset.conn;
       const okFilter = connFilter === 'all' || (connFilter === 'connected' ? conn[k] === 'connected' : conn[k] === 'off');
-      const hay = `${el.dataset.search} ${CONNS[k].name} ${CONNS[k].provider}`.toLowerCase();
+      const hay = `${el.dataset.search} ${CONNS[k] ? `${CONNS[k].name} ${CONNS[k].provider}` : ''}`.toLowerCase();
       const show = okFilter && (!q || q.split(/\s+/).every((w) => hay.includes(w)));
       el.hidden = !show; any = any || show; shown += show ? 1 : 0;
     });
@@ -1203,7 +1213,7 @@ for (const id of ['#conn-add', '#conn-all']) $(id).addEventListener('click', () 
 for (const id of ['#conn-panel', '#conn-catalog']) $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 async function refreshConnections() {
   setStatus($('#sum-backup'), 'checking'); $('#sum-checked').textContent = 'Checking…';
-  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup(), refreshModels()]);
+  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup(), refreshModels(), refreshExts()]);
   connChecked = Date.now();
   renderConnections();
 }
@@ -1394,7 +1404,7 @@ $('#restore-cancel').addEventListener('click', () => $('#restore-dialog').close(
 // Start once every script has loaded (the Workflows page is in workflows-ui.js, loaded after this file)
 document.addEventListener('DOMContentLoaded', () => {
   showPage(location.hash.slice(1) || 'overview');
-  refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub(); refreshTurtles();
+  refreshStatus(); refreshRuns(); refreshProfiles(); refreshGithub(); refreshTurtles(); refreshExts();
   setInterval(refreshTurtles, 4000);
   setInterval(refreshGithub, 60000);
   setInterval(refreshStatus, 3000); setInterval(refreshRuns, 4000); setInterval(refreshProfiles, 15000);

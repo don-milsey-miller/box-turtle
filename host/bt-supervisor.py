@@ -2158,8 +2158,8 @@ class Supervisor:
             if op == "ext_list":
                 exts = await asyncio.to_thread(btext.list_public)
                 for e in exts:
-                    e["turtles"] = [t.id for t in self.turtles.values() if t.ended is None
-                                    and any(g["extension"] == e["id"] for g in t.grants.values())]
+                    e["turtles"] = [{"vm": t.id, "instance": t.instance} for t in self.turtles.values() if t.ended is None
+                                    and (any(g["extension"] == e["id"] for g in t.grants.values()) or e["id"] in (t.cap_ext or {}))]
                 return {"ok": True, "extensions": exts}
             eid = req.get("id")
             if not isinstance(eid, str) or not btext.ID_RE.match(eid):
@@ -2170,8 +2170,13 @@ class Supervisor:
                 r = await asyncio.to_thread(btext.set_enabled, eid, req["enabled"])
                 log(f"extension {eid} {'enabled' if r['enabled'] else 'disabled'}{': ' + r['worker'] if r['worker'] else ''}")
                 return {"ok": True, **r}
-            r = await asyncio.to_thread(btext.remove, eid)
-            log(f"extension {eid} removed (its data and credentials folders are kept)")
+            if op == "ext_remove":
+                if req.get("forget") not in (None, True, False):
+                    return {"ok": False, "error": "forget: true or false"}
+                r = await asyncio.to_thread(btext.remove, eid, bool(req.get("forget")))
+                log(f"extension {eid} removed" + (" with its data and credentials" if r.get("forgot") else " (its data and credentials folders are kept)"))
+                return {"ok": True, **r}
+            return {"ok": False, "error": f"unknown op {op}"}
             return {"ok": True, **r}
         except btext.ExtError as e:
             return {"ok": False, "error": str(e)}

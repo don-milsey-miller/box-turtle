@@ -37,7 +37,7 @@ const AUTO_CHECK_MS = 60 * 1000;                 // the front-of-line check on G
 const ISSUE_TEXT_MAX = 8000;
 
 // The host merges at most once every 10 s (ADR 0023), so one Approve with several pull requests waits between them
-module.exports = function workflows({ db, sup, P, q, T, ev = () => {}, mergeGapMs = 10500 }) {
+module.exports = function workflows({ db, sup, P, q, T, ev = () => {}, mergeGapMs = 10500, extEnabled = async () => null }) {
   const I = T.internals;
   const tt = I.t;
   const ACTIVE = T.ACTIVE;
@@ -1191,6 +1191,22 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { ok: true, run: id };
   }
 
+  // The extensions a run's steps would use (their profiles' capabilities, narrowed by each step) that aren't enabled.
+  // When the host can't say, nothing is skipped: the host still refuses calls to a disabled one.
+  async function extensionsOff(steps) {
+    const want = new Set();
+    for (const st of steps) {
+      if (st.kind !== 'turtle') continue;
+      const tu = tt.get.get(st.turtle_id);
+      const prof = tu && q.profGet.get(tu.profile_id);
+      if (!prof) continue;
+      for (const c of P.intersectCaps(P.capsOf(prof), st.capabilities == null ? null : st.capabilities)) want.add(c.extension);
+    }
+    if (!want.size) return [];
+    const on = await extEnabled();
+    return on ? [...want].filter((x) => !on.has(x)).sort() : [];
+  }
+
   // The front of the line starts when no automatic run is going, the line isn't paused, and nothing the person
   // started is waiting for room. The issue is checked again first: closed, deleted or unlabeled issues are skipped.
   let advancing = false, lastCheck = 0;
@@ -1226,6 +1242,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       let steps;
       try { steps = check({ name: w.name, description: w.description, steps: stepsOf(w) }, w.id).steps; }   // the workflow as it is now
       catch (e) { return skip(`the workflow can't run as it is: ${e.message}`); }
+      const off = await extensionsOff(steps);   // ADR 0034 §4: a run that needs a turned-off extension is skipped
+      if (off.length) return skip(`it needs the extension${off.length > 1 ? 's' : ''} ${off.join(', ')}, which ${off.length > 1 ? "aren't" : "isn't"} turned on`);
       if (!s.autoBegin.run(JSON.stringify(steps), now.id).changes) return;
       ev('workflow', `Started the automatic run ${w.name} for issue #${iss.number} on ${iss.repo}`);
       await tryStart(s.runGet.get(now.id));

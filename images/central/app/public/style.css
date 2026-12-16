@@ -581,3 +581,23 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .model-table code { word-break: normal; overflow-wrap: anywhere; }
 .model-table td:first-child { width: 45%; }
 .model-from { font-size: 12px; }
+/* extensions (#82): cards on Connections, Settings → Tools, the profile editor's Extensions */
+#ext-remove-dialog { width: min(560px, 94vw); padding: 20px 24px 8px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card, var(--bg)); color: var(--fg); }
+#ext-remove-dialog::backdrop { background: rgba(0,0,0,.45); }
+#ext-remove-dialog h2 { margin: 0 0 6px; }
+#ext-remove-dialog fieldset { border: 0; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+#ext-cards { display: flex; flex-direction: column; gap: 20px; }
+#ext-cards:empty { display: none; }
+.ext-perms { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+.ext-perms li { margin: 2px 0; }
+.ext-detail { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0 0; font-size: 14px; }
+.ext-detail dt { color: var(--muted); } .ext-detail dd { margin: 0; overflow-wrap: anywhere; }
+.cap-pick { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; }
+.cap-ext { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.cap-ext > b { display: block; margin-bottom: 2px; }
+.cap-limits { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 4px 0 4px 26px; }
+.cap-limits label { font-size: 13px; }
+.cap-limits input { width: 16em; }
+.tool-row { display: flex; align-items: flex-start; gap: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; }
+.tool-row .conn-side { margin-left: auto; }

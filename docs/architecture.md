@@ -223,8 +223,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   separate steps; none implies another. Every call is logged and shown in Activity (Connections), without its
   arguments or answer. Current: install, grants in profiles and workflow steps (with approval), the checked
   channel and live revocation, tested live in a real turtle; guest tools and Pi tools for granted service actions
-  (#80; the first guest tool is `json-check`). Planned: triggers (#81), the dashboard (#82), the developer
-  standard (#83).
+  (#80; the first guest tool is `json-check`); the dashboard (#82): a Connections card per connected service with a
+  Disabled state, Settings → Tools for guest tools, enable, disable and remove (keep or forget data), and grants with
+  their limits in the profile editor. Disabling also skips automatic runs that need it. Planned: triggers (#81), the
+  developer standard (#83).
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
 ## Isolation
