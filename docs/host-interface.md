@@ -125,7 +125,8 @@ files it lists with their sha256. It is installed on the host by the owner:
   snapshot to `~/.local/share/box-turtle/extensions/<id>/<release>/`. A new extension starts **disabled**; installing
   grants nothing.
 - Installing never runs an extension's code or a package's install script on the host. Extensions that need
-  packages (a guest tool's `node_modules`, a worker's Python packages) are refused for now.
+  packages (a guest tool's npm dependencies, a worker's Python packages) are refused for now: an extension uses
+  only its runtime's standard library and, for a guest tool, the `pi` object Pi passes in.
 - A new release is an update. One that adds a permission, an action or a trigger, or makes an action write, needs
   `--approve`; the command lists what it widens. Existing grants never cover a new permission. Running turtles keep
   the release they started with.
@@ -137,6 +138,24 @@ files it lists with their sha256. It is installed on the host by the owner:
   `BT_EXT_DATA` (`~/.local/share/box-turtle/<id>/`) and `BT_EXT_CREDENTIALS`
   (`~/.config/box-turtle/credentials/<id>/`). It is trusted, reviewed code running as your user, not a sandbox.
   Logs: `journalctl --user-unit bt-ext-<id>`.
+- First-party extensions in `box-turtle/extensions/` (today: `json-check`) are installed by `./onboard.sh`,
+  disabled. An update that would widen access is reported and not applied.
+
+## Tools in a turtle (#80)
+At launch, from the turtle's effective capabilities (profile, narrowed by its workflow step):
+- Each granted **guest tool**'s `guest/` folder is copied from its installed snapshot onto the seed disk, at
+  `extensions/<id>/`. The guest copies it to `/agent/extensions/<id>/`, where Pi loads it. A turtle that wasn't
+  granted a guest tool never gets its bundle.
+- `/agent/extensions/grants.json` lists the turtle's actions: `{"version": 1, "actions": [{"id", "tool", "title",
+  "via": "guest" | "host", …}]}`. A connected service's action (`via: "host"`) also carries `service`, `effect`,
+  `description` and its `input` schema, with `$ref`s inlined. It never carries the grant's params. A bundle registers
+  tools only for its own actions listed there.
+- Box Turtle's adapter (`box-turtle-capabilities.ts`, in the turtle image) registers one Pi tool per `via: "host"`
+  action. The tool calls port 1032 with `socat`, and its answer is cut at 50 KB. The file only decides which tools
+  the model sees: the host's live grant table decides what a call may do.
+- Tool names: `<extension>.<name>` becomes `<extension>_<name>`. A profile that picks Pi's built-in tools
+  (`settings.tools`) gets these names added to `defaultTools`.
+- `list` shows each running turtle's `tools`.
 
 ## Turtle lifecycle
 **Instances** are a profile's durable turtles: each has a workspace disk (default 10 GB) mounted at `/work`, kept

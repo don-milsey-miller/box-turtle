@@ -46,8 +46,11 @@ if [ -n "$SECRETS_DEV" ]; then
     rm -rf /work/inputs; mkdir -p /work/inputs; cp -r /tmp/secrets/inputs/. /work/inputs/
   fi
   umount /tmp/secrets
+  # Capabilities (#80): granted guest bundles came in with the seed; Box Turtle's adapter gives Pi a tool for each
+  # granted action of a connected service. Pi loads both from /agent/extensions.
+  [ -f /agent/extensions/grants.json ] && cp /opt/turtle/extensions/box-turtle-capabilities.ts /agent/extensions/
   chmod 600 /agent/auth.json /agent/github-token 2>/dev/null
-  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -f /agent/models.json ] && echo ', model connection')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -d /work/inputs ] && echo ', inputs')"
+  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -f /agent/models.json ] && echo ', model connection')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -d /work/inputs ] && echo ', inputs')$( [ -f /agent/extensions/grants.json ] && echo ', capabilities')"
 fi
 [ "$(arg bt_cred)" = login ] && echo "BT: sign-in mode (the new sign-in is handed back to the host when Pi exits)"
 
