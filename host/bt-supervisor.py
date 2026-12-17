@@ -72,8 +72,9 @@ PI_TOOLS = ("read", "bash", "edit", "write", "grep", "find", "ls")   # Pi's buil
 TASK_RE = re.compile(r"^t-[0-9a-f]{12}$")
 TASK_STATES = ("done", "blocked", "failed", "rework")   # what a turtle may report about its task (bt-task); rework: runs only
 # Reported by the turtle's model-watch extension, not by bt-task (ADR 0028): the model service failed and Pi stopped
-# retrying, or Pi is working again. Like "blocked", they only change this turtle's own task.
-MODEL_STATES = ("model_failed", "resumed")
+# retrying, or Pi is working again; or Pi stopped without a task report (#65: central command reminds it, then asks
+# the person). Like "blocked", they only change this turtle's own task.
+MODEL_STATES = ("model_failed", "resumed", "settled")
 MODEL_KINDS = ("service", "signin", "limit", "model_missing", "other")
 MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_max=200, peers_max=12)   # ADR 0022
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
@@ -1367,10 +1368,11 @@ class Supervisor:
                 writer.write(b'{"ok": false, "error": "rework is only for workflow steps"}\n')
                 return
             now = time.time()
-            if now - t.task_last < 2:
+            if state != "settled" and now - t.task_last < 2:   # settled: once per Pi run, and never delays a report
                 writer.write(b'{"ok": false, "error": "too many reports; wait a moment"}\n')
                 return
-            t.task_last = now
+            if state != "settled":
+                t.task_last = now
             handoff = None
             if req.get("handoff") is not None:
                 try:
@@ -1382,7 +1384,7 @@ class Supervisor:
                                                           "state": state, "message": message, "handoff": handoff,
                                                           **({"kind": kind, "retries": retries} if state == "model_failed" else {}),
                                                           "time": int(now * 1000)}]
-            log(f"{t.id}: task {t.task_id or t.task} reported {state}{' with a hand-off' if handoff else ''}")
+            log(f"{t.id}: task {t.task_id or t.task} {'stopped without a report' if state == 'settled' else 'reported ' + state}{' with a hand-off' if handoff else ''}")
             writer.write(json.dumps({"ok": True, **({"handoff": handoff} if handoff else {})}).encode() + b"\n")
         except Exception as e:
             log(f"task channel error ({t.id}): {e!r}")

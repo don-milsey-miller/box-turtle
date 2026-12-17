@@ -1215,7 +1215,7 @@ function runStepState(st) {
   if (st.state === 'failed' && !(k && ['interrupted', 'blocked'].includes(k.state))) return ['Stopped: needs you', 'st-bad', 'bad'];
   if (k && k.state === 'blocked') return ['Needs you', 'st-ask', 'warn'];
   if (st.state === 'waiting') return [k ? 'Waiting to go again' : 'Waiting', 'st-wait', ''];
-  if (k) return [TASK_LABEL[k.state] || k.state, TASK_KIND[k.state] === 'bad' ? 'st-bad' : '', TASK_KIND[k.state] || ''];
+  if (k) return [taskLabel(k), taskKind(k) === 'bad' ? 'st-bad' : '', taskKind(k)];
   return ['Waiting', 'st-wait', ''];
 }
 const RUN_MARK = { Complete: '✓', Approved: '✓', Waiting: '○', 'Waiting to go again': '○', 'Needs you': '!', 'Stopped: needs you': '!' };
@@ -1335,7 +1335,7 @@ async function refreshRun() {
     + (r.state === 'paused' ? '<button class="small go" id="run-resume">Continue</button> ' : '')
     + (r.state === 'queued' ? '<button class="small" id="run-unqueue">Remove from the line</button>'
       : live ? '<button class="small" id="run-cancel">Cancel run</button>' : '<button class="small" id="run-delete">Delete run</button>');
-  const blocked = r.steps.filter((st) => st.task && st.task.state === 'blocked');
+  const blocked = r.steps.filter((st) => st.task && (st.task.state === 'blocked' || (st.task.state === 'working' && st.task.wait_kind === 'unreported')));
   const failed = r.steps.filter((st) => st.state === 'failed').map((st) => st.title);
   const stepGates = live ? r.steps.filter((st) => st.state === 'approval' && st.gate) : [];
   $('#run-attention').innerHTML = finalGateHtml(r) + stepGates.map((st) => stepGateHtml(r, st)).join('')
@@ -1347,6 +1347,7 @@ async function refreshRun() {
       ? `with ${esc(r.issue.source_title)} that the event still counts, and that a turtle still has the permission its trigger needs, and skips it if not`
       : `the issue again and skips it if it was closed${r.issue && r.issue.kind === 'label' ? ' or the label was removed' : ''}`}.</p></section>` : '')
     + blocked.map((st) => st.task.wait_kind === 'model' ? modelWaitHtml(st.turtle_name, st.task, true)
+      : st.task.wait_kind === 'unreported' ? unreportedHtml(st.turtle_name, { ...st.task, run_id: r.id, title: st.title })
       : `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
       <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
   showDecision(r);
@@ -1369,7 +1370,7 @@ async function refreshRun() {
       <pre>${esc(m.text)}</pre>${m.note && m.state === 'failed' ? `<span class="hint">${esc(m.note)}</span>` : ''}</div>`).join('')
     : '<p class="hint">No messages yet. Turtles in a run can message each other with bt-message; every message is shown here.</p>';
   $('#run-history').innerHTML = r.history.length ? r.history.map((k) => `<div class="msg-row"><b>${esc(r.steps.find((x) => x.key === k.step_key)?.title || k.step_key)}</b> · ${esc(k.turtle_name)}
-      <span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>
+      <span class="badge ${taskKind(k)}">${esc(taskLabel(k))}</span>
       ${k.report ? `<div class="hint">${esc(k.report.slice(0, 300))}</div>` : ''}${handoffHtml(k.handoff)}</div>`).join('')
     : '<p class="hint">Nothing yet.</p>';
 }

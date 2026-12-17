@@ -28,8 +28,10 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'queue'").get()) db.exec('DROP TABLE queue');
   // Workflow runs (#10, ADR 0022): a run's tasks share one Pi session per turtle and carry the hand-off they reported
   const taskCols = db.prepare('PRAGMA table_info(tasks)').all().map((c) => c.name);
-  // wait_kind (#39, ADR 0028): 'model' while a blocked task waits because the model service failed (Continue retries)
-  for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT', 'wait_kind TEXT']) {
+  // wait_kind (#39, ADR 0028): 'model' while a blocked task waits because the model service failed (Continue retries);
+  // 'unreported' (#65, ADR 0035) while a working task's model stopped without reporting, after Box Turtle's reminders.
+  // nudges: reminders sent since the task's last report.
+  for (const col of ['run_id TEXT', 'step_key TEXT', 'session TEXT', 'handoff TEXT', 'wait_kind TEXT', 'nudges INTEGER NOT NULL DEFAULT 0']) {
     if (!taskCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE tasks ADD COLUMN ${col}`);
   }
   // The turtle's own model choice (#44, ADR 0033): model_conn null = its profile's, else the default
@@ -67,10 +69,12 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     active: db.prepare(`SELECT * FROM tasks WHERE turtle_id = ? AND state IN (${ACTIVE.map(() => '?').join(',')}) ORDER BY created DESC LIMIT 1`),
     history: db.prepare('SELECT * FROM tasks WHERE turtle_id = ? ORDER BY created DESC LIMIT 25'),
     taskInsert: db.prepare('INSERT INTO tasks (id, turtle_id, title, message, state, created) VALUES (?, ?, ?, ?, ?, ?)'),
-    taskState: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), wait_kind = NULL WHERE id = ?'),
-    taskStarted: db.prepare('UPDATE tasks SET state = ?, started = coalesce(started, ?), vm_id = ?, delivered = 1, wait_kind = NULL WHERE id = ?'),
-    taskFinish: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), finished = ?, wait_kind = NULL WHERE id = ?'),
+    taskState: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), wait_kind = NULL, nudges = 0 WHERE id = ?'),
+    taskStarted: db.prepare('UPDATE tasks SET state = ?, started = coalesce(started, ?), vm_id = ?, delivered = 1, wait_kind = NULL, nudges = 0 WHERE id = ?'),
+    taskFinish: db.prepare('UPDATE tasks SET state = ?, report = coalesce(?, report), finished = ?, wait_kind = NULL, nudges = 0 WHERE id = ?'),
     taskModelWait: db.prepare("UPDATE tasks SET state = 'blocked', report = ?, wait_kind = 'model' WHERE id = ?"),
+    taskNudged: db.prepare("UPDATE tasks SET nudges = nudges + 1, wait_kind = NULL WHERE id = ? AND state = 'working'"),
+    taskUnreported: db.prepare("UPDATE tasks SET wait_kind = 'unreported' WHERE id = ? AND state = 'working'"),
     taskModelOk: db.prepare("UPDATE tasks SET state = 'working', wait_kind = NULL WHERE id = ? AND state = 'blocked' AND wait_kind = 'model'"),
     // A task waiting for the person stays "blocked" when its turtle stops; only working tasks become interrupted
     taskByVm: db.prepare("SELECT * FROM tasks WHERE vm_id = ? AND state IN ('starting', 'working')"),
@@ -329,6 +333,59 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     ev('task', `${name} can't go on with "${task.title}": ${text}`, { level: 'attention', turtle_id: task.turtle_id, task_id: task.id });
   }
 
+  // ---------- unreported tasks (#65, ADR 0035) ----------
+  // Pi stopped without the model running bt-task: a working task gets a fixed reminder (at most NUDGES since its last
+  // report); after that it shows "may be finished" and the person decides. Nothing guesses whether the work is done.
+  const NUDGES = 2;
+  const reminderText = (task, mid) => `[bt:${mid}] Box Turtle: you stopped without reporting on your task "${task.title}". `
+    + 'Report it now with bt-task: '
+    + `if it is finished, bt-task done "<one-line summary>"${task.run_id ? ' (with the hand-off your step asks for)' : ''}; `
+    + 'if you need the person, bt-task blocked "<what you need>"; if you can\'t do it, bt-task failed "<why>"'
+    + `${task.run_id ? '; if the earlier step\'s work must change, bt-task rework "<what must change>"' : ''}. `
+    + 'If it isn\'t finished, carry on with it.';
+  async function remindVm(vmId, task) {
+    const mid = 'm-' + crypto.randomBytes(6).toString('hex');
+    const put = await sup({ op: 'inbox_put', vm: vmId, items: [{ id: mid, text: reminderText(task, mid) }] });
+    return !!put.ok;
+  }
+  async function onSettled(task, e) {
+    if (task.state !== 'working' || task.wait_kind === 'unreported') return;
+    const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
+    if ((task.nudges || 0) < NUDGES && await remindVm(e.vm, task)) {
+      t.taskNudged.run(task.id);
+      ev('task', `${name} stopped without reporting on "${task.title}"; Box Turtle reminded it to report (${(task.nudges || 0) + 1} of ${NUDGES})`,
+        { turtle_id: task.turtle_id, task_id: task.id });
+      return;
+    }
+    if (t.taskUnreported.run(task.id).changes) {
+      ev('task', `${name} may be finished with "${task.title}": it stopped without reporting, even after ${NUDGES} reminders. Open the turtle to decide.`,
+        { level: 'attention', turtle_id: task.turtle_id, task_id: task.id });
+    }
+  }
+  // The person's choices on an unreported task: ask it to report again, or mark it done (plain tasks only: a workflow
+  // step's hand-off can only come from its turtle)
+  async function remindTask(taskId) {
+    const task = t.taskGet.get(taskId);
+    if (!task || task.state !== 'working') throw new TurtleError("This task isn't working.", 409);
+    const tu = t.get.get(task.turtle_id);
+    const vm = await runningVm(tu);
+    if (!vm || vm.task !== (task.session || task.id) || vm.state === 'stopping') throw new TurtleError(`${tu.name} isn't running; Resume continues the task.`, 409);
+    if (!await remindVm(vm.id, task)) throw new TurtleError(`Couldn't reach ${tu.name}. Try again in a moment.`, 503);
+    t.taskNudged.run(task.id);
+    ev('task', `You asked ${tu.name} to report on "${task.title}"`, { turtle_id: tu.id, task_id: task.id });
+    return { ok: true };
+  }
+  function markDone(taskId) {
+    const task = t.taskGet.get(taskId);
+    if (!task || task.state !== 'working' || task.wait_kind !== 'unreported') throw new TurtleError("Only a task that stopped without reporting can be marked done.", 409);
+    if (task.run_id) throw new TurtleError("A workflow step can't be marked done: its hand-off comes from its turtle. Ask it to report, or answer in its terminal.", 409);
+    const tu = t.get.get(task.turtle_id);
+    t.taskFinish.run('done', "Marked done by you: the turtle didn't report.", Date.now(), task.id);
+    t.setDone.run(Date.now(), task.turtle_id);
+    ev('task', `You marked "${task.title}" done (${tu ? tu.name : 'turtle'} hadn't reported)`, { turtle_id: task.turtle_id, task_id: task.id });
+    return { ok: true };
+  }
+
   // The person continues a task that waits on the model: a running turtle gets "try again" in its conversation; a
   // stopped one (the idle rule) is started again in the same session.
   async function continueTask(taskId, rows, cols) {
@@ -358,6 +415,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       const task = t.activeBySession.get(e.session || e.task, e.task || e.session, ...ACTIVE) || t.taskGet.get(e.task || '');
       if (!task || !['working', 'blocked', 'starting'].includes(task.state)) continue;
       if (e.state === 'model_failed' || e.state === 'resumed') { onModelReport(task, e); continue; }
+      if (e.state === 'settled') { await onSettled(task, e); continue; }
       if (task.run_id && W) { await W.onReport(task, e); continue; }
       const name = (t.get.get(task.turtle_id) || {}).name || 'A turtle';
       if (e.state === 'blocked') {
@@ -492,11 +550,11 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   };
   function overview() {
     return { done24: st2.doneSince.get(Date.now() - 24 * 3600 * 1000).n, anyDone: !!st2.anyDone.get(),
-      active: st2.activeAll.all(...ACTIVE).map((k) => ({ id: k.id, title: k.title, state: k.state, report: k.report,
+      active: st2.activeAll.all(...ACTIVE).map((k) => ({ id: k.id, title: k.title, state: k.state, report: k.report, wait_kind: k.wait_kind || null,
         turtle_id: k.turtle_id, turtle_name: k.turtle_name, started: k.started, created: k.created })) };
   }
 
-  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remove, list, detail, collectReports, collectCalls, vmEnded, reconcile, drain,
+  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remindTask, markDone, remove, list, detail, collectReports, collectCalls, vmEnded, reconcile, drain,
     setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
     // The turtle's own model, or null to use its profile's (and the default). Applies from its next task.
     setModel: (id, b) => {
