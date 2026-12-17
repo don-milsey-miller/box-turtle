@@ -292,6 +292,17 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   running), Error (worker failed, or its files can't be read; says how to restart it and where its log is) and
   **Disabled** (turned off: turtles can't use it and automatic runs that need it are skipped). Search finds a card by
   its name, id or permissions. Installing is a host command, so services never appear in Add more connections.
+- **Sign-in** (ADR 0036, a section on a service's card when its extension declares one): its settings, one per row
+  (a secret is a password field that shows only "Set. Stored on this computer only"; leaving it empty keeps it;
+  **Save settings**), then:
+  - **Not set up** (grey): "Not signed in. Fill in its settings, then sign in." until the settings it needs are set,
+    then **Sign in** (its own words, such as "Sign in with Google"), which goes to the provider in this tab.
+  - **Connected**: "Signed in as <account>", settings folded, **Sign out**.
+  - **Action required**: "Its sign-in (<account>) no longer works: it was revoked or expired. Sign in again.",
+    **Sign in again**, and one needs-you entry until it is signed in again.
+  The section says where its sign-in and settings are stored (its credentials folder) and that turtles never receive
+  them. The browser comes back to Box Turtle's page ("Signed in", naming the account, or why it didn't finish) with
+  **Back to Box Turtle**.
 - **Remove…** (a dialog, from a card or from Settings → Tools): says what happens (disabled, files deleted, access
   taken from the named profiles, so installing it again grants nothing until approved again). For a connected service:
   **Keep** its data and credentials on this computer (the default; installing it again picks them up) or **Forget**

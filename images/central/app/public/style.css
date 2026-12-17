@@ -598,6 +598,12 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .ext-perms li { margin: 2px 0; }
 .ext-detail { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0 0; font-size: 14px; }
 .ext-detail dt { color: var(--muted); } .ext-detail dd { margin: 0; overflow-wrap: anywhere; }
+/* Sign-in and settings of a connected service (ADR 0036): one field per row, its hint under it */
+.ext-signin { margin: 12px 0; } .ext-signin h3 { font-size: 15px; margin: 0 0 6px; }
+.ext-signin form.ext-settings { display: flex; flex-direction: column; gap: 10px; align-items: stretch; max-width: 36rem; margin: 8px 0; }
+.ext-settings .field { display: flex; flex-direction: column; gap: 4px; }
+.ext-settings .field .hint { margin: 0; }
+.ext-settings p { margin: 0; }
 .cap-pick { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; }
 .cap-ext { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 .cap-ext > b { display: block; margin-bottom: 2px; }

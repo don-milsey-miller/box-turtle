@@ -197,6 +197,11 @@ async def service_checks(sup, ext, checked, contract, tmp):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w") as fh:
             fh.write(content if isinstance(content, str) else json.dumps(content))
+    if contract.get("settings"):   # what the owner would enter on the dashboard, written by the host's own code
+        try:
+            ext.set_settings(eid, contract["settings"])
+        except ext.ExtError as e:
+            check("tests/contract.json's settings match the manifest's config", False, e)
     section("the worker")
     sock = ext.socket_path(eid)
     os.makedirs(os.path.dirname(sock), exist_ok=True)
@@ -217,7 +222,7 @@ async def service_checks(sup, ext, checked, contract, tmp):
 
         # The turtle's side: Box Turtle's own port-1032 handler, with a grant table built as a launch builds it
         S = object.__new__(sup.Supervisor)
-        S.turtles, S.cap_events = {}, []
+        S.turtles, S.cap_events, S.signin_states, S.signin_seen = {}, [], {}, {}
         t = sup.Turtle("contract-test-000001", "contract", "interactive", 0, None)
         t.profile_name, t.cap_run = "Contract test", None
         port = os.path.join(tmp, "tv.sock_1032")
@@ -361,6 +366,7 @@ async def service_checks(sup, ext, checked, contract, tmp):
             for rc in contract.get("recheck") or []:
                 r = await S.ext_recheck(eid, rc["type"], rc.get("version", 1), rc["ref"])
                 check(f"recheck {rc['ref']}: current is {rc['current']}", r.get("ok") and r.get("current") is rc["current"], r)
+        await signin_checks(sup, ext, S, m, contract, sock, logf)
         srv.close()
     finally:
         proc.terminate()
@@ -368,6 +374,60 @@ async def service_checks(sup, ext, checked, contract, tmp):
             proc.wait(5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+async def signin_checks(sup, ext, S, m, contract, sock, logf):
+    """ADR 0036: settings and the sign-in round trip, through the host's own ops."""
+    eid = m["id"]
+    if not m.get("signin"):
+        section("sign-in (it declares none)")
+        r = await call_unix(sock, {"signin": "status"})
+        check("the worker refuses sign-in requests (it has no signin), as one JSON line", isinstance(r, dict) and r.get("ok") is False, r)
+        return
+    section("sign-in (ADR 0036)")
+    code = "contract-code-" + MARK
+    want = (contract.get("signin") or {}).get("account")
+    sup.LOG_RING.clear()
+    r = await S.ext_control("ext_signin_status", {"id": eid})
+    check("status answers before any sign-in: signed_out", r.get("ok") and r.get("state") == "signed_out", r)
+    miss = ext.missing(m, ext.settings(eid))
+    check("tests/contract.json sets every setting the sign-in needs", not miss, miss)
+    r = await S.ext_control("ext_signin_start", {"id": eid})
+    url = r.get("url", "")
+    state = next(iter(S.signin_states), "")
+    import urllib.parse as up
+    qs = up.parse_qs(up.urlsplit(url).query)
+    check("start: the host gets an https address from the worker", r.get("ok") and url.startswith("https://"), r)
+    check("... carrying the host's state and its callback address", qs.get("state") == [state]
+          and qs.get("redirect_uri") == [f"http://{sup.RELAY[0]}:{sup.RELAY[1]}/connections/ext/callback"], url[:300])
+    r = await S.ext_control("ext_signin_finish", {"state": "not-a-state-the-host-issued", "code": code})
+    check("finish with a state the host didn't issue is refused by the host", r.get("ok") is False and "expired" in r.get("error", ""), r)
+    r = await S.ext_control("ext_signin_finish", {"state": state, "code": code})
+    check("finish: the worker exchanges the code and names the account", r.get("ok") and isinstance(r.get("account"), str)
+          and (want is None or r["account"] == want), r)
+    r2 = await S.ext_control("ext_signin_finish", {"state": state, "code": code})
+    check("... and the same state can't be used twice", r2.get("ok") is False, r2)
+    r = await S.ext_control("ext_signin_status", {"id": eid})
+    check("status: signed_in, with the account", r.get("ok") and r.get("state") == "signed_in" and r.get("account"), r)
+    lst = (await S.ext_control("ext_list", {}))["extensions"]
+    me = next(e for e in lst if e["id"] == eid)
+    secret_vals = [v for k, v in ext.settings(eid).items() if any(c["name"] == k and c.get("secret") for c in m.get("config") or [])]
+    check("the dashboard's list shows which settings are set, never a secret's value", all("value" not in c for c in me["config"] if c["secret"])
+          and not any(v in json.dumps(me) for v in secret_vals), me["config"])
+    bad = []
+    for dp, _, names in os.walk(os.path.join(ext.CRED_HOME, eid)):
+        bad += [n for n in names if os.stat(os.path.join(dp, n)).st_mode & 0o077]
+    check("everything in its credentials folder is private to the owner (no group or other access)", not bad, bad)
+    await asyncio.sleep(0.3)
+    wl = open(logf, errors="replace").read()
+    leak = [s for s in [code] + secret_vals if s in wl or s in "\n".join(sup.LOG_RING)]
+    check("the code and secret settings never reach the worker's log or Box Turtle's", not leak, [x[:12] + "…" for x in leak])
+    found = [x for x in sup.extension_secrets() if any(v.encode() == x for v in secret_vals)]
+    check("the backup secret scan knows its secret settings", len(found) >= len(secret_vals) > 0 or not secret_vals, len(found))
+    r = await S.ext_control("ext_sign_out", {"id": eid})
+    check("sign out: signed_out", r.get("ok") and r.get("state") == "signed_out", r)
+    r = await S.ext_control("ext_signin_status", {"id": eid})
+    check("... and status agrees", r.get("ok") and r.get("state") == "signed_out", r)
 
 
 # ---------------------------------------------------------------- a guest tool

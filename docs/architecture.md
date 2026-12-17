@@ -245,7 +245,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   guest tool and a connected service template, and the contract tests (`scripts/extension-test.py`). Two kinds are
   built: a **guest tool** runs only inside the turtle and reaches only what the turtle already reaches; a **connected
   service** runs on the host as the owner's user (trusted, reviewed code, not a sandbox) and is reached only through
-  the checked channel. Planned: an **isolated worker** in its own VM for untrusted code, packages for extensions,
+  the checked channel. A connected service can declare **settings** (secret ones too) and a **sign-in** (ADR 0036):
+  the owner enters them on its card, the host keeps them in its credentials folder, and Box Turtle carries the
+  browser to the provider and back (`/connections/ext/callback`), while the worker speaks the provider's protocol and
+  keeps its tokens. Turtles never receive any of it. Planned: an **isolated worker** in its own VM for untrusted code, packages for extensions,
   write actions with per-call approval, and limits on calls and workers.
 - Default is no access: a profile gets only the connections and repositories you grant it.
 

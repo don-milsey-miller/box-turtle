@@ -1,4 +1,5 @@
 {
+  "settings": { "client_id": "contract-test-client", "client_secret": "contract-test-secret-0123456789" },
   "data_files": {
     "notes.json": [
       { "id": "n1", "title": "Invoice from ACME", "text": "Please pay by Friday.", "tags": ["work"], "flagged": true },
@@ -20,5 +21,6 @@
   "recheck": [
     { "type": "my-service.note.flagged", "version": 1, "ref": "n1", "current": true },
     { "type": "my-service.note.flagged", "version": 1, "ref": "n2", "current": false }
-  ]
+  ],
+  "signin": { "account": "demo@example.com" }
 }
