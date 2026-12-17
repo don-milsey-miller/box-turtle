@@ -6,7 +6,9 @@
 // - if it still fails, or the failure won't clear by waiting (sign-in refused, usage limit, a model the server doesn't
 //   have, other), it reports
 //   "model_failed" to Box Turtle on the task channel (vsock 1028), which asks the person;
-// - when Pi works again (the person typed, or Continue on the dashboard), it reports "resumed" once.
+// - when Pi works again (the person typed, or Continue on the dashboard), it reports "resumed" once;
+// - when Pi stops normally, it reports "settled" (#65). Box Turtle knows whether the task was reported: if it is still
+//   working, it reminds the model to report, and after that asks the person. Nothing here judges the work.
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
@@ -69,8 +71,12 @@ export function watch(pi: ExtensionAPI, deps: { report?: (r: object) => Promise<
   pi.on("agent_settled", async (event: any) => {
     stopTimer();
     if (event && event.aborted) { retries = 0; return; }   // the person pressed Esc: they are in control
-    if (!last || last.stopReason !== "error") { retries = 0; return; }
-    if (!hasTask()) return;
+    if (!hasTask()) { retries = 0; return; }
+    if (!last || last.stopReason !== "error") {
+      retries = 0;
+      if (last) await send({ state: "settled", message: "" });
+      return;
+    }
     const kind = classify(last, deps.retryable);
     const why = String(last.errorMessage || "unknown error").replace(/\s+/g, " ").trim().slice(0, 600);
     if (kind === "service" && retries < delays.length) {

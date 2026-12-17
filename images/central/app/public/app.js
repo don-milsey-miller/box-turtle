@@ -156,7 +156,7 @@ function renderOverview(s) {
   $('#ov-turtles').innerHTML = vms.length ? vms.map((v) => {
     const label = v.turtle_name || v.profile_name || v.turtle;
     const tu = v.turtle_id ? turtles.find((x) => x.id === v.turtle_id) : null;
-    const task = tu && tu.task && tu.task.active ? `Task: ${esc(tu.task.title)} · ${esc(TASK_LABEL[tu.task.state] || tu.task.state)}` : (v.profile ? 'No task' : v.mode);
+    const task = tu && tu.task && tu.task.active ? `Task: ${esc(tu.task.title)} · ${esc(taskLabel(tu.task))}` : (v.profile ? 'No task' : v.mode);
     return `<div class="row">
       <span class="grow">${v.turtle_id ? `<a href="#turtle/${encodeURIComponent(v.turtle_id)}"><b>${esc(label)}</b></a>` : `<b>${esc(label)}</b>`}<br>
         <span class="hint">${task}, started ${esc(new Date(v.started).toLocaleTimeString())}</span></span>
@@ -355,7 +355,7 @@ async function refreshOverview() {
   $('#ov-work').innerHTML = o.active.length ? o.active.map((k) => `<div class="row">
       <span class="grow"><a href="#turtle/${encodeURIComponent(k.turtle_id)}"><b>${esc(k.turtle_name)}</b></a>: ${esc(k.title)}
         ${k.report && k.state === 'blocked' ? `<br><span class="hint">${esc(k.report)}</span>` : ''}</span>
-      <span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span></div>`).join('')
+      <span class="badge ${taskKind(k)}">${esc(taskLabel(k))}</span></div>`).join('')
     : '<p class="hint">No tasks in progress. Open a turtle and choose <b>Assign a task</b>.</p>';
   $('#ov-recent').innerHTML = o.recent.length ? o.recent.map(eventRow).join('') : '<p class="hint">Nothing yet. What your turtles do appears here in plain language.</p>';
   const ck = o.checklist, items = [
@@ -507,6 +507,9 @@ function handleAttention(s) {
 // ---------- turtles (named instances of profiles) and their tasks ----------
 const TASK_LABEL = { queued: 'Queued', starting: 'Starting', working: 'Working', blocked: 'Waiting for you', done: 'Done',
   failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled', returned: 'Sent back' };
+// A working task whose model stopped without reporting, after Box Turtle's reminders (#65, ADR 0035)
+const taskLabel = (k) => k.state === 'working' && k.wait_kind === 'unreported' ? 'May be finished' : TASK_LABEL[k.state] || k.state;
+const taskKind = (k) => k.state === 'working' && k.wait_kind === 'unreported' ? 'warn' : TASK_KIND[k.state] || '';
 const TASK_KIND = { working: 'ok', starting: 'ok', blocked: 'warn', done: 'ok', failed: 'bad', interrupted: 'warn', queued: '', cancelled: '', returned: 'warn' };
 const VM_LABEL = { running: 'Running', starting: 'Starting', stopping: 'Stopping', stopped: 'Stopped', queued: 'Queued', failed: 'Failed' };
 let turtles = [];
@@ -519,7 +522,7 @@ function vmText(tu) {
 function taskCell(tu) {
   if (!tu.task) return '<span class="hint">No task yet</span>';
   const k = tu.task;
-  return `${esc(k.title)} <span class="badge ${TASK_KIND[k.state] || ''}">${esc(TASK_LABEL[k.state] || k.state)}</span>
+  return `${esc(k.title)} <span class="badge ${taskKind(k)}">${esc(taskLabel(k))}</span>
     ${k.report && ['blocked', 'done', 'failed', 'interrupted'].includes(k.state) ? `<br><span class="hint">${esc(k.report.slice(0, 160))}</span>` : ''}`;
 }
 function turtleButtons(tu) {
@@ -569,22 +572,23 @@ async function refreshTurtleDetail() {
   $('#h-turtle').textContent = d.name; $('#td-crumb').textContent = d.name;
   $('#td-sub').innerHTML = `From the profile <b>${esc(d.profile_name || '(deleted)')}</b>${d.role ? `: ${esc(d.role)}` : ''}`;
   setBadge($('#td-vm'), vmText(d), d.vm ? 'ok' : '');
-  setBadge($('#td-task-state'), k ? TASK_LABEL[k.state] || k.state : 'None', k ? TASK_KIND[k.state] || '' : '');
+  setBadge($('#td-task-state'), k ? taskLabel(k) : 'None', k ? taskKind(k) : '');
   $('#td-actions').innerHTML = turtleButtons(d).replace(/<a class="small-link"[^>]*>Details<\/a>/, '')
     + (active || d.run ? '' : ` <button class="small secondary" id="td-assign">Assign a task</button>`);
   $('#td-sub').innerHTML += d.run ? `<br>Reserved by the workflow run <a href="#run/${encodeURIComponent(d.run.id)}">${esc(d.run.name)}</a> until it ends or is cancelled.` : '';
   $('#td-attention').innerHTML = k && k.state === 'blocked' && k.wait_kind === 'model' ? modelWaitHtml(d.name, k, !!d.vm)
+    : k && k.state === 'working' && k.wait_kind === 'unreported' ? unreportedHtml(d.name, k)
     : k && k.state === 'blocked'
     ? `<section class="card attention"><h2>${esc(d.name)} needs you</h2><p>${esc(k.report || '')}</p>
        <p class="hint">Answer in the terminal${d.vm ? '' : ' (choose Resume to start it again)'}; the turtle reports again when it can carry on.</p></section>` : '';
   $('#td-task-h').textContent = active || !k ? 'Current task' : 'Last task';
-  $('#td-task').innerHTML = k ? `<p><b>${esc(k.title)}</b> · ${esc(TASK_LABEL[k.state] || k.state)}${k.started ? `, started ${esc(when(k.started))}` : ''}${k.finished ? `, finished ${esc(when(k.finished))}` : ''}</p>
+  $('#td-task').innerHTML = k ? `<p><b>${esc(k.title)}</b> · ${esc(taskLabel(k))}${k.started ? `, started ${esc(when(k.started))}` : ''}${k.finished ? `, finished ${esc(when(k.finished))}` : ''}</p>
       ${k.report ? `<p class="hint">Last report: ${esc(k.report)}</p>` : ''}${taskModelLine(k)}
       <details><summary>Task as given</summary><pre>${esc(k.message || '')}</pre></details>`
     : '<p class="hint">No task yet. A task reserves this turtle until it is done or cancelled.</p>';
   $('#td-task-actions').innerHTML = active ? `<button class="small task-cancel" data-task="${esc(active.id)}">Cancel task</button>` : '';
   $('#td-history').innerHTML = d.tasks.length ? d.tasks.map((x) => `<tr><td>${esc(x.title)}</td>
-      <td><span class="badge ${TASK_KIND[x.state] || ''}">${esc(TASK_LABEL[x.state] || x.state)}</span></td>
+      <td><span class="badge ${taskKind(x)}">${esc(taskLabel(x))}</span></td>
       <td>${esc((x.report || '').slice(0, 200))}</td><td>${esc(when(x.finished))}</td></tr>`).join('')
     : '<tr><td colspan="4" class="hint">No tasks yet.</td></tr>';
   $('#td-facts').innerHTML = `<dt>Status</dt><dd>${esc(vmText(d))}${d.vm ? `, since ${esc(new Date(d.vm.started).toLocaleTimeString())}` : ''}</dd>
@@ -593,6 +597,14 @@ async function refreshTurtleDetail() {
   $('#td-adv').innerHTML = `<dt>Turtle id</dt><dd>${esc(d.id)}</dd>${d.vm ? `<dt>VM</dt><dd>${esc(d.vm.id)}</dd><dt>Memory</dt><dd>${esc(d.vm.mem_mb)} MB</dd><dt>Slot</dt><dd>${esc(d.vm.slot)}</dd>` : ''}`;
 }
 setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement)) refreshTurtleDetail(); }, 4000);
+// A task whose model stopped without reporting (#65, ADR 0035). Box Turtle doesn't judge the work: the person reads
+// the terminal and decides. A workflow step can't be marked done (its hand-off comes from its turtle).
+function unreportedHtml(name, k) {
+  return `<section class="card attention unreported"><h2>${esc(name)} may be finished: it hasn't reported</h2>
+    <p>It stopped working on "${esc(k.title)}" without running <code>bt-task</code>, even after Box Turtle reminded it twice.</p>
+    <p class="hint">Look at its last words in the terminal, then decide. ${k.run_id ? 'This is a workflow step: its hand-off can only come from the turtle, so ask it again or answer in its terminal.' : 'Mark done records it as done with your word instead of a report.'}</p>
+    <p>${k.run_id ? '' : `<button class="small go task-mark-done" data-task="${esc(k.id)}">Mark done</button> `}<button class="small secondary task-remind" data-task="${esc(k.id)}">Ask it to report</button>${k.run_id ? '' : ` <button class="small secondary task-cancel" data-task="${esc(k.id)}">Cancel task</button>`} <span class="msg" role="status"></span></p></section>`;
+}
 // A task waiting because the model service failed (#39, ADR 0028): Continue tries again in the same conversation
 function modelWaitHtml(name, k, running) {
   const signin = /sign-in was refused/.test(k.report || '');
@@ -609,6 +621,20 @@ document.addEventListener('click', async (e) => {
     try { await api(`/api/tasks/${encodeURIComponent(b.dataset.task)}/continue`, { ...lastSize }); m.textContent = 'Trying again…'; }
     catch (er) { m.className = 'msg bad'; m.textContent = er.message; b.disabled = false; }
     refreshTurtleDetail(); refreshTurtles(); refreshRun();
+    return;
+  }
+  if (b.classList.contains('task-remind') || b.classList.contains('task-mark-done')) {
+    const m = b.parentElement.querySelector('.msg'), remind = b.classList.contains('task-remind');
+    b.disabled = true; m.className = 'msg'; m.textContent = remind ? 'Asking…' : 'Saving…';
+    const onRun = !!b.closest('#run-attention');
+    try {
+      await api(`/api/tasks/${encodeURIComponent(b.dataset.task)}/${remind ? 'remind' : 'mark-done'}`, {});
+      m.textContent = remind ? 'Asked. It should report shortly.' : 'Marked done.';
+    } catch (er) { m.className = 'msg bad'; m.textContent = er.message; b.disabled = false; return; }
+    // The card goes away once dealt with: focus moves to the task (or the run) instead of being lost
+    await Promise.all([onRun ? refreshRun() : refreshTurtleDetail(), refreshTurtles()]);
+    const to = $(onRun ? '#h-run' : '#td-task-h');
+    if (to && !document.activeElement?.closest?.('#td-attention, #run-attention')) to.focus();
     return;
   }
   if (b.classList.contains('turtle-start')) { b.disabled = true; await startTurtle(b.dataset.tid); }

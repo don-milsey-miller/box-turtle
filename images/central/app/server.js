@@ -263,8 +263,8 @@ E.needs((key) => {
   const [what, id] = key.split(/:(.*)/);
   if (what === 'run') return W.needsYouById(id) ? { href: `#run/${id}` } : null;
   if (what === 'task') {
-    const k = db.prepare('SELECT state, run_id, turtle_id FROM tasks WHERE id = ?').get(id);
-    return k && k.state === 'blocked' ? { href: k.run_id ? `#run/${k.run_id}` : `#turtle/${encodeURIComponent(k.turtle_id)}` } : null;
+    const k = db.prepare('SELECT state, wait_kind, run_id, turtle_id FROM tasks WHERE id = ?').get(id);
+    return k && (k.state === 'blocked' || (k.state === 'working' && k.wait_kind === 'unreported')) ? { href: k.run_id ? `#run/${k.run_id}` : `#turtle/${encodeURIComponent(k.turtle_id)}` } : null;
   }
   if (what === 'trigger') {
     const t = db.prepare('SELECT workflow_id, enabled, off_reason, missed_at FROM wf_triggers WHERE id = ?').get(id);
@@ -438,7 +438,7 @@ const server = http.createServer(async (req, res) => {
       const tlist = await T.list();
       const c = await sup({ op: 'cred_status' }).catch(() => ({}));
       return send(res, 200, { ok: true, ...ov,
-        counts: { turtles: tlist.length, running: tlist.filter((x) => x.vm).length, waiting: ov.active.filter((k) => k.state === 'blocked').length,
+        counts: { turtles: tlist.length, running: tlist.filter((x) => x.vm).length, waiting: ov.active.filter((k) => k.state === 'blocked' || k.wait_kind === 'unreported').length,
           working: ov.active.filter((k) => ['working', 'starting'].includes(k.state)).length, queued: ov.active.filter((k) => k.state === 'queued').length },
         recent: E.list({ limit: 8 }),
         checklist: { model: !!(c.ok && c.stored && !c.needs_attention), github: connLast.github === 'connected', turtle: tlist.length > 0, task: ov.anyDone,
@@ -702,6 +702,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, 404, { ok: false, error: 'not found' });
     }
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/cancel$/))) return send(res, 200, await T.cancel(m[1]));
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/remind$/))) return send(res, 200, await T.remindTask(m[1]));
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/mark-done$/))) return send(res, 200, T.markDone(m[1]));
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/continue$/))) {
       const b = await readJson(req), r = await T.continueTask(m[1], b.rows, b.cols);
       return send(res, r.ok ? 200 : 400, r);

@@ -65,6 +65,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   `bt-task`: **done**, **waiting for you** (an attention item on Overview, in the turtle's words) or **failed**. A
   turtle that stops mid-task leaves the task **interrupted**; **Resume** continues it in the same session. Task
   states: queued, starting, working, waiting for you, interrupted, done, failed, cancelled. Current.
+- **When the model forgets to report** (#65): the turtle's model-watch extension tells Box Turtle each time Pi stops
+  normally (`settled`). If the task is still working, central command puts a fixed reminder into the conversation
+  (at most twice since the last report), then shows the task as **May be finished** and leaves the decision to you:
+  Mark done, Ask it to report, or Cancel. Nothing judges the work (no AI inside Box Turtle).
 - **When the model service fails** (#39): a Pi extension in the turtle notices when Pi has stopped retrying a failed
   model call. A passing failure (overloaded, rate limited, a server error) is tried again after 2 and then 5 minutes;
   if it still fails, or the sign-in was refused or a usage limit was reached, the task waits for you with the reason

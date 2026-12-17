@@ -125,7 +125,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)`),
     taskHandoff: db.prepare('UPDATE tasks SET handoff = ? WHERE id = ?'),
     taskDelivered: db.prepare('UPDATE tasks SET delivered = 1 WHERE id = ?'),
-    taskInjected: db.prepare("UPDATE tasks SET state = 'working', started = coalesce(started, ?), vm_id = ?, wait_kind = NULL WHERE id = ?"),
+    taskInjected: db.prepare("UPDATE tasks SET state = 'working', started = coalesce(started, ?), vm_id = ?, wait_kind = NULL, nudges = 0 WHERE id = ?"),
   };
 
   class WorkflowError extends T.TurtleError {}

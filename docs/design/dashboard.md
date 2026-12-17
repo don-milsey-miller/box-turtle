@@ -25,6 +25,12 @@ Logo: [../images/box-turtle-logo.png](../images/box-turtle-logo.png) (full-size 
   minutes) didn't help, its task is Waiting for you. The turtle page and the run view show "… needs you: the model
   stopped answering", the reason, and **Continue** (tries again in the same conversation). A refused sign-in links
   to Connections.
+- **It may be finished: it hasn't reported** (#65): when a turtle's model stops without running `bt-task` while its
+  task is Working, Box Turtle reminds it with fixed text (at most twice since its last report; Activity records each
+  reminder). If it still hasn't reported, the task shows **May be finished** (overview, turtle list, turtle page, run
+  view; counted under Need you) and the card "… may be finished: it hasn't reported" offers **Mark done** (your word
+  instead of a report; not for workflow steps, whose hand-off comes from the turtle), **Ask it to report** (one more
+  reminder) and **Cancel task**. Box Turtle never judges whether the work is done: the person reads the terminal.
 - **The terminal is first-class.** Every running turtle has an **Open terminal** action that shows Pi's own
   interface. There is no separate chat in the dashboard.
 - **Basic first, advanced folded.** Forms show what most people need; the rest is behind "Show advanced options".
