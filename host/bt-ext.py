@@ -171,7 +171,7 @@ def params_schema(perm):
 
 # ---------------- the manifest (ADR 0034 §2) ----------------
 TOP_KEYS = {"format", "version", "id", "release", "kind", "title", "description", "permissions", "actions",
-            "triggers", "config", "worker", "files"}
+            "triggers", "config", "signin", "worker", "files"}
 
 
 def check_files(files):
@@ -315,7 +315,7 @@ def check_manifest(m, read=None):
     names = set()
     for i, c in enumerate(cfg):
         where = f"config[{i}]"
-        _only(c, {"name", "type", "text", "default"}, where)
+        _only(c, {"name", "type", "text", "default", "secret"}, where)
         n = c.get("name")
         if not isinstance(n, str) or not CONFIG_RE.match(n) or n in names:
             raise ExtError(f"{where}: name is lowercase letters, digits and _, once each")
@@ -323,12 +323,29 @@ def check_manifest(m, read=None):
         if c.get("type") not in ("string", "integer", "boolean"):
             raise ExtError(f"{n}: type is string, integer or boolean")
         _text(c.get("text"), f"{n} text", 1, 200)
+        if c.get("secret") not in (None, True, False):
+            raise ExtError(f"{n}: secret is true or false")
+        if c.get("secret"):   # entered on the dashboard, kept in the credentials folder (ADR 0036)
+            if c["type"] != "string" or "default" in c:
+                raise ExtError(f"{n}: a secret setting is a string, with no default")
+            continue
         if "default" in c:
             d = c["default"]
             if {"string": str, "integer": int, "boolean": bool}[c["type"]] is not type(d):
                 raise ExtError(f"{n}: the default must be a {c['type']}")
             if SECRET_NAME_RE.search(n) or isinstance(d, str) and SECRET_VALUE_RE.search(d):
                 raise ExtError(f"{n}: looks like a secret. Secrets go through the Connections page, never a manifest")
+
+    si = m.get("signin")
+    if si is not None:   # ADR 0036: the worker signs in to its service; the host does the browser round trip
+        if kind != "service":
+            raise ExtError("signin: only a connected service signs in to an account")
+        _only(si, {"title", "account", "needs"}, "signin")
+        _text(si.get("title"), "signin title", 1, 60)
+        _text(si.get("account"), "signin account", 1, 80)
+        needs = si.get("needs", [])
+        if not isinstance(needs, list) or len(set(map(str, needs))) != len(needs) or any(x not in names for x in needs):
+            raise ExtError("signin needs: a list of config names it declares, once each")
 
     w = m.get("worker")
     if kind == "service":
@@ -792,8 +809,78 @@ def public(eid):
                          "permission": a.get("permission")} for a in m.get("actions") or []],
             "triggers": [{"type": t["type"], "version": t["version"], "title": t.get("title"), "permission": t["permission"],
                           "filters": t.get("filters") or {}} for t in m.get("triggers") or []],
-            "config": [{k: c[k] for k in ("name", "type", "text") if k in c} for c in m.get("config") or []],
+            "config": settings_public(m, settings(eid)) if m["kind"] == "service" else [],
+            "signin": {**{k: m["signin"][k] for k in ("title", "account")}, "needs": list(m["signin"].get("needs", [])),
+                       "missing": missing(m, settings(eid))} if m.get("signin") else None,
             "worker": health(eid) if m["kind"] == "service" else None}
+
+
+# ---------------- settings and sign-in (ADR 0036) ----------------
+SETTINGS = "settings.json"   # in the credentials folder, mode 600: every value the owner entered, secret or not
+SETTING_MAX = 4000
+
+
+def settings_path(eid):
+    return os.path.join(CRED_HOME, eid, SETTINGS)
+
+
+def settings(eid):
+    try:
+        with open(settings_path(eid)) as fh:
+            v = json.load(fh)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def settings_public(m, values):
+    """The manifest's settings as the dashboard may see them: a secret's value never, only whether it is set."""
+    out = []
+    for c in m.get("config") or []:
+        e = {k: c[k] for k in ("name", "type", "text") if k in c}
+        e["secret"] = bool(c.get("secret"))
+        e["set"] = c["name"] in values
+        if not e["secret"]:
+            e["value"] = values.get(c["name"], c.get("default"))
+        out.append(e)
+    return out
+
+
+def missing(m, values):
+    """The settings sign-in needs that aren't set yet."""
+    return [n for n in (m.get("signin") or {}).get("needs", []) if n not in values]
+
+
+def set_settings(eid, values):
+    """Set (or, with null, clear) settings by name; checked against the manifest. Returns the names changed; the
+    worker is restarted so it reads them. Values are never logged or returned."""
+    ld = load(eid)
+    if not ld or ld["manifest"]["kind"] != "service":
+        raise ExtError(f"{eid} is not an installed connected service")
+    cfg = {c["name"]: c for c in ld["manifest"].get("config") or []}
+    if not isinstance(values, dict) or not values:
+        raise ExtError("values: an object of setting name -> value (null clears it)")
+    cur = settings(eid)
+    for n, v in values.items():
+        c = cfg.get(n)
+        if c is None:
+            raise ExtError(f"{str(n)[:40]!r} is not one of {eid}'s settings")
+        if v is None:
+            cur.pop(n, None)
+            continue
+        t = {"string": str, "integer": int, "boolean": bool}[c["type"]]
+        if type(v) is not t or (t is str and (not 0 < len(v) <= SETTING_MAX or CONTROL_RE.search(v))):
+            raise ExtError(f"{n}: expected {'text of 1 to %d characters' % SETTING_MAX if t is str else c['type']}")
+        cur[n] = v
+    d = os.path.join(CRED_HOME, eid)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    tmp = settings_path(eid) + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(cur, fh)
+    os.replace(tmp, settings_path(eid))
+    note = unit_ctl("restart", eid) if enabled(eid) else None
+    return {"changed": sorted(values), "worker": note}
 
 
 def list_public():

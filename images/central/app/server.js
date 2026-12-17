@@ -257,6 +257,8 @@ setInterval(() => W.cleanup().catch(() => {}), 3600 * 1000);
 // Triggers (#25, ADR 0030): GitHub issues and labels start workflow runs; automatic runs go one at a time (workflows.js)
 const TR = require('./triggers.js')({ db, sup, P, q, T, W, ev: E.ev });
 setInterval(() => TR.tick().catch((e) => console.log(`BT-MGMT: triggers: ${e.message}`)), 15000);
+// A connected service whose sign-in stopped working needs the person (ADR 0036): checked every 5 minutes
+setInterval(() => X.list().catch(() => {}), 5 * 60 * 1000);
 // ---------- opt-in backups (#14, ADR 0025) ----------
 // Activity's "Needs you" (owner, 2026-12-15): where the person deals with it, or nothing once it is dealt with
 E.needs((key) => {
@@ -271,6 +273,7 @@ E.needs((key) => {
     return t && ((!t.enabled && t.off_reason) || t.missed_at) ? { href: `#workflow/${t.workflow_id}/triggers` } : null;
   }
   if (what === 'conn') return connLast.model === 'attention' || connLast.github === 'attention' ? { href: '#connections' } : null;
+  if (what === 'ext') return X.needsYou(id) ? { href: '#connections' } : null;
   if (what === 'backup') return (q.metaGet.get('backup_error') || {}).value ? { href: '#connections' } : null;
   return null;
 });
@@ -307,9 +310,9 @@ function readJson(req) {
   });
 }
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function githubPage(body) {
+function githubPage(body, title = 'Box Turtle: GitHub') {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Box Turtle: GitHub</title><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1f2421;background:#f6f6f4}
+<title>${title}</title><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 20px;color:#1f2421;background:#f6f6f4}
 a{color:#2f6f4f}.btn{display:inline-block;padding:10px 16px;border-radius:8px;background:#2f6f4f;color:#fff;text-decoration:none}
 @media (prefers-color-scheme: dark){body{background:#161a18;color:#e6e9e7}a{color:#5fb38a}.btn{background:#5fb38a;color:#0c1410}}</style>
 </head><body>${body}</body></html>`;
@@ -356,6 +359,17 @@ const server = http.createServer(async (req, res) => {
            <p><a class="btn" href="${escHtml(r.install_url)}">Install the app on GitHub</a></p>
            <p><a href="/#connections">Back to Box Turtle</a></p>`
         : `<h1>GitHub setup did not finish</h1><p>${escHtml(r.error)}</p><p><a href="/#connections">Back to Box Turtle</a></p>`), 'text/html; charset=utf-8');
+    }
+    // A connected service's sign-in comes back here (ADR 0036). Like GitHub's callback it works without the session
+    // cookie: the host acts only on a single-use state it issued, and hands the code to that extension's worker only.
+    if (req.method === 'GET' && url.pathname === '/connections/ext/callback') {
+      const p = url.searchParams;
+      const r = await X.signinFinish(p.get('state') || '', p.get('code') || '', !!p.get('error'));
+      return send(res, r.ok ? 200 : 400, githubPage(r.ok
+        ? `<h1>Signed in</h1><p><b>${escHtml(r.title)}</b> is signed in as <b>${escHtml(r.account)}</b>. The sign-in is stored on this computer only.</p>
+           <p><a class="btn" href="/#connections">Back to Box Turtle</a></p>`
+        : `<h1>The sign-in did not finish</h1><p>${escHtml(r.error || 'Something went wrong.')}</p><p><a href="/#connections">Back to Box Turtle</a></p>`,
+        'Box Turtle: sign-in'), 'text/html; charset=utf-8');
     }
     if (req.method === 'GET' && url.pathname === '/connections/github/installed') {
       return send(res, 200, githubPage(`<h1>Installed</h1><p>GitHub finished installing the app. Box Turtle picks it up automatically.</p>
@@ -524,6 +538,11 @@ const server = http.createServer(async (req, res) => {
       if (on === false) TR.stopSource(m[1], 'off');   // ADR 0034 §4: its triggers stop
       return send(res, 200, r);
     }
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})\/settings$/))) {
+      return send(res, 200, await X.setSettings(m[1], (await readJson(req)).values));
+    }
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})\/signin$/))) return send(res, 200, await X.signinStart(m[1]));
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})\/signout$/))) return send(res, 200, await X.signOut(m[1]));
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/extensions\/([a-z][a-z0-9-]{1,39})\/remove$/))) {
       const r = await X.remove(m[1], (await readJson(req)).forget === true);
       TR.stopSource(m[1], 'removed');

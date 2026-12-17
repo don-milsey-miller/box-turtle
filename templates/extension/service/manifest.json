@@ -112,6 +112,27 @@
       }
     }
   ],
+  "config": [
+    {
+      "name": "client_id",
+      "type": "string",
+      "text": "Client ID of your My service app"
+    },
+    {
+      "name": "client_secret",
+      "type": "string",
+      "text": "Client secret of your My service app",
+      "secret": true
+    }
+  ],
+  "signin": {
+    "title": "Sign in to My service",
+    "account": "your My service account",
+    "needs": [
+      "client_id",
+      "client_secret"
+    ]
+  },
   "worker": {
     "command": [
       "python3",
@@ -121,9 +142,9 @@
     "python": ">=3.9"
   },
   "files": {
-    "README.md": "sha256:5a14e957a3b2195aadfac67231b4cbdd3a4236328c82e68c233dec09656c3a89",
+    "README.md": "sha256:ea7934e40a52001f7050cc29b97cc1e826098f50c9425f73b33c522bf0f9bf29",
     "schemas/note-summary.json": "sha256:590d18bd36bc8b9b16939760dd9bed68e843f52369a853853bebbdc6c118d1c8",
-    "tests/contract.json": "sha256:b53725f1d212e4f72fff18502c15a2aef743164e94968a029671301ff6557308",
-    "worker/main.py": "sha256:da8e664c36b0e136280c9c7cabda7566c38f7423e0bc250b0b75d82d59a82225"
+    "tests/contract.json": "sha256:33166f829f8cb728a4c627bb069e2e57f1ae4aad0b5c4ee5599468b358ee6b6a",
+    "worker/main.py": "sha256:aebf30d780b3c0c17accb0fef092104ba597d769f859b70b019b65ada1a87f6f"
   }
 }

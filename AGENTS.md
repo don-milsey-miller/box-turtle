@@ -30,6 +30,10 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
     and grants each permission to a profile with their approval; until then it gives no turtle anything.
   - Credentials never go into a guest tool, a manifest, a profile or a file. Only a connected service's worker reads
     them, from its credentials folder, and it never puts them in an answer or a log.
+  - A service that needs a client id, an API key or an account declares them as settings (`"secret": true` for a
+    secret) and a `signin` in its manifest; the owner enters them and signs in on its card. Never ask the owner to
+    paste a secret into a file or a chat. The worker speaks the provider's sign-in protocol (see "Signing in" in
+    `docs/extension-format.md`).
   - Return large results in pages (`page` in, `next_page` out), never as one huge answer.
   - Turtles can call only the actions of extensions the person installed and granted: that is the host's list of
     requests on port 1032, and the host checks every call and argument. Don't add another way to reach the host.

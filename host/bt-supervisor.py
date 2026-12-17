@@ -23,7 +23,7 @@ Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016
 import asyncio, base64, collections, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, \
     socket, subprocess, sys, tempfile, threading, time, tty, fcntl
 
-API_VERSION = 3   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove/ext_events/ext_recheck
+API_VERSION = 4   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove/ext_events/ext_recheck; 4: settings and sign-in for connected services (ADR 0036): ext_config_set, ext_signin_start/finish/status, ext_sign_out
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BT_HOME = os.environ.get("BT_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "box-turtle")
@@ -158,6 +158,7 @@ def host_secrets():
     except (OSError, ValueError):
         pass
     out += [k.encode() for k in btinf.keys() if len(k) >= 16]   # model connection API keys (ADR 0033)
+    out += extension_secrets()   # every connected service's settings and tokens (ADR 0036)
     for name in ("github-app.pem", "github-merger.pem", "github-backup.pem"):
         try:
             with open(os.path.join(cred_dir, name), "rb") as f:
@@ -165,6 +166,37 @@ def host_secrets():
             out += [body[i:i + 64] for i in range(0, len(body) - 63, 64)]   # any line of the key
         except OSError:
             pass
+    return out
+
+
+def extension_secrets():
+    """Strings of 16 or more characters in every installed extension's credentials folder: JSON values (nested), or the
+    lines of other files. Never logged."""
+    out = []
+
+    def walk(v):
+        if isinstance(v, str):
+            if len(v) >= 16:
+                out.append(v.encode())
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    for eid in btext.state():
+        root = os.path.join(btext.CRED_HOME, eid)
+        for dp, _, names in os.walk(root):
+            for n in names:
+                try:
+                    with open(os.path.join(dp, n), "rb") as fh:
+                        data = fh.read(1024 * 1024)
+                except OSError:
+                    continue
+                try:
+                    walk(json.loads(data))
+                except ValueError:
+                    out += [l.strip() for l in data.splitlines() if len(l.strip()) >= 16]
     return out
 
 
@@ -744,6 +776,8 @@ class Supervisor:
         self.capacity = self.load_capacity()
         self.inst_lock = asyncio.Lock()
         self.gh_states = {}         # single-use GitHub manifest states -> (expiry, "turtle" | "merger")
+        self.signin_states = {}     # single-use sign-in states for connected services (ADR 0036) -> (expiry, extension id)
+        self.signin_seen = {}       # extension id -> (time, {"state", "account"?}): the last sign-in status a worker gave
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
         self.cap_events = []        # capability calls (ADR 0034), drained by central command for Activity; never args
         self.msg_events = []        # messages sent and acknowledged by turtles (bt-message), drained by central command
@@ -2181,18 +2215,147 @@ class Supervisor:
         log(f"extension {eid}: recheck {ty} -> {'current' if current else 'not current'}")
         return {"ok": True, "current": current}
 
+    async def worker_ask(self, eid, msg, timeout=60):
+        """One request to a service's worker on its socket: the parsed answer, or None (not running, no answer)."""
+        try:
+            r, w = await asyncio.open_unix_connection(btext.socket_path(eid), limit=CAP_LINE_MAX)
+        except (FileNotFoundError, ConnectionRefusedError, OSError):
+            return None
+        try:
+            w.write(json.dumps(msg).encode() + b"\n")
+            await w.drain()
+            line = await asyncio.wait_for(r.readline(), timeout)
+            ans = json.loads(line)
+            return ans if isinstance(ans, dict) else None
+        except (OSError, ValueError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+            return None
+        finally:
+            w.close()
+
+    # ---------- signing in to a connected service (ADR 0036) ----------
+    # The worker speaks the provider's protocol; the host issues a single-use state per sign-in, gives the worker the
+    # relay's callback address, and hands the code back only to the extension the state was issued for. Settings,
+    # codes, tokens and account names are never logged.
+    SIGNIN_TTL = 3600
+    SIGNIN_STATUSES = ("signed_in", "signed_out", "expired")
+
+    def signin_ready(self, eid):
+        """(manifest, error): an installed, enabled service with signin and every setting it needs."""
+        ld = btext.load(eid)
+        m = ld and ld["manifest"]
+        if not m or m["kind"] != "service" or not m.get("signin"):
+            return None, f"{eid} has no sign-in"
+        if not btext.enabled(eid):
+            return None, f"{m['title']} is turned off; turn it on first"
+        miss = btext.missing(m, btext.settings(eid))
+        if miss:
+            return None, f"{m['title']} needs its settings first: {', '.join(miss)}"
+        return m, None
+
+    def signin_answer(self, ans):
+        """A worker's status answer, or None if it isn't one."""
+        res = ans.get("result") if isinstance(ans, dict) and ans.get("ok") is True else None
+        if not isinstance(res, dict) or res.get("state") not in self.SIGNIN_STATUSES:
+            return None
+        acct = res.get("account")
+        out = {"state": res["state"]}
+        if isinstance(acct, str) and 0 < len(acct) <= 200 and not btext.CONTROL_RE.search(acct):
+            out["account"] = acct
+        return out
+
+    async def signin_status(self, eid, fresh=False, timeout=5):
+        now = time.time()
+        seen = self.signin_seen.get(eid)
+        if seen and not fresh and now - seen[0] < 60:
+            return seen[1]
+        st = self.signin_answer(await self.worker_ask(eid, {"signin": "status"}, timeout))
+        if st is None:
+            return {"state": "unknown"}
+        self.signin_seen[eid] = (now, st)
+        return st
+
+    async def ext_signin(self, op, eid, req):
+        if op == "ext_signin_start":
+            m, err = self.signin_ready(eid)
+            if err:
+                return {"ok": False, "error": err}
+            now = time.time()
+            self.signin_states = {k: v for k, v in self.signin_states.items() if v[0] > now}
+            if len(self.signin_states) >= 10:
+                return {"ok": False, "error": "too many sign-ins started; finish one or wait an hour"}
+            state = secrets.token_urlsafe(24)
+            redirect = f"http://{RELAY[0]}:{RELAY[1]}/connections/ext/callback"
+            ans = await self.worker_ask(eid, {"signin": "start", "state": state, "redirect_uri": redirect})
+            url = ans.get("result", {}).get("url") if isinstance(ans, dict) and ans.get("ok") is True and isinstance(ans.get("result"), dict) else None
+            if not (isinstance(url, str) and url.startswith("https://") and len(url) <= 4000 and state in url
+                    and not btext.CONTROL_RE.search(url) and " " not in url):
+                log(f"extension {eid}: sign-in couldn't start (no usable address from its worker)")
+                return {"ok": False, "error": f"{m['title']} couldn't start the sign-in" + ("" if ans else ": its worker isn't running")}
+            self.signin_states[state] = (now + self.SIGNIN_TTL, eid)
+            log(f"extension {eid}: sign-in started")
+            return {"ok": True, "url": url}
+        if op == "ext_signin_finish":   # the browser came back to the relay; only a state this host issued counts (once)
+            state, code = req.get("state"), req.get("code")
+            expires, sid = self.signin_states.pop(state, (0, None)) if isinstance(state, str) else (0, None)
+            if expires < time.time():
+                return {"ok": False, "error": "this sign-in link has expired or was already used; start again from the Connections page"}
+            title = (btext.load(sid) or {}).get("manifest", {}).get("title", sid)
+            if req.get("denied"):
+                log(f"extension {sid}: sign-in cancelled at the provider")
+                return {"ok": False, "id": sid, "title": title, "error": f"the sign-in to {title} was cancelled or refused"}
+            if not isinstance(code, str) or not 0 < len(code) <= 4096 or btext.CONTROL_RE.search(code):
+                return {"ok": False, "id": sid, "title": title, "error": "the provider sent no usable code"}
+            ans = await self.worker_ask(sid, {"signin": "finish", "state": state, "code": code}, 120)
+            res = ans.get("result") if isinstance(ans, dict) and ans.get("ok") is True else None
+            acct = res.get("account") if isinstance(res, dict) else None
+            if not (isinstance(acct, str) and 0 < len(acct) <= 200 and not btext.CONTROL_RE.search(acct)):
+                why = ans.get("message") if isinstance(ans, dict) and isinstance(ans.get("message"), str) else "its worker gave no usable answer"
+                log(f"extension {sid}: sign-in failed")
+                return {"ok": False, "id": sid, "title": title, "error": f"{title}: {btext.CONTROL_RE.sub(' ', why)[:300]}"}
+            self.signin_seen[sid] = (time.time(), {"state": "signed_in", "account": acct})
+            log(f"extension {sid}: signed in")
+            return {"ok": True, "id": sid, "title": title, "account": acct}
+        ld = btext.load(eid)
+        if not ld or not ld["manifest"].get("signin"):
+            return {"ok": False, "error": f"{eid} has no sign-in"}
+        if op == "ext_signin_status":
+            return {"ok": True, **(await self.signin_status(eid, fresh=True))}
+        if op == "ext_sign_out":
+            ans = await self.worker_ask(eid, {"signin": "sign_out"}, 60)
+            st = self.signin_answer(ans) or ({"state": "signed_out"} if isinstance(ans, dict) and ans.get("ok") is True else None)
+            if st is None:
+                return {"ok": False, "error": f"{ld['manifest']['title']} couldn't sign out" + ("" if ans else ": its worker isn't running")}
+            self.signin_seen[eid] = (time.time(), st)
+            log(f"extension {eid}: signed out")
+            return {"ok": True, **st}
+
     async def ext_control(self, op, req):
         """Installed extensions for central command: list, enable or disable, remove. Installing is a host command."""
         try:
             if op == "ext_list":
                 exts = await asyncio.to_thread(btext.list_public)
+                async def status(e):   # each signed-in service's last status (asked at most once a minute)
+                    if e.get("signin") and e.get("enabled") and e.get("worker") == "running":
+                        e["signin"].update(await self.signin_status(e["id"]))
+                    elif e.get("signin"):
+                        e["signin"]["state"] = "unknown"
+                await asyncio.gather(*(status(e) for e in exts))
                 for e in exts:
                     e["turtles"] = [{"vm": t.id, "instance": t.instance} for t in self.turtles.values() if t.ended is None
                                     and (any(g["extension"] == e["id"] for g in t.grants.values()) or e["id"] in (t.cap_ext or {}))]
                 return {"ok": True, "extensions": exts}
+            if op == "ext_signin_finish":
+                return await self.ext_signin(op, None, req)
             eid = req.get("id")
             if not isinstance(eid, str) or not btext.ID_RE.match(eid):
                 return {"ok": False, "error": "bad extension id"}
+            if op in ("ext_signin_start", "ext_signin_status", "ext_sign_out"):
+                return await self.ext_signin(op, eid, req)
+            if op == "ext_config_set":
+                r = await asyncio.to_thread(btext.set_settings, eid, req.get("values"))
+                self.signin_seen.pop(eid, None)
+                log(f"extension {eid}: settings changed ({', '.join(r['changed'])}){': ' + r['worker'] if r['worker'] else ''}")
+                return {"ok": True, **r}
             if op == "ext_set":
                 if not isinstance(req.get("enabled"), bool):
                     return {"ok": False, "error": "enabled: true or false"}
@@ -2203,6 +2366,7 @@ class Supervisor:
                 if req.get("forget") not in (None, True, False):
                     return {"ok": False, "error": "forget: true or false"}
                 r = await asyncio.to_thread(btext.remove, eid, bool(req.get("forget")))
+                self.signin_seen.pop(eid, None)
                 log(f"extension {eid} removed" + (" with its data and credentials" if r.get("forgot") else " (its data and credentials folders are kept)"))
                 return {"ok": True, **r}
             if op == "ext_events":   # trigger events from a service's outbox (ADR 0034 §7): read, then acknowledge
@@ -2351,7 +2515,8 @@ class Supervisor:
                 resp = await self.connections(op, req)
             elif op == "cap_grants":   # narrow or clear a running turtle's grants at once (revocation, ADR 0034 §6)
                 resp = self.cap_grants(req)
-            elif op in ("ext_list", "ext_set", "ext_remove", "ext_events", "ext_recheck"):   # installed extensions; installing is a host command
+            elif op in ("ext_list", "ext_set", "ext_remove", "ext_events", "ext_recheck", "ext_config_set",
+                        "ext_signin_start", "ext_signin_finish", "ext_signin_status", "ext_sign_out"):   # installed extensions; installing is a host command
                 resp = await self.ext_control(op, req)
             elif op == "cred_status":
                 try:
