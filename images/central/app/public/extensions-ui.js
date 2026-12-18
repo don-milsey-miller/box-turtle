@@ -12,49 +12,7 @@ function extState(e) {
   if (e.error) return 'error';
   if (!e.enabled) return 'disabled';
   if (e.kind !== 'service') return 'connected';
-  const w = { running: 'connected', starting: 'checking', failed: 'error', stopped: 'action' }[e.worker] || 'checking';
-  if (w !== 'connected' || !e.signin) return w;
-  // ADR 0036: a service with a sign-in is Connected only while signed in
-  return { signed_in: 'connected', signed_out: 'off', expired: 'action' }[e.signin.state] || 'checking';
-}
-
-// ---------- sign-in and settings (ADR 0036) ----------
-function settingField(e, c) {
-  const id = `ext-set-${e.id}-${c.name}`;
-  if (c.type === 'boolean') {
-    return `<div class="field"><label class="check"><input type="checkbox" id="${esc(id)}" data-setting="${esc(c.name)}" data-type="boolean"${c.value ? ' checked' : ''}> ${esc(c.text)}</label></div>`;
-  }
-  const hint = c.secret ? (c.set ? 'Set. Stored on this computer only and never shown again; type a new value to replace it.'
-    : 'Stored on this computer only, never shown again.') : '';
-  return `<div class="field"><label for="${esc(id)}">${esc(c.text)}</label>
-    <input id="${esc(id)}" data-setting="${esc(c.name)}" data-type="${esc(c.type)}" data-secret="${c.secret ? '1' : ''}"
-      type="${c.secret ? 'password' : c.type === 'integer' ? 'number' : 'text'}" autocomplete="off" spellcheck="false"
-      ${c.secret ? (c.set ? 'placeholder="•••••••• (set)"' : '') : `value="${esc(c.value == null ? '' : String(c.value))}"`}
-      ${hint ? `aria-describedby="${esc(id)}-hint"` : ''}>
-    ${hint ? `<p class="hint" id="${esc(id)}-hint">${hint}</p>` : ''}</div>`;
-}
-function signinHtml(e) {
-  const si = e.signin, cfg = e.config || [];
-  const form = cfg.length ? `<form class="ext-settings" data-id="${esc(e.id)}">${cfg.map((c) => settingField(e, c)).join('')}
-      <p><button type="submit" class="secondary">Save settings</button> <span class="msg" role="status"></span></p></form>` : '';
-  if (!si) return cfg.length ? `<details><summary>Settings</summary>${form}</details>` : '';
-  const running = e.enabled && e.worker === 'running';
-  const state = si.state;
-  const head = state === 'signed_in' ? `<p>Signed in as <b>${esc(si.account || 'an account')}</b>.</p>`
-    : state === 'expired' ? `<p class="note">Its sign-in${si.account ? ` (${esc(si.account)})` : ''} no longer works: it was revoked or expired. Sign in again.</p>`
-    : !e.enabled ? '<p class="hint">Enable it to set it up and sign in.</p>'
-    : !running ? "<p class=\"hint\">Its worker isn't running, so it can't sign in now.</p>"
-    : state === 'unknown' ? "<p class=\"hint\">Its worker didn't say whether it is signed in.</p>"
-    : `<p>Not signed in. ${si.missing.length ? 'Fill in its settings, then sign in.' : `Sign in to ${esc(si.account)}.`}</p>`;
-  const where = `<p class="hint">Its sign-in and settings are stored on this computer only, in this extension's credentials folder
-    (<code>~/.config/box-turtle/credentials/${esc(e.id)}/</code>); its data stays in <code>~/.local/share/box-turtle/${esc(e.id)}/</code>.
-    Turtles never receive them.</p>`;
-  const go = running && state !== 'signed_in' && !si.missing.length
-    ? `<button type="button" class="go ext-signin-go" data-id="${esc(e.id)}">${state === 'expired' ? 'Sign in again' : esc(si.title)}</button>` : '';
-  const out = running && state === 'signed_in' ? `<button type="button" class="secondary ext-signout" data-id="${esc(e.id)}">Sign out</button>` : '';
-  const settingsPart = state === 'signed_in' ? (form ? `<details><summary>Settings</summary>${form}</details>` : '') : form;
-  return `<section class="ext-signin" aria-labelledby="ext-${esc(e.id)}-si"><h3 id="ext-${esc(e.id)}-si">Sign-in</h3>${head}
-    ${settingsPart}${go || out ? `<p class="card-actions">${go}${out} <span class="msg" role="status" id="ext-si-msg-${esc(e.id)}"></span></p>` : ''}${where}</section>`;
+  return { running: 'connected', starting: 'checking', failed: 'error', stopped: 'action' }[e.worker] || 'checking';
 }
 const extById = (id) => (exts || []).find((e) => e.id === id) || null;
 
@@ -91,10 +49,10 @@ function renderExtCards() {
     const st = extState(e);
     conn[`ext:${e.id}`] = st;
     const note = e.error ? `Its installed files can't be read (${esc(e.error)}). Remove it, then install it again on this computer.`
-      : st === 'action' && e.worker !== 'running' ? `It's enabled, but its worker isn't running. Disable and enable it to start it again; its log is <code>journalctl --user-unit bt-ext-${esc(e.id)}</code>.`
+      : st === 'action' ? `It's enabled, but its worker isn't running. Disable and enable it to start it again; its log is <code>journalctl --user-unit bt-ext-${esc(e.id)}</code>.`
       : st === 'error' ? `Its worker failed. Disable and enable it to start it again; its log is <code>journalctl --user-unit bt-ext-${esc(e.id)}</code>.`
       : !e.enabled ? "Disabled: turtles can't use it, and automatic runs that need it are skipped." : '';
-    const perms = (e.permissions || []).map((p) => `<li><b>${esc(p.text)}</b> <code>${esc(p.id)}</code>${p.no_internet ? ' <span class="hint">(turtles granted it have no internet)</span>' : ''}
+    const perms = (e.permissions || []).map((p) => `<li><b>${esc(p.text)}</b> <code>${esc(p.id)}</code>
       ${actionsOf(e, p.id).length ? `<ul>${actionsOf(e, p.id).map((a) => `<li>${actionText(a)}</li>`).join('')}</ul>` : ''}</li>`).join('');
     const search = [e.id, e.title, e.description, ...(e.permissions || []).map((p) => `${p.id} ${p.text}`), 'extension service'].join(' ');
     return `<article class="card provider" data-provider="ext-${esc(e.id)}" aria-labelledby="ext-${esc(e.id)}-h">
@@ -106,19 +64,18 @@ function renderExtCards() {
       <div class="conn" data-conn="ext:${esc(e.id)}" data-search="${esc(search)}">
         ${e.description ? `<p class="hint">${esc(e.description)}</p>` : ''}
         ${note ? `<p class="${st === 'disabled' ? 'hint' : 'note'}">${note}</p>` : ''}
-        ${signinHtml(e)}
         <dl class="ext-detail">
           <dt>Worker</dt><dd>${e.enabled ? esc(WORKER_TEXT[e.worker] || 'Checking…') : 'Stopped (disabled)'}</dd>
-          ${(e.permissions || []).length ? `<dt>Granted to</dt><dd>${profLinks(e)}</dd>
-          <dt>Turtles using it</dt><dd>${turtleLinks(e)}</dd>` : `<dt>Turtles</dt><dd><span class="hint">Nothing to grant yet: this release gives turtles no access.</span></dd>`}
+          <dt>Granted to</dt><dd>${profLinks(e)}</dd>
+          <dt>Turtles using it</dt><dd>${turtleLinks(e)}</dd>
           <dt>Triggers</dt><dd>${(e.triggers || []).length ? e.triggers.map((t) => {
             const wf = (t.workflows || []).map((w) => `<a href="#workflow/${encodeURIComponent(w.id)}/triggers">${esc(w.name)}</a>${w.enabled ? '' : ' (off)'}`);
             return `${esc(t.title || t.type)}: ${wf.length ? wf.join(', ') : '<span class="hint">no workflow uses it</span>'}`;
           }).join('<br>') : '<span class="hint">none</span>'}</dd>
         </dl>
-        ${perms ? `<details><summary>Permissions and what they allow</summary>
-          <ul class="ext-perms">${perms}</ul>
-          <p class="hint">Enabling it gives no turtle anything: a profile grants each permission, with your approval.</p></details>` : ''}
+        <details><summary>Permissions and what they allow</summary>
+          ${perms ? `<ul class="ext-perms">${perms}</ul>` : '<p class="hint">It declares no permissions.</p>'}
+          <p class="hint">Enabling it gives no turtle anything: a profile grants each permission, with your approval.</p></details>
         <details><summary>Update</summary>
           <p class="hint">Updating is done on this computer: <code>python3 -I ~/.local/share/box-turtle/host/bt-supervisor.py ext install FOLDER</code>.
           An update that gives turtles more than before (a new permission, reading to changing, or no longer asking you) needs
@@ -174,42 +131,6 @@ document.addEventListener('click', async (ev) => {
   }
   const r = ev.target.closest('button.ext-remove');
   if (r) openRemove(r.dataset.id, r);
-  // Sign in: the host gives the provider's address; this tab goes there and comes back to Box Turtle's callback page
-  const g = ev.target.closest('button.ext-signin-go, button.ext-signout');
-  if (g && !g.disabled) {
-    const id = g.dataset.id, out = g.classList.contains('ext-signout'), m = $(`#ext-si-msg-${id}`);
-    g.disabled = true; if (m) { m.className = 'msg'; m.textContent = out ? 'Signing out…' : 'Opening the sign-in…'; }
-    try {
-      const res = await api(`/api/extensions/${encodeURIComponent(id)}/${out ? 'signout' : 'signin'}`, {});
-      if (!out) { location.href = res.url; return; }
-      await refreshExts();
-      const again = document.querySelector(`button.ext-signin-go[data-id="${CSS.escape(id)}"]`) || document.querySelector(`#ext-${CSS.escape(id)}-si`);
-      if (again) { if (!again.matches('button')) again.tabIndex = -1; again.focus(); }
-    } catch (er) { g.disabled = false; if (m) { m.className = 'msg bad'; m.textContent = er.message; } }
-  }
-});
-document.addEventListener('submit', async (ev) => {
-  const f = ev.target.closest('form.ext-settings');
-  if (!f) return;
-  ev.preventDefault();
-  const values = {};
-  for (const el of f.querySelectorAll('[data-setting]')) {
-    const n = el.dataset.setting, t = el.dataset.type;
-    if (t === 'boolean') { values[n] = el.checked; continue; }
-    if (el.dataset.secret) { if (el.value) values[n] = el.value; continue; }   // empty: keep what is stored
-    values[n] = el.value === '' ? null : t === 'integer' ? Number(el.value) : el.value;
-  }
-  const m = f.querySelector('.msg'), b = f.querySelector('button[type=submit]');
-  if (!Object.keys(values).length) { m.className = 'msg'; m.textContent = 'Nothing to save.'; return; }
-  b.disabled = true; m.className = 'msg'; m.textContent = 'Saving…';
-  try {
-    await api(`/api/extensions/${encodeURIComponent(f.dataset.id)}/settings`, { values });
-    await refreshExts();
-    const msg = document.querySelector(`#ext-si-msg-${CSS.escape(f.dataset.id)}`) || document.querySelector(`form.ext-settings[data-id="${CSS.escape(f.dataset.id)}"] .msg`);
-    if (msg) { msg.className = 'msg'; msg.textContent = 'Saved on this computer.'; }
-    const next = document.querySelector(`button.ext-signin-go[data-id="${CSS.escape(f.dataset.id)}"]`);
-    if (next) next.focus();
-  } catch (er) { b.disabled = false; m.className = 'msg bad'; m.textContent = er.message; }
 });
 function openRemove(id, opener) {
   const e = extById(id);
@@ -313,8 +234,7 @@ function renderCaps(caps) {
     if (e.kind === 'guest') {
       return `<div class="cap-ext">${row(e, { extension: e.id }, `<b>${esc(e.title || e.id)}</b> <span class="hint">a tool that runs inside the turtle</span>`, off)}</div>`;
     }
-    const perms = (e.permissions || []).map((p) => row(e, { extension: e.id, permission: p.id }, `${esc(p.text)} <code>${esc(p.id)}</code>`,
-      p.no_internet ? ' <span class="hint">No internet: turtles granted this reach only Box Turtle (their model and your connected services), so they can\'t also use GitHub</span>' : '')).join('');
+    const perms = (e.permissions || []).map((p) => row(e, { extension: e.id, permission: p.id }, `${esc(p.text)} <code>${esc(p.id)}</code>`)).join('');
     return `<div class="cap-ext"><b>${esc(e.title || e.id)}</b>${off}${perms || '<span class="hint">no permissions</span>'}</div>`;
   });
   // grants this computer can't show: the extension isn't installed, or doesn't declare the permission (any more)

@@ -41,7 +41,7 @@ module.exports = function events(db) {
     all: db.prepare('SELECT * FROM events WHERE time >= ? ORDER BY id DESC'),
   };
   const listeners = [];
-  const REF = /^(run:r-[0-9a-f]{8}|trigger:g-[0-9a-f]{8}|conn|backup|ext:[a-z][a-z0-9-]{1,39})$/;
+  const REF = /^(run:r-[0-9a-f]{8}|trigger:g-[0-9a-f]{8}|conn|backup)$/;
   // Whether something still needs the person, and where they deal with it. Set by the server, which knows the state.
   let needOf = () => null;
   function withNeeds(rows) {

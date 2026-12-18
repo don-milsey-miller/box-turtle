@@ -77,8 +77,6 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Current task with steps so far; this turtle's activity.
 - Side: role (links to profile), turtle (running time, when it will stop, workspace use), shared files of its
   workflow, access (and that the main-branch rule is a guard), **Advanced** (VM id, memory, CPUs, slot, image, console log).
-- While it runs without internet (#94), the side card's facts say **Internet: No internet**, and that a permission it
-  holds keeps it off the internet, so it reaches only its model and your connected services, through Box Turtle.
 - **Model** (#44, ADR 0033), in the side card: the model it uses and where that comes from ("from its profile", "the
   default", "its own choice"). **Change model** offers "Use its profile's model (now: X)" first, then every model on
   every connection; it applies from the turtle's next task. The current task shows the model it started with, which
@@ -95,9 +93,7 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - **Extensions** (#82, ADR 0034): under Connections, a tick box per installed guest tool ("a tool that runs inside the
   turtle") and per permission of each connected service, in the extension's own words. A ticked permission that
   declares limits shows a field per limit (a list as comma-separated words, a number, yes/no/any; empty means not
-  limited). A permission marked `no_internet` (#94) says "No internet: turtles granted this reach only Box Turtle
-  (their model and your connected services), so they can't also use GitHub"; saving it with GitHub repositories is
-  refused, saying why. A disabled extension says "(disabled: turtles get it once it is enabled)". A grant this computer can't
+  limited). A disabled extension says "(disabled: turtles get it once it is enabled)". A grant this computer can't
   show (the extension isn't installed, or no longer has that permission) stays ticked with "needs <extension>" and is
   kept unless unticked. The profile list's Access column names a profile's extensions, with "needs <extension>" or
   "(disabled)".
@@ -289,25 +285,13 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Extensions** (#82, ADR 0034 §4): a card per installed connected service, under Model servers: its name, id and
   release, description, status, worker (Running, Starting, Not running, Failed, or Stopped when disabled), the
   profiles granted it, the turtles using it now, its triggers (each with the workflows using it, "(off)" when that
-  trigger is off, or "no workflow uses it"), (a service with no permissions, such as Gmail before #55, says "Nothing to grant yet" instead of
-  the profiles and turtles), a folded **Permissions and what they allow** (each
+  trigger is off, or "no workflow uses it"), a folded **Permissions and what they allow** (each
   permission with its actions: reads or changes things, asks you each time), and a folded **Update** saying it is a
   command on this computer (an update that gives turtles more asks for approval there). **Enable** / **Disable** and
   **Remove…**. Status: Connected (enabled, worker running), Checking (starting), Action required (enabled, worker not
   running), Error (worker failed, or its files can't be read; says how to restart it and where its log is) and
   **Disabled** (turned off: turtles can't use it and automatic runs that need it are skipped). Search finds a card by
   its name, id or permissions. Installing is a host command, so services never appear in Add more connections.
-- **Sign-in** (ADR 0036, a section on a service's card when its extension declares one): its settings, one per row
-  (a secret is a password field that shows only "Set. Stored on this computer only"; leaving it empty keeps it;
-  **Save settings**), then:
-  - **Not set up** (grey): "Not signed in. Fill in its settings, then sign in." until the settings it needs are set,
-    then **Sign in** (its own words, such as "Sign in with Google"), which goes to the provider in this tab.
-  - **Connected**: "Signed in as <account>", settings folded, **Sign out**.
-  - **Action required**: "Its sign-in (<account>) no longer works: it was revoked or expired. Sign in again.",
-    **Sign in again**, and one needs-you entry until it is signed in again.
-  The section says where its sign-in and settings are stored (its credentials folder) and that turtles never receive
-  them. The browser comes back to Box Turtle's page ("Signed in", naming the account, or why it didn't finish) with
-  **Back to Box Turtle**.
 - **Remove…** (a dialog, from a card or from Settings → Tools): says what happens (disabled, files deleted, access
   taken from the named profiles, so installing it again grants nothing until approved again). For a connected service:
   **Keep** its data and credentials on this computer (the default; installing it again picks them up) or **Forget**

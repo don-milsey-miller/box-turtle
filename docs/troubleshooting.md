@@ -144,14 +144,7 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | A service's trigger says **Retrying** | Box Turtle couldn't read the service's events (its outbox). Check the service's card on Connections and its log, `journalctl --user-unit bt-ext-<id>`; reading resumes where it stopped |
 | A service's trigger says **May have missed events** | The service dropped events before Box Turtle read them (for example after central command was stopped a long time). Check the service for missed work, then **Dismiss** |
 | An automatic run is held "Next in line, but <service> couldn't be asked" | Its worker isn't running or didn't answer whether the event still counts. Fix the service; Box Turtle asks again every minute. **Remove** the run from the line to skip it |
-| An automatic run was "Skipped: <service> says the event no longer counts" | The service decided the item was no longer actionable (for Gmail, for example, no longer released) between queuing and the start |
-| A connected service says **Not set up** and has no Sign in button | Fill in the settings its Sign-in section asks for (for Gmail, your Google OAuth client) and **Save settings**; **Sign in** appears |
-| The sign-in page says "This sign-in link has expired or was already used" | A sign-in link works once, for an hour. Start again with **Sign in** on Connections |
-| The sign-in page says the sign-in "was cancelled or refused" | You cancelled at the provider, or it refused the app. Check the client settings and that the provider allows `http://127.0.0.1:8770/connections/ext/callback`, then sign in again |
-| A service says **Action required**: its sign-in no longer works | The provider revoked or expired the stored sign-in (some providers expire test apps' sign-ins after a few days). **Sign in again** on its card |
-| Saving a profile says a permission "keeps these turtles off the internet, so they can't also use GitHub" | That permission (Gmail's, for one) gives turtles private data, so its turtles run without internet. Use a separate profile for the GitHub work, or untick the permission |
-| A turtle's page says **No internet** | A permission it holds keeps it off the internet. It still reaches its model and your connected services; it can't download packages or reach websites |
-| A turtle without internet can't reach its model | With ChatGPT: check ChatGPT works for other turtles (Connections). With a model server: check the server on Connections (Check model). The host's log names refused relay connections: `journalctl --user-unit bt-supervisor` |
+| An automatic run was "Skipped: <service> says the event no longer counts" | The service decided the item was no longer actionable between queuing and the start |
 | Saving a profile says a limit "isn't a limit … has" or "should be …" | The extension doesn't have that limit, or it is the wrong kind (a list, a whole number). Fix it in the profile's Extensions |
 
 ## Starting over

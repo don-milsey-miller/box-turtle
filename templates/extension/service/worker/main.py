@@ -5,7 +5,7 @@ The example service keeps notes in $BT_EXT_DATA/notes.json (a list of {id, title
 service this would be your synced data). It answers two read actions and writes a trigger event when a note is
 flagged. What every worker must do is marked CONTRACT.
 """
-import asyncio, base64, hashlib, json, os, secrets, sqlite3, sys, time, urllib.parse
+import asyncio, json, os, sqlite3, sys, time
 
 SOCKET = os.environ["BT_EXT_SOCKET"]            # CONTRACT: create this socket (mode 600) and answer on it
 DATA = os.environ["BT_EXT_DATA"]                # your data folder; nothing else of Box Turtle's is yours
@@ -15,12 +15,6 @@ OUTBOX = os.path.join(DATA, "outbox.sqlite")    # CONTRACT (triggers): the host 
 PAGE = 20                                       # CONTRACT: large results come back in pages, never as one answer
 OUTBOX_KEEP = 1000                              # events kept unread at most; older ones are dropped and reported
 EXT = "my-service"
-# Sign-in (ADR 0036). Replace these with your provider's addresses; extensions/gmail shows a real one.
-AUTHORIZE_URL = "https://example.com/oauth/authorize"
-SCOPE = "notes.read"
-SETTINGS = os.path.join(CREDENTIALS, "settings.json")   # what the owner entered on the dashboard (the host writes it)
-TOKENS = os.path.join(CREDENTIALS, "tokens.json")       # what the sign-in gave this worker: never leaves this folder
-PENDING = os.path.join(CREDENTIALS, "pending.json")     # PKCE verifiers of sign-ins in progress, by the host's state
 
 
 def log(text):   # CONTRACT: the journal gets what happened, never arguments, answers or anything private
@@ -61,76 +55,9 @@ def get(args, params):
 ACTIONS = {f"{EXT}.search": search, f"{EXT}.get": get}
 
 
-# ---------- sign-in (CONTRACT, ADR 0036): the worker speaks the provider's protocol; the host does the round trip ----------
-def read_json(path, default):
-    try:
-        with open(path) as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return default
-
-
-def write_private(path, value):   # credentials are mode 600, written whole
-    tmp = path + ".tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-        json.dump(value, fh)
-    os.replace(tmp, path)
-
-
-def exchange(code, verifier, redirect_uri, cfg):
-    """Turn the provider's one-time code into tokens. TEMPLATE STUB: a real worker POSTs to the provider's token
-    address with urllib (client_id, client_secret, code, code_verifier, redirect_uri, grant_type=authorization_code)
-    and reads the account from the answer. This stub makes up a token so the template can be tested offline."""
-    return {"access_token": "demo-" + hashlib.sha256((code + verifier).encode()).hexdigest()[:24],
-            "account": "demo@example.com", "obtained": int(time.time())}
-
-
-def signin(req):
-    step = req.get("signin")
-    cfg = read_json(SETTINGS, {})
-    if step == "start":   # build the provider's address with the host's state and redirect, and a PKCE challenge
-        if not cfg.get("client_id"):
-            return {"ok": False, "error": "failed", "message": "Set the client ID first."}
-        verifier = secrets.token_urlsafe(48)
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        pending = read_json(PENDING, {})
-        pending[req["state"]] = {"verifier": verifier, "redirect_uri": req["redirect_uri"], "at": int(time.time())}
-        write_private(PENDING, {k: v for k, v in pending.items() if time.time() - v["at"] < 3600})
-        q = {"response_type": "code", "client_id": cfg["client_id"], "redirect_uri": req["redirect_uri"], "scope": SCOPE,
-             "state": req["state"], "code_challenge": challenge, "code_challenge_method": "S256"}
-        return {"ok": True, "result": {"url": AUTHORIZE_URL + "?" + urllib.parse.urlencode(q)}}
-    if step == "finish":   # the host checked the state; the verifier proves this worker started this sign-in
-        pending = read_json(PENDING, {})
-        p = pending.pop(req.get("state"), None)
-        write_private(PENDING, pending)
-        if not p:
-            return {"ok": False, "error": "failed", "message": "This sign-in wasn't started here; start again."}
-        try:
-            tokens = exchange(req["code"], p["verifier"], p["redirect_uri"], cfg)
-        except Exception as e:   # say what kind of failure, never the code or a token
-            log(f"sign-in: {type(e).__name__}")
-            return {"ok": False, "error": "failed", "message": "The provider refused the sign-in."}
-        write_private(TOKENS, tokens)
-        return {"ok": True, "result": {"account": tokens["account"]}}
-    if step == "status":   # signed_in, signed_out, or expired (the provider refused the stored sign-in)
-        t = read_json(TOKENS, None)
-        if not t:
-            return {"ok": True, "result": {"state": "signed_out"}}
-        return {"ok": True, "result": {"state": "expired" if t.get("refused") else "signed_in", "account": t.get("account")}}
-    if step == "sign_out":   # revoke at the provider if it can, then forget the tokens; data stays
-        try:
-            os.unlink(TOKENS)
-        except FileNotFoundError:
-            pass
-        return {"ok": True, "result": {"state": "signed_out"}}
-    return {"ok": False, "error": "invalid_args", "message": "Unknown sign-in step."}
-
-
 def answer(req):
     """CONTRACT: one JSON line in, one JSON line out: {"ok": true, "result"} or {"ok": false, "error", "message"}.
     The host has already checked the grant and that args match the input schema exactly; check again anyway."""
-    if "signin" in req:
-        return signin(req)
     if "recheck" in req:   # CONTRACT (triggers): does a queued run's event still count?
         r = req["recheck"]
         n = next((n for n in notes() if n["id"] == r.get("ref")), None)

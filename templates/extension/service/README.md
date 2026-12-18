@@ -11,12 +11,8 @@ needs a credential or private data. The contract is in [docs/extension-format.md
   `my-service.get` (`{id}` → one note). Pi tools: `my-service_search`, `my-service_get`.
 - **Trigger:** `my-service.note.flagged` version 1, filter `tag`. The worker writes one event per newly flagged
   note into its outbox; a recheck says whether the note is still flagged.
-- **Data:** `$BT_EXT_DATA/notes.json`.
-- **Settings and sign-in (ADR 0036):** two settings, `client_id` and `client_secret` (secret), which the owner enters
-  on the service's card; then **Sign in to My service**. The worker builds the provider's address with PKCE, and on
-  finish stores its tokens in `$BT_EXT_CREDENTIALS/tokens.json` (mode 600). `exchange()` is a stub that makes up a
-  token so the template tests offline: replace it, and `AUTHORIZE_URL` and `SCOPE`, with your provider's. Delete
-  `config`, `signin` and the `signin()` handler if your service doesn't sign in.
+- **Data:** `$BT_EXT_DATA/notes.json`. **Credentials:** none (a real service reads them from
+  `$BT_EXT_CREDENTIALS`).
 - **Test:** `python3 -I scripts/extension-test.py --hash templates/extension/service` (from the repository's top
   folder; `--hash` rewrites the manifest's `files` list after a change).
 - **Triggers and limits:** a grant's `tags` limit applies to calls, not to the trigger: any subscribed workflow

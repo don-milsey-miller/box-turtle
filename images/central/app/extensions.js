@@ -20,24 +20,8 @@ module.exports = function extensions({ sup, P, q, T, ev = () => {} }) {
       .filter((p) => p.grants.length).map((p) => ({ id: p.id, name: p.name, grants: p.grants.map((c) => c.permission || null) }));
   }
 
-  // Sign-in (ADR 0036): the host asks each signed-in service's worker for its status (at most once a minute). A service
-  // whose provider refused the stored sign-in needs the person once ("Action required"), until it is signed in again.
-  const signinSeen = new Map();   // id -> last state seen
-  function noteSignin(e) {
-    if (!e.signin || !e.enabled) return;
-    const was = signinSeen.get(e.id), now = e.signin.state;
-    if (now === 'unknown') return;
-    signinSeen.set(e.id, now);
-    if (now === 'expired' && was !== 'expired') {
-      ev('connection', `${e.title} needs you: its sign-in${e.signin.account ? ` (${e.signin.account})` : ''} no longer works. Sign in again on the Connections page.`,
-        { level: 'attention', ref: `ext:${e.id}` });
-    }
-  }
-  const needsYou = (eid) => signinSeen.get(eid) === 'expired';
-
   async function list() {
     const exts = await hostList();
-    exts.forEach(noteSignin);
     return exts.map((e) => ({
       ...e,
       turtles: (e.turtles || []).map((x) => T.nameForInstance(x.instance)).filter(Boolean),
@@ -102,57 +86,5 @@ module.exports = function extensions({ sup, P, q, T, ev = () => {} }) {
     }
   }
 
-  // #94 (ADR 0037 A1): a permission marked no_internet launches its turtles without a network device, so a profile
-  // can't also give them GitHub (which needs the internet). The host refuses such a launch too.
-  async function checkOffline(caps, repos) {
-    if (!(repos || []).length || !caps.some((c) => c.permission)) return;
-    let installed;
-    try { installed = await hostList(); } catch { return; }
-    const cut = caps.map((c) => {
-      const e = installed.find((x) => x.id === c.extension);
-      const perm = e && (e.permissions || []).find((p) => p.id === c.permission);
-      return perm && perm.no_internet ? perm.text : null;
-    }).filter(Boolean);
-    if (cut.length) {
-      throw new P.InputError(`"${cut[0]}" keeps these turtles off the internet, so they can't also use GitHub. Remove the GitHub repositories, or untick it.`);
-    }
-  }
-
-  // Settings: values go to the host, which keeps them in the extension's credentials folder; secret ones are never
-  // kept here or sent back (the host answers only which are set)
-  async function setSettings(eid, values) {
-    if (!ID_RE.test(eid)) throw new ExtError('No such extension.', 404);
-    if (!values || typeof values !== 'object' || Array.isArray(values) || !Object.keys(values).length) throw new ExtError('Nothing to save.');
-    const r = await sup({ op: 'ext_config_set', id: eid, values });
-    if (!r.ok) throw new ExtError(r.error || "Couldn't save the settings.", /not an installed/.test(r.error || '') ? 404 : 400);
-    ev('connection', `You changed the settings of the extension ${eid} (${(r.changed || []).join(', ')}); its worker restarts to use them`);
-    return { ok: true, changed: r.changed || [] };
-  }
-  async function signinStart(eid) {
-    if (!ID_RE.test(eid)) throw new ExtError('No such extension.', 404);
-    const r = await sup({ op: 'ext_signin_start', id: eid });
-    if (!r.ok) throw new ExtError(r.error || "Couldn't start the sign-in.", 409);
-    return { ok: true, url: r.url };
-  }
-  // The browser came back from the provider: the host checks the state it issued and hands the code to that worker
-  async function signinFinish(state, code, denied) {
-    const r = await sup({ op: 'ext_signin_finish', state, code, denied: !!denied }, 150000).catch((e) => ({ ok: false, error: String(e.message || e) }));
-    if (r.ok) {
-      signinSeen.set(r.id, 'signed_in');
-      ev('connection', `${r.title} is signed in as ${r.account}; its sign-in is stored on this computer only`);
-    } else if (r.id) {
-      ev('connection', `The sign-in to ${r.title} didn't finish: ${r.error}`, { level: 'problem' });
-    }
-    return r;
-  }
-  async function signOut(eid) {
-    if (!ID_RE.test(eid)) throw new ExtError('No such extension.', 404);
-    const r = await sup({ op: 'ext_sign_out', id: eid }, 90000);
-    if (!r.ok) throw new ExtError(r.error || "Couldn't sign out.", 502);
-    signinSeen.set(eid, r.state);
-    ev('connection', `You signed out of the extension ${eid}; its data is kept on this computer`);
-    return { ok: true, state: r.state };
-  }
-
-  return { ExtError, list, enabledIds, setEnabled, remove, checkGrants, checkOffline, setSettings, signinStart, signinFinish, signOut, needsYou };
+  return { ExtError, list, enabledIds, setEnabled, remove, checkGrants };
 };
