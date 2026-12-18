@@ -2735,7 +2735,10 @@ def ext_cli(args):
     try:
         if args[:1] == ["install"] and len(args) in (2, 3) and args[2:] in ([], ["--approve"]):
             r = btext.install(args[1], approve=args[2:] == ["--approve"])
-            what = {"installed": "installed (disabled: enable it, then grant it to a profile)", "unchanged": "already installed",
+            m = (btext.load(r["id"]) or {}).get("manifest") or {}
+            nxt = ", then grant it to a profile" if m.get("permissions") or m.get("kind") == "guest" else ""
+            nxt += ", then sign in on its card" if m.get("signin") else ""
+            what = {"installed": f"installed (disabled: enable it{nxt})", "unchanged": "already installed",
                     "updated": f"updated from {r.get('from')}"}[r["action"]]
             print(f"{r['id']} {r['release']}: {what}")
             for x in r.get("widening") or []:

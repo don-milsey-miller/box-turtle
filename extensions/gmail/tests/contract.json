@@ -1,0 +1,6 @@
+{
+  "settings": { "client_id": "contract-test.apps.googleusercontent.com", "client_secret": "contract-test-secret-0123456789" },
+  "provider": { "command": ["python3", "-I", "tests/fake_google.py"], "env": { "BT_GMAIL_GOOGLE": "http://127.0.0.1:{port}" } },
+  "calls": [],
+  "signin": { "account": "owner@example.com" }
+}

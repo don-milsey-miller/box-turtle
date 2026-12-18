@@ -165,7 +165,7 @@ files it lists with their sha256. It is installed on the host by the owner:
   `BT_EXT_DATA` (`~/.local/share/box-turtle/<id>/`) and `BT_EXT_CREDENTIALS`
   (`~/.config/box-turtle/credentials/<id>/`). It is trusted, reviewed code running as your user, not a sandbox.
   Logs: `journalctl --user-unit bt-ext-<id>`.
-- First-party extensions in `box-turtle/extensions/` (today: `json-check`) are installed by `./onboard.sh`,
+- First-party extensions in `box-turtle/extensions/` (today: `json-check` and `gmail`) are installed by `./onboard.sh`,
   disabled. An update that would widen access is reported and not applied.
 
 ## Tools in a turtle (#80)

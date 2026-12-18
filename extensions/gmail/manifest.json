@@ -1,0 +1,44 @@
+{
+  "format": "box-turtle-extension",
+  "version": 1,
+  "id": "gmail",
+  "release": "0.1.0",
+  "kind": "service",
+  "title": "Gmail",
+  "description": "Connects one Google account with read-only access to its mail. The sign-in stays on this computer; turtles never receive it. Turtles can't read mail yet: that comes with Gmail access for turtles.",
+  "config": [
+    {
+      "name": "client_id",
+      "type": "string",
+      "text": "Client ID of your Google OAuth client (Desktop app)"
+    },
+    {
+      "name": "client_secret",
+      "type": "string",
+      "text": "Client secret of your Google OAuth client",
+      "secret": true
+    }
+  ],
+  "signin": {
+    "title": "Sign in with Google",
+    "account": "the Google account",
+    "needs": [
+      "client_id",
+      "client_secret"
+    ]
+  },
+  "worker": {
+    "command": [
+      "python3",
+      "-I",
+      "worker/main.py"
+    ],
+    "python": ">=3.9"
+  },
+  "files": {
+    "README.md": "sha256:a33dafa267a9304f0ec7cdff0fe5359fc7fc96ed1057552157dc26f58b2294ca",
+    "tests/contract.json": "sha256:ed7f6901886188f30d6368759f7892058450b5132b0535c6cbf6a95d2a6fe650",
+    "tests/fake_google.py": "sha256:8b4e2bc7204c9f8df0e14599bc018de01ddf8b31c0943af948ad3b1d5f9fc253",
+    "worker/main.py": "sha256:98c5cb96a40fb8283657fb0d05fcf925464ad3315b2e844e29e4115c0a22ea3c"
+  }
+}

@@ -246,8 +246,8 @@ def check_manifest(m, read=None):
     triggers = m.get("triggers") or []
     if not isinstance(actions, list) or not isinstance(triggers, list):
         raise ExtError("actions and triggers are lists")
-    if not actions and not triggers:
-        raise ExtError("an extension needs at least one action or trigger")
+    if not actions and not triggers and not (m.get("kind") == "service" and m.get("signin")):
+        raise ExtError("an extension needs at least one action or trigger (a connected service with a sign-in may have neither yet)")
     seen = set()
     for i, a in enumerate(actions):
         where = f"actions[{i}]"
