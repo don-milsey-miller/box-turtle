@@ -23,7 +23,7 @@ Installed and started by onboard.sh. See docs/host-interface.md and dev ADR 0016
 import asyncio, base64, collections, glob, hashlib, importlib.util, json, os, pty, re, secrets, shutil, signal, \
     socket, subprocess, sys, tempfile, threading, time, tty, fcntl
 
-API_VERSION = 4   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove/ext_events/ext_recheck; 4: settings and sign-in for connected services (ADR 0036): ext_config_set, ext_signin_start/finish/status, ext_sign_out
+API_VERSION = 3   # 3: extensions and capabilities (ADR 0034): port 1032, cap_grants, ext_list/ext_set/ext_remove/ext_events/ext_recheck
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BT_HOME = os.environ.get("BT_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "box-turtle")
@@ -158,7 +158,6 @@ def host_secrets():
     except (OSError, ValueError):
         pass
     out += [k.encode() for k in btinf.keys() if len(k) >= 16]   # model connection API keys (ADR 0033)
-    out += extension_secrets()   # every connected service's settings and tokens (ADR 0036)
     for name in ("github-app.pem", "github-merger.pem", "github-backup.pem"):
         try:
             with open(os.path.join(cred_dir, name), "rb") as f:
@@ -166,37 +165,6 @@ def host_secrets():
             out += [body[i:i + 64] for i in range(0, len(body) - 63, 64)]   # any line of the key
         except OSError:
             pass
-    return out
-
-
-def extension_secrets():
-    """Strings of 16 or more characters in every installed extension's credentials folder: JSON values (nested), or the
-    lines of other files. Never logged."""
-    out = []
-
-    def walk(v):
-        if isinstance(v, str):
-            if len(v) >= 16:
-                out.append(v.encode())
-        elif isinstance(v, dict):
-            for x in v.values():
-                walk(x)
-        elif isinstance(v, list):
-            for x in v:
-                walk(x)
-    for eid in btext.state():
-        root = os.path.join(btext.CRED_HOME, eid)
-        for dp, _, names in os.walk(root):
-            for n in names:
-                try:
-                    with open(os.path.join(dp, n), "rb") as fh:
-                        data = fh.read(1024 * 1024)
-                except OSError:
-                    continue
-                try:
-                    walk(json.loads(data))
-                except ValueError:
-                    out += [l.strip() for l in data.splitlines() if len(l.strip()) >= 16]
     return out
 
 
@@ -603,7 +571,6 @@ class Turtle:
         # manifest of each granted extension as it was at launch (a running turtle keeps its release); the workflow
         # run and step it works for, passed to the worker
         self.grants, self.cap_ext, self.cap_run, self.tools = {}, {}, None, []
-        self.offline = []               # #94: the granted permissions that keep it off the internet (no network device)
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -629,64 +596,12 @@ class Turtle:
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
                 "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
                 "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait,
-                "capabilities": sorted(self.grants), "tools": self.tools, "internet": not self.offline}
+                "capabilities": sorted(self.grants), "tools": self.tools}
 
 
 # ---------------- capabilities (ADR 0034) ----------------
 ACTION_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}\.[a-z][a-z0-9_]{0,40}$")
 RUN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-CHATGPT_ADDR = ("chatgpt.com", 443)   # #94: the only place the relay for a turtle without internet connects to
-CHATGPT_SNI = "chatgpt.com"           # ... and the only site a connection through it may name (see client_hello_sni)
-
-
-async def read_client_hello(reader):
-    """The TLS records that carry a ClientHello (as received, to pass on) and the ClientHello's body. ValueError if the
-    connection doesn't start with one."""
-    raw, hs = b"", b""
-    while True:
-        hdr = await reader.readexactly(5)
-        ln = int.from_bytes(hdr[3:5], "big")
-        if hdr[0] != 0x16 or not 0 < ln <= 16384:
-            raise ValueError("not a TLS handshake")
-        body = await reader.readexactly(ln)
-        raw, hs = raw + hdr + body, hs + body
-        if len(hs) >= 4:
-            need = 4 + int.from_bytes(hs[1:4], "big")
-            if hs[0] != 1 or need > 65536:
-                raise ValueError("not a ClientHello")
-            if len(hs) >= need:
-                return raw, hs[4:need]
-        if len(raw) > 70000:
-            raise ValueError("ClientHello too long")
-
-
-def client_hello_sni(ch):
-    """The server names a ClientHello asks for; None if it can't be read or it uses Encrypted Client Hello, whose real
-    name is hidden (Cloudflare, which serves chatgpt.com, routes on it: fronting any site of theirs, #94)."""
-    try:
-        i = 2 + 32
-        i += 1 + ch[i]                                    # session id
-        i += 2 + int.from_bytes(ch[i:i + 2], "big")       # cipher suites
-        i += 1 + ch[i]                                    # compression methods
-        end = i + 2 + int.from_bytes(ch[i:i + 2], "big")
-        i += 2
-        names = []
-        while i + 4 <= end:
-            typ, ln = int.from_bytes(ch[i:i + 2], "big"), int.from_bytes(ch[i + 2:i + 4], "big")
-            data = ch[i + 4:i + 4 + ln]
-            if typ in (0xFE0D, 0xFE02, 0xFFCE):           # encrypted_client_hello (and its drafts), encrypted_server_name
-                return None
-            if typ == 0:                                  # server_name: list of (type, name)
-                j = 2
-                while j + 3 <= len(data):
-                    nl = int.from_bytes(data[j + 1:j + 3], "big")
-                    if data[j] == 0:
-                        names.append(data[j + 3:j + 3 + nl].decode("ascii").lower())
-                    j += 3 + nl
-            i += 4 + ln
-        return names
-    except (IndexError, UnicodeDecodeError):
-        return None
 
 
 def grant_table(caps, manifests=None):
@@ -736,19 +651,8 @@ def grant_table(caps, manifests=None):
     return grants, exts, skipped
 
 
-def offline_permissions(grants, exts):
-    """#94 (ADR 0037 A1): the granted permissions that keep a turtle off the internet ("no_internet" in the manifest).
-    Any of them launches the turtle with no network device: it reaches only Box Turtle's own channels (vsock)."""
-    out = set()
-    for g in grants.values():
-        perm = next((p for p in exts[g["extension"]]["manifest"].get("permissions") or [] if p["id"] == g["permission"]), {})
-        if perm.get("no_internet"):
-            out.add(g["permission"])
-    return sorted(out)
-
-
 def tool_name(action):
-    """Pi tool name of an action (ADR 0034 §3): providers allow letters, digits, _ and -, so gmail.search -> gmail_search."""
+    """Pi tool name of an action (ADR 0034 §3): providers allow letters, digits, _ and -, so my-service.search -> my-service_search."""
     return action.replace(".", "_")
 
 
@@ -840,8 +744,6 @@ class Supervisor:
         self.capacity = self.load_capacity()
         self.inst_lock = asyncio.Lock()
         self.gh_states = {}         # single-use GitHub manifest states -> (expiry, "turtle" | "merger")
-        self.signin_states = {}     # single-use sign-in states for connected services (ADR 0036) -> (expiry, extension id)
-        self.signin_seen = {}       # extension id -> (time, {"state", "account"?}): the last sign-in status a worker gave
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
         self.cap_events = []        # capability calls (ADR 0034), drained by central command for Activity; never args
         self.msg_events = []        # messages sent and acknowledged by turtles (bt-message), drained by central command
@@ -1092,12 +994,8 @@ class Supervisor:
                 cap_run = check_cap_run(profile.get("capability_run"))
             except ValueError as e:
                 return {"ok": False, "error": f"capabilities: {e}"}
-            offline = offline_permissions(grants, cap_ext)
-            if offline and gh:
-                return {"ok": False, "error": f"{', '.join(offline)} keeps this turtle off the internet, so it can't also have "
-                        "GitHub access; remove one of them from the profile or step"}
             profile = {**profile, "github": gh or None, "pi_settings": settings, "model_conn": model_conn,
-                       "grants": grants, "cap_ext": cap_ext, "cap_run": cap_run, "cap_skipped": skipped, "offline": offline}
+                       "grants": grants, "cap_ext": cap_ext, "cap_run": cap_run, "cap_skipped": skipped}
         assignment = req.get("assignment")
         if assignment is not None:
             if inst is None or not isinstance(assignment, dict):
@@ -1188,7 +1086,6 @@ class Supervisor:
             if profile is not None:
                 t.profile, t.profile_name = profile["id"], profile["name"]
                 t.grants, t.cap_ext, t.cap_run = profile["grants"], profile["cap_ext"], profile["cap_run"]
-                t.offline = profile["offline"]
                 for k, fname in (("append_system", "APPEND_SYSTEM.md"), ("agents_md", "AGENTS.md")):
                     if (profile.get(k) or "").strip():
                         with open(os.path.join(sdir, fname), "w") as fh:
@@ -1246,7 +1143,7 @@ class Supervisor:
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032)]
             seed_mb = 8 + 2 * (sum(len(d) for _, d in decoded) + dir_bytes(os.path.join(sdir, "extensions"))) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -1268,15 +1165,10 @@ class Supervisor:
             shutil.rmtree(stage, ignore_errors=True)
         bt_mode = mode if mode in ("job", "probe") else "interactive"
         bt_cred = "login" if mode == "login" else "inject"
-        # #94: a turtle granted a no_internet permission gets no network device at all. It reaches only the host's
-        # vsock channels; ChatGPT (when it is its model) through a relay to chatgpt.com:443 and nothing else.
-        relay = bool(t.offline) and not t.model_conn and mode not in ("login", "probe")
-        net_args = (f"bt_net=none bt_relay={int(relay)} " if t.offline else
-                    f"ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off bt_dns=8.8.8.8 ")
         cfg = {
             "boot-source": {"kernel_image_path": KERNEL, "boot_args":
-                f"console=ttyS0 reboot=k panic=1 pci=off quiet {net_args}"
-                f"bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} "
+                f"console=ttyS0 reboot=k panic=1 pci=off quiet ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off "
+                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} "
                 f"bt_rows={rows} bt_cols={cols} init=/init-turtle.sh"
                 + (f" bt_netcheck={','.join(netcheck)}" if netcheck else "")},
             "drives": [
@@ -1284,7 +1176,7 @@ class Supervisor:
                 {"drive_id": "work", "path_on_host": t.work, "is_root_device": False, "is_read_only": False},
                 {"drive_id": "secrets", "path_on_host": t.secrets, "is_root_device": False, "is_read_only": True},
             ],
-            "network-interfaces": [] if t.offline else [{"iface_id": "eth0", "guest_mac": f"06:00:AC:10:{slot:02x}:02", "host_dev_name": f"bt-tap{slot}"}],
+            "network-interfaces": [{"iface_id": "eth0", "guest_mac": f"06:00:AC:10:{slot:02x}:02", "host_dev_name": f"bt-tap{slot}"}],
             "machine-config": {"vcpu_count": t.vcpus, "mem_size_mib": mem},
             # Each VM has its own vsock socket. The host answers only the ports below on it; the management API
             # (mgmt.vsock_1024) is a different socket no turtle can reach.
@@ -1308,8 +1200,6 @@ class Supervisor:
                 handlers.append((1030, self.handle_message))      # messages: within its workflow run (bt-message); Continue
             if t.grants:
                 handlers.append((1032, self.handle_cap))          # its granted actions of connected services (ADR 0034)
-            if relay:
-                handlers.append((1033, self.handle_chatgpt))      # #94: no internet, so ChatGPT through the host, only there
         try:
             for port, h in handlers:
                 srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
@@ -1378,47 +1268,6 @@ class Supervisor:
             log(f"token channel error ({t.id}): {e!r}")
         finally:
             writer.close()
-
-    async def handle_chatgpt(self, t, reader, writer):
-        """#94: a turtle without internet reaches ChatGPT through this relay: bytes to and from chatgpt.com:443 and
-        nowhere else. TLS runs end to end between Pi and ChatGPT (the host sees no content); the access token is the
-        one the turtle already gets on port 1025. The connection must name chatgpt.com in its ClientHello, without
-        Encrypted Client Hello: chatgpt.com's servers (Cloudflare) would otherwise serve any site they host. With the
-        right name, Cloudflare refuses a request for another site (403, tested 2026-12-17)."""
-        up = None
-        try:
-            if t.ended is not None:
-                return
-            try:
-                hello, ch = await asyncio.wait_for(read_client_hello(reader), 20)
-            except (ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
-                log(f"{t.id}: ChatGPT relay refused a connection that isn't TLS")
-                return
-            if client_hello_sni(ch) != [CHATGPT_SNI]:
-                log(f"{t.id}: ChatGPT relay refused a connection to another site")
-                return
-            ur, up = await asyncio.wait_for(asyncio.open_connection(*CHATGPT_ADDR), 20)
-            up.write(hello)
-            await up.drain()
-
-            async def pipe(src, dst):
-                try:
-                    while data := await src.read(65536):
-                        dst.write(data)
-                        await dst.drain()
-                finally:
-                    try:
-                        dst.write_eof()
-                    except (OSError, RuntimeError):
-                        pass
-
-            await asyncio.gather(pipe(reader, up), pipe(ur, writer), return_exceptions=True)
-        except (OSError, asyncio.TimeoutError) as e:
-            log(f"{t.id}: ChatGPT relay couldn't connect ({type(e).__name__})")
-        finally:
-            for w in (writer, up):
-                if w is not None:
-                    w.close()
 
     async def handle_model(self, t, reader, writer):
         """A turtle's request to its model connection (ADR 0033). The connection is read fresh from the host's
@@ -2332,147 +2181,18 @@ class Supervisor:
         log(f"extension {eid}: recheck {ty} -> {'current' if current else 'not current'}")
         return {"ok": True, "current": current}
 
-    async def worker_ask(self, eid, msg, timeout=60):
-        """One request to a service's worker on its socket: the parsed answer, or None (not running, no answer)."""
-        try:
-            r, w = await asyncio.open_unix_connection(btext.socket_path(eid), limit=CAP_LINE_MAX)
-        except (FileNotFoundError, ConnectionRefusedError, OSError):
-            return None
-        try:
-            w.write(json.dumps(msg).encode() + b"\n")
-            await w.drain()
-            line = await asyncio.wait_for(r.readline(), timeout)
-            ans = json.loads(line)
-            return ans if isinstance(ans, dict) else None
-        except (OSError, ValueError, asyncio.LimitOverrunError, asyncio.TimeoutError):
-            return None
-        finally:
-            w.close()
-
-    # ---------- signing in to a connected service (ADR 0036) ----------
-    # The worker speaks the provider's protocol; the host issues a single-use state per sign-in, gives the worker the
-    # relay's callback address, and hands the code back only to the extension the state was issued for. Settings,
-    # codes, tokens and account names are never logged.
-    SIGNIN_TTL = 3600
-    SIGNIN_STATUSES = ("signed_in", "signed_out", "expired")
-
-    def signin_ready(self, eid):
-        """(manifest, error): an installed, enabled service with signin and every setting it needs."""
-        ld = btext.load(eid)
-        m = ld and ld["manifest"]
-        if not m or m["kind"] != "service" or not m.get("signin"):
-            return None, f"{eid} has no sign-in"
-        if not btext.enabled(eid):
-            return None, f"{m['title']} is turned off; turn it on first"
-        miss = btext.missing(m, btext.settings(eid))
-        if miss:
-            return None, f"{m['title']} needs its settings first: {', '.join(miss)}"
-        return m, None
-
-    def signin_answer(self, ans):
-        """A worker's status answer, or None if it isn't one."""
-        res = ans.get("result") if isinstance(ans, dict) and ans.get("ok") is True else None
-        if not isinstance(res, dict) or res.get("state") not in self.SIGNIN_STATUSES:
-            return None
-        acct = res.get("account")
-        out = {"state": res["state"]}
-        if isinstance(acct, str) and 0 < len(acct) <= 200 and not btext.CONTROL_RE.search(acct):
-            out["account"] = acct
-        return out
-
-    async def signin_status(self, eid, fresh=False, timeout=5):
-        now = time.time()
-        seen = self.signin_seen.get(eid)
-        if seen and not fresh and now - seen[0] < 60:
-            return seen[1]
-        st = self.signin_answer(await self.worker_ask(eid, {"signin": "status"}, timeout))
-        if st is None:
-            return {"state": "unknown"}
-        self.signin_seen[eid] = (now, st)
-        return st
-
-    async def ext_signin(self, op, eid, req):
-        if op == "ext_signin_start":
-            m, err = self.signin_ready(eid)
-            if err:
-                return {"ok": False, "error": err}
-            now = time.time()
-            self.signin_states = {k: v for k, v in self.signin_states.items() if v[0] > now}
-            if len(self.signin_states) >= 10:
-                return {"ok": False, "error": "too many sign-ins started; finish one or wait an hour"}
-            state = secrets.token_urlsafe(24)
-            redirect = f"http://{RELAY[0]}:{RELAY[1]}/connections/ext/callback"
-            ans = await self.worker_ask(eid, {"signin": "start", "state": state, "redirect_uri": redirect})
-            url = ans.get("result", {}).get("url") if isinstance(ans, dict) and ans.get("ok") is True and isinstance(ans.get("result"), dict) else None
-            if not (isinstance(url, str) and url.startswith("https://") and len(url) <= 4000 and state in url
-                    and not btext.CONTROL_RE.search(url) and " " not in url):
-                log(f"extension {eid}: sign-in couldn't start (no usable address from its worker)")
-                return {"ok": False, "error": f"{m['title']} couldn't start the sign-in" + ("" if ans else ": its worker isn't running")}
-            self.signin_states[state] = (now + self.SIGNIN_TTL, eid)
-            log(f"extension {eid}: sign-in started")
-            return {"ok": True, "url": url}
-        if op == "ext_signin_finish":   # the browser came back to the relay; only a state this host issued counts (once)
-            state, code = req.get("state"), req.get("code")
-            expires, sid = self.signin_states.pop(state, (0, None)) if isinstance(state, str) else (0, None)
-            if expires < time.time():
-                return {"ok": False, "error": "this sign-in link has expired or was already used; start again from the Connections page"}
-            title = (btext.load(sid) or {}).get("manifest", {}).get("title", sid)
-            if req.get("denied"):
-                log(f"extension {sid}: sign-in cancelled at the provider")
-                return {"ok": False, "id": sid, "title": title, "error": f"the sign-in to {title} was cancelled or refused"}
-            if not isinstance(code, str) or not 0 < len(code) <= 4096 or btext.CONTROL_RE.search(code):
-                return {"ok": False, "id": sid, "title": title, "error": "the provider sent no usable code"}
-            ans = await self.worker_ask(sid, {"signin": "finish", "state": state, "code": code}, 120)
-            res = ans.get("result") if isinstance(ans, dict) and ans.get("ok") is True else None
-            acct = res.get("account") if isinstance(res, dict) else None
-            if not (isinstance(acct, str) and 0 < len(acct) <= 200 and not btext.CONTROL_RE.search(acct)):
-                why = ans.get("message") if isinstance(ans, dict) and isinstance(ans.get("message"), str) else "its worker gave no usable answer"
-                log(f"extension {sid}: sign-in failed")
-                return {"ok": False, "id": sid, "title": title, "error": f"{title}: {btext.CONTROL_RE.sub(' ', why)[:300]}"}
-            self.signin_seen[sid] = (time.time(), {"state": "signed_in", "account": acct})
-            log(f"extension {sid}: signed in")
-            return {"ok": True, "id": sid, "title": title, "account": acct}
-        ld = btext.load(eid)
-        if not ld or not ld["manifest"].get("signin"):
-            return {"ok": False, "error": f"{eid} has no sign-in"}
-        if op == "ext_signin_status":
-            return {"ok": True, **(await self.signin_status(eid, fresh=True))}
-        if op == "ext_sign_out":
-            ans = await self.worker_ask(eid, {"signin": "sign_out"}, 60)
-            st = self.signin_answer(ans) or ({"state": "signed_out"} if isinstance(ans, dict) and ans.get("ok") is True else None)
-            if st is None:
-                return {"ok": False, "error": f"{ld['manifest']['title']} couldn't sign out" + ("" if ans else ": its worker isn't running")}
-            self.signin_seen[eid] = (time.time(), st)
-            log(f"extension {eid}: signed out")
-            return {"ok": True, **st}
-
     async def ext_control(self, op, req):
         """Installed extensions for central command: list, enable or disable, remove. Installing is a host command."""
         try:
             if op == "ext_list":
                 exts = await asyncio.to_thread(btext.list_public)
-                async def status(e):   # each signed-in service's last status (asked at most once a minute)
-                    if e.get("signin") and e.get("enabled") and e.get("worker") == "running":
-                        e["signin"].update(await self.signin_status(e["id"]))
-                    elif e.get("signin"):
-                        e["signin"]["state"] = "unknown"
-                await asyncio.gather(*(status(e) for e in exts))
                 for e in exts:
                     e["turtles"] = [{"vm": t.id, "instance": t.instance} for t in self.turtles.values() if t.ended is None
                                     and (any(g["extension"] == e["id"] for g in t.grants.values()) or e["id"] in (t.cap_ext or {}))]
                 return {"ok": True, "extensions": exts}
-            if op == "ext_signin_finish":
-                return await self.ext_signin(op, None, req)
             eid = req.get("id")
             if not isinstance(eid, str) or not btext.ID_RE.match(eid):
                 return {"ok": False, "error": "bad extension id"}
-            if op in ("ext_signin_start", "ext_signin_status", "ext_sign_out"):
-                return await self.ext_signin(op, eid, req)
-            if op == "ext_config_set":
-                r = await asyncio.to_thread(btext.set_settings, eid, req.get("values"))
-                self.signin_seen.pop(eid, None)
-                log(f"extension {eid}: settings changed ({', '.join(r['changed'])}){': ' + r['worker'] if r['worker'] else ''}")
-                return {"ok": True, **r}
             if op == "ext_set":
                 if not isinstance(req.get("enabled"), bool):
                     return {"ok": False, "error": "enabled: true or false"}
@@ -2483,7 +2203,6 @@ class Supervisor:
                 if req.get("forget") not in (None, True, False):
                     return {"ok": False, "error": "forget: true or false"}
                 r = await asyncio.to_thread(btext.remove, eid, bool(req.get("forget")))
-                self.signin_seen.pop(eid, None)
                 log(f"extension {eid} removed" + (" with its data and credentials" if r.get("forgot") else " (its data and credentials folders are kept)"))
                 return {"ok": True, **r}
             if op == "ext_events":   # trigger events from a service's outbox (ADR 0034 §7): read, then acknowledge
@@ -2632,8 +2351,7 @@ class Supervisor:
                 resp = await self.connections(op, req)
             elif op == "cap_grants":   # narrow or clear a running turtle's grants at once (revocation, ADR 0034 §6)
                 resp = self.cap_grants(req)
-            elif op in ("ext_list", "ext_set", "ext_remove", "ext_events", "ext_recheck", "ext_config_set",
-                        "ext_signin_start", "ext_signin_finish", "ext_signin_status", "ext_sign_out"):   # installed extensions; installing is a host command
+            elif op in ("ext_list", "ext_set", "ext_remove", "ext_events", "ext_recheck"):   # installed extensions; installing is a host command
                 resp = await self.ext_control(op, req)
             elif op == "cred_status":
                 try:
@@ -2852,10 +2570,7 @@ def ext_cli(args):
     try:
         if args[:1] == ["install"] and len(args) in (2, 3) and args[2:] in ([], ["--approve"]):
             r = btext.install(args[1], approve=args[2:] == ["--approve"])
-            m = (btext.load(r["id"]) or {}).get("manifest") or {}
-            nxt = ", then grant it to a profile" if m.get("permissions") or m.get("kind") == "guest" else ""
-            nxt += ", then sign in on its card" if m.get("signin") else ""
-            what = {"installed": f"installed (disabled: enable it{nxt})", "unchanged": "already installed",
+            what = {"installed": "installed (disabled: enable it, then grant it to a profile)", "unchanged": "already installed",
                     "updated": f"updated from {r.get('from')}"}[r["action"]]
             print(f"{r['id']} {r['release']}: {what}")
             for x in r.get("widening") or []:

@@ -7,7 +7,7 @@ This page is the whole contract. Start from a template, change it, and run the c
 | You want | Start from | Example |
 |---|---|---|
 | A tool that runs inside the turtle and needs no credentials or private data (parsing, checking, formatting) | [templates/extension/guest](../templates/extension/guest/) | [extensions/json-check](../extensions/json-check/) |
-| Access to something that needs a credential or private data on this computer (an account, a mailbox, a synced archive) | [templates/extension/service](../templates/extension/service/) | [extensions/gmail](../extensions/gmail/) (sign-in only so far) and the template |
+| Access to something that needs a credential or private data on this computer (an account, a mailbox, a synced archive) | [templates/extension/service](../templates/extension/service/) | the template |
 
 ```bash
 cp -r templates/extension/service my-folder         # or templates/extension/guest
@@ -77,25 +77,19 @@ Every object in it is closed: a field this page doesn't name is refused. It neve
 | `kind` | `guest` or `service` |
 | `title`, `description` | Plain text, 1–60 and 1–500 characters. Shown on the dashboard |
 | `permissions` | Services only, required as soon as an action or trigger names one (below) |
-| `actions`, `triggers` | At least one action or trigger in all, except a service with `signin`, which may have neither yet (it only connects an account, as Gmail does before turtles can read mail). Triggers are for services only |
-| `config` | Services only, optional: settings the owner enters on the dashboard (below) |
-| `signin` | Services only, optional: the service signs in to an account (below) |
+| `actions`, `triggers` | At least one action or trigger in all. Triggers are for services only |
+| `config` | Services only, optional (below) |
 | `worker` | Required for a service, refused for a guest tool |
 | `files` | `{"path": "sha256:<64 hex>"}` for every file except `manifest.json`; plain relative paths |
 
 ### Permissions
-`{"id": "<id>.<name>", "text": "…", "params": {…}, "no_internet": true?}`
+`{"id": "<id>.<name>", "text": "…", "params": {…}}`
 - `<name>`: lowercase letters, digits and `_`. `text` (1–200 characters) is what the owner reads in the approval
   dialog: say plainly what a turtle could do with it.
 - `params` (optional) are **limits** a grant may set, each with a schema: `{"tags": {"type": "array", …}}`. A limit
   only ever restricts: a grant without it is unrestricted, a grant with it is narrower, and an empty list (`[]`)
   allows nothing. Your worker receives the grant's values and **must apply them on every call**.
 - Limits apply to calls only, not to triggers (a recheck carries no grant). See [Triggers](#triggers).
-- `no_internet: true` (optional) for a permission that gives turtles private data worth stealing, such as email: a
-  turtle granted it launches **without internet** (#94). It reaches only Box Turtle: its model (a model server
-  through Box Turtle's proxy, or ChatGPT through a relay to `chatgpt.com` only), its task and message channels and
-  the connected services it was granted. It can't fetch packages or use GitHub, and a profile can't combine it with
-  GitHub. An update that drops `no_internet` gives turtles more, so it asks for approval.
 
 ### Actions
 `{"id", "title", "description"?, "effect", "approval", "permission"?, "input", "output"}`
@@ -136,23 +130,10 @@ Every object in it is closed: a field this page doesn't name is refused. It neve
   narrows a trigger with its filters. Say this in your README when your permission has limits.
 
 ### Config
-`[{"name", "type", "text", "default"?, "secret"?}]`: settings a service needs (`string`, `integer` or `boolean`),
-entered by the owner on the service's card.
-- `name`: lowercase letters, digits and `_`. `text` (1–200 characters) is the field's label.
-- `"secret": true` for anything secret (a client secret, an API key): a string with no default. The dashboard shows
-  only whether it is set, never its value.
-- Without `secret`, a name or default that looks like a secret (`token`, `password`, `key`, …) with a default is
-  refused: a manifest never holds a secret.
-- The host stores every value in the worker's credentials folder as `settings.json` (mode 600), and restarts the
-  worker when they change. Central command passes them on and keeps none.
-
-### Sign-in
-`{"title", "account", "needs"?}` (services only): the service signs in to an account, such as a Google account.
-- `title` (1–60): the button, such as "Sign in with Google". `account` (1–80): what is signed in to, such as "the
-  Google account".
-- `needs`: settings that must be set before the owner can sign in (an OAuth client, for example).
-- Nothing about the provider is in the manifest: your worker builds its addresses, keeps its tokens and refreshes them
-  (see [Signing in](#signing-in)). Box Turtle only carries the browser there and back.
+`[{"name", "type", "text", "default"?}]`: settings a service needs (`string`, `integer` or `boolean`). Names and
+types only; a name or default that looks like a secret (`token`, `password`, `key`, …) is refused. Secrets go
+through the dashboard into the credentials folder, never into a manifest. Setting config values on the dashboard
+comes with the first service that needs one (planned).
 
 ### Worker
 `{"command": ["python3", "-I", "worker/main.py"], "python": ">=3.N"?}`: the program and its arguments (1–20), run
@@ -169,9 +150,9 @@ Box Turtle runs the worker as `bt-ext-<id>.service` (`systemd --user`): started 
 | `BT_EXT_DATA` | Its data folder, `~/.local/share/box-turtle/<id>/`, made when the extension is first enabled. Kept on remove unless the owner chooses to forget it, which deletes it: never make it the only copy of the person's own files |
 | `BT_EXT_CREDENTIALS` | Its credentials folder, `~/.config/box-turtle/credentials/<id>/` |
 
-Its settings are in `$BT_EXT_CREDENTIALS/settings.json` (`{"name": value}`; a setting that isn't there wasn't
-entered). A worker that reads the person's own files reads them from its data folder (they copy the file there, or
-put a symbolic link there), and its README says so.
+Nothing else is passed in yet: `config` values reach a worker later (planned). Until then, a worker that reads the
+person's own files reads them from its data folder (they copy the file there, or put a symbolic link there), and its
+README says so.
 
 **Calls.** One request per connection, one JSON line each way. Box Turtle has already checked the turtle, its grant,
 that the extension is on, and the arguments. It sends:
@@ -213,28 +194,6 @@ CREATE TABLE outbox_state (k TEXT PRIMARY KEY, v INTEGER);
   `{"call": "<12 hex>", "recheck": {"type", "version", "ref"}}` and expects `{"ok": true, "result": {"current":
   true|false}}`. Say `false` when the item no longer qualifies; the run is then skipped.
 
-## Signing in
-For a service with `signin` (ADR 0036). The worker speaks the provider's protocol; Box Turtle does the browser's round
-trip. Each step is one more JSON line on the worker's socket:
-
-| Box Turtle sends | The worker answers | What the worker does |
-|---|---|---|
-| `{"signin": "start", "state", "redirect_uri"}` | `{"ok": true, "result": {"url": "https://…"}}` | Builds the provider's sign-in address with exactly that `state` and `redirect_uri` (Box Turtle's callback, `http://127.0.0.1:8770/connections/ext/callback`), and a PKCE challenge whose verifier it keeps in its credentials folder |
-| `{"signin": "finish", "state", "code"}` | `{"ok": true, "result": {"account": "name@example.com"}}` | Exchanges the code (with the verifier kept for that `state`), stores the tokens in its credentials folder, names the account |
-| `{"signin": "status"}` | `{"ok": true, "result": {"state": "signed_in" \| "signed_out" \| "expired", "account"?}}` | `expired`: the provider refused the stored sign-in (revoked, or a refresh that no longer works) |
-| `{"signin": "sign_out"}` | `{"ok": true, "result": {"state": "signed_out"}}` | Revokes at the provider if it can, deletes its tokens, keeps its data |
-
-- Box Turtle issues a single-use `state` for each sign-in (valid for an hour) and passes a code back only to the
-  extension that state was issued for: a worker never sees another's code.
-- The address must be `https` and carry the host's `state`, or the sign-in doesn't start.
-- Refresh access tokens yourself, before calls need them. Say `expired` when the provider refuses the stored sign-in:
-  the card then shows **Action required** and the owner is asked to sign in again.
-- Write tokens and verifiers mode 600, in your credentials folder only. Never log a code, a token or a secret
-  setting, and never put one in an answer to a turtle.
-- A service without `signin` answers any `signin` request with `ok: false`.
-- The owner's real sign-in can't be tested offline: the template's `exchange()` stub shows where your provider's token
-  request goes.
-
 ## A guest tool
 Pi loads `guest/index.ts` from the turtle's `/agent/extensions/<id>/` when a profile grants the tool. Its default
 export receives Pi's `pi` object.
@@ -273,10 +232,6 @@ export receives Pi's `pi` object.
 with Box Turtle's own host code, in throwaway folders: nothing is installed. A guest tool runs in the turtle image
 (`./onboard.sh` builds it). It checks:
 - the manifest and files pass the host's checks, it installs, and broken copies are refused;
-- a service with `signin`: start gives an `https` address carrying the host's state and callback; a state the host
-  didn't issue is refused; finish names the account and a state works once; status and sign out; secret settings
-  never shown to the dashboard; credentials private to the owner; the code and secrets never in a log; the backup
-  secret scan knows its secrets;
 - a service: each call in `tests/contract.json` through the real checks of port 1032; that undeclared or wrongly
   typed arguments, calls without a grant and calls while disabled are refused; that answers match `output`; paging;
   that a malformed request doesn't stop the worker; the outbox and its events; rechecks;
@@ -293,20 +248,9 @@ with Box Turtle's own host code, in throwaway folders: nothing is installed. A g
              { "name": "outside the grant", "action": "my-service.get", "args": { "id": "n1" }, "params": { "tags": ["home"] },
                "expect": { "ok": false, "error": "failed" } } ],
   "events":  [ { "type": "my-service.note.flagged", "version": 1, "ref": "n1", "meta": { "tag": "work" } } ],
-  "recheck": [ { "type": "my-service.note.flagged", "version": 1, "ref": "n2", "current": false } ],
-  "settings": { "client_id": "contract-test-client", "client_secret": "contract-test-secret-0123456789" },
-  "signin":  { "account": "demo@example.com" }
+  "recheck": [ { "type": "my-service.note.flagged", "version": 1, "ref": "n2", "current": false } ]
 }
 ```
-- `settings` (services with `config`): stored as the owner would enter them, before the worker starts. Use test
-  values, never real ones.
-- `signin` (services with `signin`): the account the worker names after a test sign-in.
-- `provider` (optional): a stand-in for the outside service, so the test never reaches the real one:
-  `{"command": ["python3", "-I", "tests/fake_x.py"], "env": {"BT_X_URL": "http://127.0.0.1:{port}"}}`. The test
-  starts the command from your files with `BT_TEST_PORT` set to a free port, waits for it to listen on
-  `127.0.0.1`, and gives the worker `env` with `{port}` filled in (names start with `BT_`; values must be
-  `http://127.0.0.1:{port}…`). Your worker uses such an address only when it is a loopback one, so a setting or
-  variable can never send tokens elsewhere. `extensions/gmail/tests/fake_google.py` is an example.
 - `data_files` (services): written into `$BT_EXT_DATA` before the worker starts.
 - `calls`: at least one per action. `params`: the grant's limits for that call. `result_has`: the parts of the result
   that must match (objects by the keys given; a list must have the same length and match item by item).
@@ -318,4 +262,5 @@ with Box Turtle's own host code, in throwaway folders: nothing is installed. A g
   `tests/` (listed in `files`), run by your README's instructions.
 
 ## Planned
-Packages for guest tools and workers; write actions with the owner allowing each call; the isolated worker; size, rate and time limits for calls; memory, CPU and hardening for workers.
+Packages for guest tools and workers; write actions with the owner allowing each call; setting config on the
+dashboard; the isolated worker; size, rate and time limits for calls; memory, CPU and hardening for workers.

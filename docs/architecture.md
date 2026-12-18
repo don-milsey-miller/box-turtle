@@ -238,18 +238,14 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   separate steps; none implies another. Every call is logged and shown in Activity (Connections), without its
   arguments or answer. Current: install, grants in profiles and workflow steps (with approval), the checked
   channel and live revocation, tested live in a real turtle; guest tools and Pi tools for granted service actions
-  (#80; the first guest tool is `json-check`; the first connected service is `gmail`, which so far only signs in to a
-  Google account, read-only, #48); the dashboard (#82): a Connections card per connected service with a
+  (#80; the first guest tool is `json-check`); the dashboard (#82): a Connections card per connected service with a
   Disabled state, Settings → Tools for guest tools, enable, disable and remove (keep or forget data), and grants with
   their limits in the profile editor. Disabling also skips automatic runs that need it and turns its triggers off; triggers
   from connected services (#81, below); the developer standard (#83): [Extension format](extension-format.md), a
   guest tool and a connected service template, and the contract tests (`scripts/extension-test.py`). Two kinds are
   built: a **guest tool** runs only inside the turtle and reaches only what the turtle already reaches; a **connected
   service** runs on the host as the owner's user (trusted, reviewed code, not a sandbox) and is reached only through
-  the checked channel. A connected service can declare **settings** (secret ones too) and a **sign-in** (ADR 0036):
-  the owner enters them on its card, the host keeps them in its credentials folder, and Box Turtle carries the
-  browser to the provider and back (`/connections/ext/callback`), while the worker speaks the provider's protocol and
-  keeps its tokens. Turtles never receive any of it. Planned: an **isolated worker** in its own VM for untrusted code, packages for extensions,
+  the checked channel. Planned: an **isolated worker** in its own VM for untrusted code, packages for extensions,
   write actions with per-call approval, and limits on calls and workers.
 - Default is no access: a profile gets only the connections and repositories you grant it.
 
@@ -257,12 +253,6 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - Each turtle runs in its own Firecracker microVM: its own kernel, hardware virtualization (KVM), fixed memory.
 - Turtles reach the internet through NAT. They can't reach the host, its services or the local network. They
   can't reach the supervisor's management requests.
-- **A turtle granted private data has no internet** (#94, ADR 0037). A permission marked `no_internet` (Gmail's,
-  for one) launches the turtle with no network device at all: it reaches only its vsock channels to the host. Its
-  model still works: a model server through the host's proxy, or ChatGPT through a relay that connects only to
-  `chatgpt.com:443` and refuses any connection naming another site (ChatGPT is served by Cloudflare, which would
-  otherwise serve any site it hosts). So email it reads can't be sent anywhere by a web request, even if a message
-  talks it into trying. Such a turtle can't use GitHub.
 - A turtle can read its own access tokens, and code it runs could misuse them until they expire. Grant only what
   the job needs.
 - Extension grants are different: they are checked by the host on every call, so narrowing or revoking them, or

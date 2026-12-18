@@ -59,7 +59,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 ## Capabilities (version 3)
 ```json
 "capabilities": [
-  { "extension": "gmail", "permission": "gmail.read_released", "params": { "labels": ["inbox"] } },
+  { "extension": "my-service", "permission": "my-service.read", "params": { "labels": ["inbox"] } },
   { "extension": "json-check" }
 ]
 ```
@@ -71,7 +71,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
   the turtle, with no access to anything on the host) is listed by `extension` alone. Its files are copied into the
   profile's turtles and its tools appear in Pi; adding it still needs your approval. A connected service listed
   without a `permission` grants nothing.
-- Each granted action appears in Pi as a tool named after it (`gmail.search` becomes `gmail_search`), only for
+- Each granted action appears in Pi as a tool named after it (`my-service.search` becomes `my-service_search`), only for
   turtles whose profile (and workflow step) grants it. A profile that picks Pi's tools (`tools`) gets these as well.
 - `params` (optional) **only restrict** a permission, with the names and types the extension declares: a label
   list, a date window. A param left out means not restricted. Narrower means: every param kept, with the same value,
