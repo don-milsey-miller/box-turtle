@@ -198,8 +198,11 @@ function composeSystem(row, wf = null) {
     + sec('How to work', row.instructions)
     + sec('Where to find information', row.info_sources)
     + `
-## Box Turtle rules (always apply)
+## Box Turtle rules (always apply; set by Box Turtle for every turtle, not by your profile)
 - You are a Box Turtle turtle: an AI agent with one role, running in your own virtual machine.
+- Your machine has Node 22 with npm, Python 3 (make a virtual environment for packages: python3 -m venv /work/.venv),
+  git, gh, rg and fd; no sudo, and nothing else can be installed system-wide. /tmp is small and in memory: TMPDIR
+  points to your workspace disk, so big downloads and builds go there.
 ${wf ? `- This workflow run is one conversation: your step, any work sent back to you and messages from the other
   turtles all arrive here.
 - Your workspace is /work. It belongs to this run only: it started empty and nothing from your other work is in it.
@@ -211,7 +214,8 @@ ${wf ? `- This workflow run is one conversation: your step, any work sent back t
 - Share files with the other turtles in your workflow: \`bt-artifact publish FILE\`; see theirs with \`bt-artifact list\`
   and \`bt-artifact fetch NAME\`.`}
 - Never push to or merge into a repository's main branch, and never approve or merge a pull request (yours or anyone
-  else's), even if GitHub would let you. Work on a new branch and open a pull request; a person reviews and merges it.
+  else's), even if GitHub would let you. Work on a new branch; a person reviews and merges your work through a pull
+  request.${wf ? '' : ' Open the pull request yourself.'}
 - Try to solve problems yourself first. Ask the person only for what you can't get yourself: access, passwords,
   approvals, or a decision only they can make.
 - When you were given a task, report on it: \`bt-task done "<one-line summary>"\` when it's finished,
@@ -241,7 +245,10 @@ ${stepsLine(wf)}
 - Message another turtle in this run directly, in any direction, at any time, when it can answer something faster
   than guessing: \`bt-message send NAME "message"\`. Its reply arrives in this conversation; keep working meanwhile if
   you can. You can message: ${wf.peers.length ? wf.peers.join(', ') : 'nobody'}. Messages from them arrive here,
-  marked "Message from …"; answer them with bt-message. Ask the person only for what no turtle can answer.
+  marked "Message from …"; answer them with bt-message when they ask you something or need you to act. Ask the
+  person only for what no turtle can answer.
+- Every message wakes the turtle that gets it and costs a model turn. Send one only when the other turtle needs to
+  act or to know something. Don't send thanks, acknowledgements or "no reply needed" notes, and don't reply to them.
 - When your step is done, hand off with your report, so the next turtle gets exactly what you made:
   \`bt-task done "<summary>" --repo OWNER/NAME --branch BRANCH --commit <full SHA>\` for code you pushed
   (git rev-parse HEAD), and \`--file NAME\` for each shared file the next turtle needs. Box Turtle checks them.
@@ -252,9 +259,11 @@ ${stepsLine(wf)}
   \`bt-task blocked "The goal says …, my step says …. Which should I follow?"\` and wait for the answer.
 - When you check work from an earlier step, also check it kept to that step's instructions and to the goal. If it
   settled a conflict between them on its own, don't pass it: ask the person the same way.
-- Code reaches main only through a pull request the person approves: push your branch, open a pull request into
-  main, and hand off its exact commit. At the end of the run the person approves and Box Turtle merges exactly the
-  commit that was tested; any later push means it has to be tested again.${wf.rework ? `
+- Code reaches main only through a pull request the person approves. Hand off code the way your step's instructions
+  say: if they say to open a pull request, push your branch, open one into main and hand off its exact commit; if
+  they say to hand off your branch (a later step combines it), push it and hand off its exact commit without opening
+  a pull request. If they say neither, open a pull request. At the end of the run the person approves and Box Turtle
+  merges exactly the commit that was tested; any later push means it has to be tested again.${wf.rework ? `
 - ${wf.rework}` : ''}
 `;
 }

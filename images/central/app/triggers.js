@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   // #81 (ADR 0034 §7): connected-service triggers. For one, repo holds the extension id, kind is 'event' and label the
   // trigger's title; its poll row is (extension id, 'events') and since_id the cursor in the service's outbox.
   const trigCols = db.prepare('PRAGMA table_info(wf_triggers)').all().map((c) => c.name);
-  for (const col of ["source TEXT DEFAULT 'github'", 'type TEXT', 'version INTEGER', 'filters TEXT', 'replay INTEGER DEFAULT 0']) {
+  // #113: issue_updates (keep the issue that started a run up to date); #102: label_missing (last check: no such label)
+  for (const col of ["source TEXT DEFAULT 'github'", 'type TEXT', 'version INTEGER', 'filters TEXT', 'replay INTEGER DEFAULT 0',
+    'issue_updates INTEGER DEFAULT 1', 'label_missing INTEGER DEFAULT 0', 'label_checked INTEGER']) {
     if (!trigCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE wf_triggers ADD COLUMN ${col}`);
   }
   if (!db.prepare('PRAGMA table_info(wf_trigger_polls)').all().some((c) => c.name === 'source')) {
@@ -57,6 +59,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     insert: db.prepare(`INSERT INTO wf_triggers (id, workflow_id, repo, kind, label, goal, enabled, created, updated)
       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`),
     update: db.prepare('UPDATE wf_triggers SET repo = ?, kind = ?, label = ?, goal = ?, updated = ? WHERE id = ?'),
+    setUpdates: db.prepare('UPDATE wf_triggers SET issue_updates = ? WHERE id = ?'),
+    setLabelMissing: db.prepare('UPDATE wf_triggers SET label_missing = ?, label_checked = ? WHERE id = ?'),
     on: db.prepare('UPDATE wf_triggers SET enabled = 1, baseline = ?, enabled_at = ?, missed_at = NULL, off_reason = NULL WHERE id = ?'),
     off: db.prepare('UPDATE wf_triggers SET enabled = 0, off_reason = ? WHERE id = ?'),
     missed: db.prepare('UPDATE wf_triggers SET missed_at = ? WHERE id = ?'),
@@ -217,7 +221,23 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     }
     const goal = String(b.goal || '').trim();
     if (!goal || goal.length > GOAL_MAX) throw new TriggerError(`Goal: 1 to ${GOAL_MAX.toLocaleString('en')} characters. The issue is added to it.`);
-    return { repo, kind, label: lab, goal };
+    const updates = b.issue_updates === undefined || b.issue_updates === null ? true : b.issue_updates === true || b.issue_updates === 1;
+    return { repo, kind, label: lab, goal, updates };
+  }
+  // #102: a label trigger on a label the repository doesn't have would wait forever. Checked when it is saved, turned
+  // on, and every 5 minutes while it is missing; when the host can't say, the last answer stands.
+  const LABEL_RECHECK_MS = 5 * 60 * 1000;
+  async function labelCheck(id) {
+    const t = s.get.get(id);
+    if (!t || isSvc(t) || t.kind !== 'label' || !t.label) { if (t && t.label_missing) s.setLabelMissing.run(0, Date.now(), id); return; }
+    let r;
+    try { r = await sup({ op: 'github_label', repo: t.repo, label: t.label }, 30000); } catch { return; }
+    if (!r || !r.ok || r.status !== 'ok') return;
+    s.setLabelMissing.run(r.exists ? 0 : 1, Date.now(), id);
+    if (!r.exists && !t.label_missing) {
+      ev('workflow', `The trigger ${label(t)} for ${wfName(t.workflow_id)} waits for the label "${t.label}", which ${t.repo} doesn't have yet: create it on GitHub`,
+        { level: 'attention', ref: `trigger:${id}`, url: `https://github.com/${t.repo}/labels` });
+    }
   }
   const wantsSvc = (b) => b && b.source != null && b.source !== 'github';
 
@@ -228,7 +248,9 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     room(workflowId);
     const id = rid(), now = Date.now();
     s.insert.run(id, workflowId, c.repo, c.kind, c.label, c.goal, now, now);
+    s.setUpdates.run(c.updates ? 1 : 0, id);
     ev('workflow', `Added a trigger to ${wfName(workflowId)}: ${label(c)} (off until you turn it on)`);
+    labelCheck(id).catch(() => {});   // in the background: saving never waits for GitHub
     return id;
   }
   function room(workflowId) {
@@ -261,6 +283,9 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const c = check(b, t.workflow_id);
     const watchChanged = c.repo !== t.repo || c.kind !== t.kind || c.label !== t.label;
     s.update.run(c.repo, c.kind, c.label, c.goal, Date.now(), id);
+    s.setUpdates.run(c.updates ? 1 : 0, id);
+    if (watchChanged) s.setLabelMissing.run(0, null, id);
+    await labelCheck(id);
     ev('workflow', `Changed a trigger of ${wfName(t.workflow_id)}: ${label(c)}`);
     // What it watches changed: start again from now (nothing before the change starts a run)
     if (t.enabled && watchChanged) {
@@ -300,6 +325,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     s.on.run(r.top || 0, now, id);
     s.pollInsert.run(t.repo, what, r.top || 0, r.top_time || Math.floor(now / 1000), now + POLL_MS, now);
     if (!quiet) ev('workflow', `Turned on the trigger ${label(t)} for ${wfName(t.workflow_id)}. Only what happens from now on starts a run.`);
+    await labelCheck(id);
     return { ok: true };
   }
 
@@ -378,6 +404,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     polling = true;
     try {
       s.seenPrune.run(Date.now() - KEEP_SEEN_MS);
+      for (const t of s.all.all()) if (t.label_missing && Date.now() - (t.label_checked || 0) > LABEL_RECHECK_MS) await labelCheck(t.id);
       const on = s.enabled.all();
       const groups = new Map();
       let ext = null;
@@ -563,6 +590,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       : { source: 'github' };
     return { ...svc, id: t.id, workflow_id: t.workflow_id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, enabled: !!t.enabled,
       enabled_at: t.enabled_at, missed_at: t.missed_at, off_reason: t.off_reason,
+      issue_updates: isSvc(t) ? false : t.issue_updates !== 0, label_missing: !isSvc(t) && t.kind === 'label' && !!t.label_missing,
       health: !t.enabled ? 'off' : !p ? 'starting' : p.status || 'ok', health_note: p ? p.note : null,
       last_ok: p ? p.last_ok : null, next_poll: p ? p.next_poll : null };
   }

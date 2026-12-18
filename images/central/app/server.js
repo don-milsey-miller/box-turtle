@@ -62,7 +62,7 @@ const q = {
                     substr(answer, 1, 300) AS answer FROM runs ORDER BY created DESC LIMIT 200`),
   get: db.prepare('SELECT id, turtle, mode, task, status, created, finished, exit_code, answer, console, files_list, note FROM runs WHERE id = ?'),
   tar: db.prepare('SELECT files_tar FROM runs WHERE id = ?'),
-  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools, p.capabilities,
+  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools, p.capabilities, p.model, p.model_conn,
       (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
@@ -563,7 +563,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/backup/undo') return send(res, 200, await B.undo());
     // ----- profiles -----
-    if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all() });
+    if (req.method === 'GET' && url.pathname === '/api/profiles') return send(res, 200, { ok: true, profiles: q.profList.all(), workflow_format: IMP.FORMAT_VERSION });
     if (req.method === 'POST' && url.pathname === '/api/profiles') {
       const b = await readJson(req);
       // A save without capabilities (an older page) keeps the profile's own
@@ -704,6 +704,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/cancel$/))) return send(res, 200, await T.cancel(m[1]));
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/remind$/))) return send(res, 200, await T.remindTask(m[1]));
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/mark-done$/))) return send(res, 200, T.markDone(m[1]));
+    if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/answer$/))) {
+      return send(res, 200, await T.answerTask(m[1], (await readJson(req)).text));
+    }
     if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/tasks\/(t-[0-9a-f]{12})\/continue$/))) {
       const b = await readJson(req), r = await T.continueTask(m[1], b.rows, b.cols);
       return send(res, r.ok ? 200 : 400, r);
@@ -752,6 +755,17 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/delete') return send(res, 200, TR.remove(id));
       if (sub === '/dismiss') return send(res, 200, TR.dismissMissed(id));
       return send(res, 404, { ok: false, error: 'not found' });
+    }
+    // A file a turtle handed off in a run (#111), to read it from the run page: plain text only, never run as a page
+    if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/wf-runs\/(r-[0-9a-f]{8})\/files\/([\w][\w.-]{0,127})$/))) {
+      if (!W.runExists(m[1])) return send(res, 404, 'No such run.', 'text/plain');
+      const v = Number(url.searchParams.get('v') || 0);
+      const r = await sup({ op: 'artifact_fetch', group: m[1], name: m[2], version: Number.isInteger(v) && v >= 0 ? v : 0 });
+      if (!r.ok) return send(res, 404, r.error || 'No such file.', 'text/plain');
+      const text = E.redact(Buffer.from(r.b64, 'base64').toString('utf8'));
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox; default-src 'none'", 'content-disposition': `inline; filename="${m[2]}"` });
+      return res.end(text);
     }
     if ((m = url.pathname.match(/^\/api\/wf-runs\/(r-[0-9a-f]{8})(\/[a-z-]+)?$/))) {
       const id = m[1], sub = m[2] || '';
@@ -813,7 +827,16 @@ server.on('upgrade', (req, socket, head) => {
     });
     s.on('close', () => ws.close(1000, 'VM stopped'));
     s.on('error', () => ws.close(1011, 'supervisor connection failed'));
-    ws.on('message', (m) => { if (attached) s.write(m); });
+    // Enter in a turtle that asked the person is their answer (#104): "Needs you" clears without waiting for its report
+    let lastEnter = 0;
+    ws.on('message', (m) => {
+      if (!attached) return;
+      s.write(m);
+      if (Date.now() - lastEnter > 3000 && (Buffer.isBuffer(m) ? m : Buffer.from(String(m))).includes(13)) {
+        lastEnter = Date.now();
+        T.typedInTerminal(id).catch(() => {});
+      }
+    });
     ws.on('close', () => s.destroy());
   });
 });

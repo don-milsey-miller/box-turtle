@@ -487,6 +487,10 @@
       <label class="wide" id="trig-label-wrap">Label <input name="label" maxlength="50" placeholder="e.g. box-turtle"></label>
       <p class="wide hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
         a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.</p>
+      <label class="wide inline"><input type="checkbox" name="issue_updates" checked> Keep the issue up to date</label>
+      <p class="wide hint">Box Turtle comments on the issue when a run starts, when it waits for your approval and when it
+        ends. When the run ends it removes the label (add it again to run again), and a run that merged its pull request
+        closes the issue as completed.</p>
       </div>
       <div class="wide trig-part" id="trig-service" hidden>
         <label class="wide">What starts a run <select name="type"></select>
@@ -519,7 +523,7 @@
       <span class="card-actions" id="run-actions"></span>
     </header>
     <div class="run-body">
-    <p class="hint lead" id="run-goal"></p><p class="hint" id="run-source"></p>
+    <div class="hint lead" id="run-goal"></div><p class="hint" id="run-source"></p>
     <p id="run-meta" class="hint"></p>
     <div id="run-attention"></div>
     <div class="we-layout run-layout">
@@ -667,7 +671,7 @@
           </div>
           <div class="conn sub privileged" data-conn="merger" data-search="github approved merges merging app approve merge lock main shield">
             <span class="conn-ic"><svg class="ic"><use href="#i-shield"/></svg></span>
-            <div class="grow"><h3>Approved merges</h3>
+            <div class="grow"><h3>Approved merges <span class="cap-tag">Can merge into main</span></h3>
               <p class="hint">Your own GitHub App for the merges you approve and for locking main. Turtles never get it.</p>
               <div class="conn-meta" id="mg-meta"></div></div>
             <div class="conn-side"><span id="mg-state" class="status">Checking…</span>

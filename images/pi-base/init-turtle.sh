@@ -88,8 +88,10 @@ fi
 # Home and Pi sessions live on /work, so tool caches (npm, git) are writable and an interrupted task can be resumed
 # (Pi's /resume). Sign-in VMs keep everything in RAM.
 if [ -n "$WORK_DEV" ] && [ "$(arg bt_cred)" != login ]; then
-  mkdir -p /work/.turtle/home /work/.turtle/sessions
+  mkdir -p /work/.turtle/home /work/.turtle/sessions /work/.turtle/tmp
   export HOME=/work/.turtle/home PI_CODING_AGENT_SESSION_DIR=/work/.turtle/sessions
+  # /tmp is RAM (half the turtle's memory at most): big installs and builds go to the workspace disk instead (#108)
+  export TMPDIR=/work/.turtle/tmp
 else
   mkdir -p /tmp/home; export HOME=/tmp/home
 fi

@@ -8,6 +8,17 @@ const RUN_LABEL = { queued: 'In line (automatic)', waiting: 'Waiting in line', r
 const RUN_KIND = { queued: '', waiting: '', running: 'ok', paused: 'warn', approval: 'warn', done: 'ok', cancelled: '' };
 // An issue that started an automatic run (#25): a link only to a GitHub address
 const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]{1,9}$/;
+// A run's goal (#110): the goal itself, and for an automatic run the issue's or event's text folded below it, with its
+// line breaks kept and without the markers that fence it for the turtles
+function runGoalHtml(r) {
+  const g = String(r.goal || '');
+  const m = g.match(/^([\s\S]*?)\n-----BEGIN (ISSUE TEXT|EVENT)-----\n?([\s\S]*?)\n?-----END \2-----\s*$/);
+  if (!m) return `<p class="goal-text"><b>Goal:</b> ${esc(g)}</p>`;
+  const own = m[1].split(/\n\s*\n/)[0].trim(), body = m[3].trim(), what = m[2] === 'EVENT' ? 'event' : 'issue';
+  return `<p class="goal-text"><b>Goal:</b> ${esc(own)}</p>
+    <details class="goal-fold"><summary>The ${what}'s text${r.issue && r.issue.title ? `: ${esc(r.issue.title)}` : ''}</summary><div class="goal-text goal-body">${esc(body || '(empty)')}</div></details>
+    <details class="goal-fold"><summary>Everything the turtles were told</summary><div class="goal-text goal-body">${esc(g)}</div></details>`;
+}
 function issueLink(i) {
   if (!i) return '';
   if (i.source) return `${esc(i.title)} <span class="hint">(${esc(i.source_title)})</span>`;   // a connected service's event (#81)
@@ -195,7 +206,8 @@ function trigWhat(t) {
   return t.kind === 'label' ? `Label <b>${esc(t.label)}</b> added to an issue on ${esc(t.repo)}` : `New issue on ${esc(t.repo)}`;
 }
 function trigStatus(t) {
-  if (!t.enabled) return ['Off', '', t.off_reason ? `Turned itself off: ${t.off_reason}. Turn it on again when that's fixed.` : ''];
+  // Off is said once, by the switch (#101); a reason it turned itself off is still shown here
+  if (!t.enabled) return [t.off_reason ? 'Turned itself off' : '', t.off_reason ? 'warn' : '', t.off_reason ? `${t.off_reason}. Turn it on again when that's fixed.` : ''];
   if (t.missed_at) return ['May have missed events', 'warn', t.source && t.source !== 'github'
     ? `On ${when(t.missed_at)} ${t.source_title || t.source} dropped events before Box Turtle read them.`
     : `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
@@ -313,10 +325,14 @@ async function refreshTriggers() {
   $('#trig-add').disabled = false;
   $('#trig-list').innerHTML = trigs.triggers.length ? trigs.triggers.map((t) => {
     const [label, kind, note] = trigStatus(t);
-    return `<div class="row trig-row" data-id="${esc(t.id)}"><span class="what">${trigWhat(t)}<br><span class="hint">Goal: ${esc(t.goal.split('\n')[0].slice(0, 140))}</span></span>
-      <span><span class="badge ${kind}">${esc(label)}</span>${note ? `<br><span class="hint">${esc(note)}</span>` : ''}</span>
+    const what = t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}` : `${t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`;
+    // #102: a label the repository doesn't have can't be added, so the trigger would wait forever
+    const missing = t.label_missing ? `<br><span class="msg bad">${esc(t.repo)} has no label "${esc(t.label)}" yet, so nothing can start this. <a href="https://github.com/${esc(t.repo)}/labels" target="_blank" rel="noopener">Create it on GitHub</a>; Box Turtle checks again every 5 minutes.</span>` : '';
+    const notes = t.source && t.source !== 'github' ? '' : `<br><span class="hint">${t.issue_updates ? 'Keeps the issue up to date: comments, and closes it when the merge is done' : "Doesn't change the issue on GitHub"}</span>`;
+    return `<div class="row trig-row" data-id="${esc(t.id)}"><span class="what">${trigWhat(t)}<br><span class="hint">Goal: ${esc(t.goal.split('\n')[0].slice(0, 140))}</span>${notes}${missing}</span>
+      <span>${label ? `<span class="badge ${kind}">${esc(label)}</span>` : ''}${note ? `${label ? '<br>' : ''}<span class="hint">${esc(note)}</span>` : ''}</span>
       <span class="acts">
-        <label class="inline"><input type="checkbox" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="On: ${esc(t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}` : `${t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`)}"> On</label>
+        <label class="inline switch"><input type="checkbox" role="switch" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="Trigger ${esc(what)}"> <span class="switch-text">${t.enabled ? 'On' : 'Off'}</span></label>
         ${t.missed_at ? '<button type="button" class="small secondary trig-dismiss">Dismiss</button>' : ''}
         <button type="button" class="small secondary trig-edit">Edit</button>
         <button type="button" class="small secondary trig-del">Remove</button></span></div>`;
@@ -363,7 +379,7 @@ function openTrigger(t) {
   if (t && svcT) {
     f.source.value = t.source; trigSourceChanged(t.filters); renderTrigTypes(`${t.type}@${t.version}`); renderTrigFilters(t.filters);
     f.goal.value = t.goal; f.replay.checked = !!t.replay;
-  } else if (t) { f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; }
+  } else if (t) { f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; f.issue_updates.checked = t.issue_updates !== false; }
   else { trigSourceChanged(); f.goal.value = isSvcSource() ? 'Handle the event below.' : 'Resolve the GitHub issue below.'; }
   $('#trig-form-msg').textContent = '';
   trigPreview();
@@ -395,7 +411,7 @@ $('#trig-form').addEventListener('submit', async (e) => {
     let filters;
     try { filters = collectTrigFilters(); } catch (er) { m.className = 'msg bad'; m.textContent = er.message; return; }
     body = { source: f.source.value, type: tr.type, version: tr.version, filters, goal: f.goal.value, replay: f.replay.checked };
-  } else body = { repo: f.repo.value, kind: f.kind.value, label: f.label.value, goal: f.goal.value };
+  } else body = { repo: f.repo.value, kind: f.kind.value, label: f.label.value, goal: f.goal.value, issue_updates: f.issue_updates.checked };
   m.className = 'msg'; m.textContent = 'Saving…';
   try {
     if (trigEditing) await api(`/api/triggers/${encodeURIComponent(trigEditing)}`, body);
@@ -469,7 +485,15 @@ function importPlanHtml(p) {
     + (x.action === 'create' ? `<br><span class="hint">Tools: ${esc(x.tools.join(', '))}. GitHub: ${esc(ghText(x.repos, x.access))}</span>` : '')
     + (x.model_missing ? `<br><span class="hint">Model: ${esc(x.model_missing)}, a model server that isn't set up here. Its turtles won't start until you add that server (Connections) or choose another model.</span>` : '');
   const w = p.workflow;
-  const afterText = (st) => (st.after && st.after.length && !(st.after.length === 1 && st.after[0] === st.n - 1) ? ` (after step ${st.after.join(' and ')})` : '');
+  // #100: when the steps aren't a plain line, every step says when it starts and which steps work at the same time
+  const aft = (st) => (st.after || (st.n === 1 ? [] : [st.n - 1]));
+  const line = w.steps.every((st) => { const a = aft(st); return st.n === 1 ? !a.length : a.length === 1 && a[0] === st.n - 1; });
+  const key = (st) => [...aft(st)].sort((x, y) => x - y).join(',');
+  const afterText = (st) => {
+    if (line) return '';
+    const a = aft(st), same = w.steps.filter((x) => x.n !== st.n && key(x) === key(st)).map((x) => x.n);
+    return ` (${a.length ? `after step ${a.join(' and ')}` : 'starts with the run'}${same.length ? `, at the same time as step ${same.join(' and ')}` : ''})`;
+  };
   const steps = w.steps.map((st) => st.kind === 'approval'
     ? `<li><b>Step ${st.n}: ${esc(st.title)}</b>${afterText(st)}: you approve</li>`
     : `<li><b>Step ${st.n}: ${esc(st.title)}</b>${afterText(st)}: ${esc(st.turtle)} (profile ${esc(st.profile)})<br><span class="hint">GitHub: ${esc(ghText(st.repos, st.access))}. Tools: ${esc(st.tools.join(', '))}.${st.rework_to ? ` Can send work back to step ${st.rework_to}, up to ${st.max_rounds} rounds.` : ''}</span></li>`).join('');
@@ -519,17 +543,31 @@ $('#import-go').addEventListener('click', async () => {
 $('#import-cancel').addEventListener('click', () => $('#import-dialog').close());
 
 // ----- draft with a coding agent (#12): a request the person gives their own agent; Box Turtle runs no AI -----
-let draftProfiles = [];
+let draftProfiles = [], draftVersion = 4, draftServers = [], draftExts = [];
+const draftJson = (v) => { try { return JSON.parse(v || '[]') || []; } catch { return []; } };
+function draftModel(p) {
+  if (!p.model_conn) return p.model ? p.model : 'automatic';
+  const c = draftServers.find((x) => x.id === p.model_conn);
+  return `${p.model || 'its default model'} on the model server "${c ? c.name : p.model_conn}"`;
+}
+function draftCaps(p) {
+  const caps = Array.isArray(p.capabilities) ? p.capabilities : draftJson(p.capabilities);
+  return caps.length ? ` Capabilities: ${caps.map((c) => c.extension + (c.permission ? `/${c.permission}` : '')).join(', ')}.` : '';
+}
 function draftText() {
   const objective = $('#draft-objective').value.trim() || '(describe the objective here)';
-  const mine = draftProfiles.map((p) => `- ${p.name}: ${p.role || 'no role given'} Tools: ${profileTools(p).join(', ')}. GitHub: ${ghText(profileRepos(p), p.github_access)}.`).join('\n') || '- (none yet)';
+  const v = draftVersion;
+  const mine = draftProfiles.map((p) => `- ${p.name}: ${p.role || 'no role given'} Tools: ${profileTools(p).join(', ')}. GitHub: ${ghText(profileRepos(p), p.github_access)}. Model: ${draftModel(p)}.${draftCaps(p)}`).join('\n') || '- (none yet)';
+  const servers = draftServers.map((c) => `- "${c.name}": ${(c.models || []).map((m) => m.id || m).slice(0, 12).join(', ') || 'no models listed'}`).join('\n');
+  const exts = draftExts.filter((e) => e.enabled && !e.error && (e.permissions || []).length)
+    .map((e) => `- "${e.id}" (${e.title || e.id}): ${e.permissions.map((x) => `${x.id}: ${x.text}`).join('; ')}`).join('\n');
   return `I use Box Turtle to run small, single-purpose coding agents ("turtles"). Please draft a Box Turtle workflow file for this objective:
 
 ${objective}
 
-Write one JSON file in the format "box-turtle-workflow", version 2. The full description is docs/workflow-format.md in Box Turtle (https://github.com/don-milsey-miller/box-turtle/blob/main/docs/workflow-format.md). In short:
+Write one JSON file in the format "box-turtle-workflow", version ${v}. The full description is docs/workflow-format.md in Box Turtle (https://github.com/don-milsey-miller/box-turtle/blob/main/docs/workflow-format.md). In short:
 
-{ "format": "box-turtle-workflow", "version": 2,
+{ "format": "box-turtle-workflow", "version": ${v},
   "workflow": { "name": "...", "description": "...", "steps": [ ... ] },
   "profiles": [ ... ] }
 
@@ -537,6 +575,7 @@ Write one JSON file in the format "box-turtle-workflow", version 2. The full des
 - "after" (any step): the keys of the steps it waits for; [] for a step that starts the run. Left out, it means the step before it in the list, so a plain list is a line. Steps that don't wait for each other work at the same time (at most 4 at once; each needs its own memory). A step after several steps gets all their hand-offs; when they each push code, that step combines it on a branch of its own. No loops: repeat work with "rework_to".
 - An approval step: { "kind": "approval", "title": "...", "instructions": "...", "after": [...] }. Never a first step. When the workflow changes code, end with one: I approve and merge the pull request(s).
 - A profile: "name", "role", "responsibilities", "instructions", "info_sources", "agents_md", "model" ("" = automatic), "thinking" (off, minimal, low, medium, high, xhigh, max), "tools" (from read, bash, edit, write, grep, find, ls), "mem_mb" (128 to 4096; 512 is usual), "workspace_gb" (1 to 50), "github": { "repos": ["owner/name"], "access": "read", "write" or "" }, "files": [].
+- A profile's "model": "" (automatic), a model id, or { "connection": "<model server name>", "id": "<model id>" } for one of my model servers below.${v >= 4 ? ' A profile\'s "capabilities": [{ "extension": "<id>", "permission": "<id>" }] from my extensions below; a turtle step\'s "capabilities" can only narrow its profile\'s ([] for none). Capabilities are a proposal too: I approve them when I import the file.' : ''}
 - At most 8 steps and 8 profiles. Use no other fields: Box Turtle refuses unknown fields.
 
 Rules:
@@ -549,11 +588,21 @@ Rules:
 
 My current profiles:
 ${mine}
+
+My model servers:
+${servers || '- (none: use "" for the model)'}
+
+My extensions (capabilities a profile can ask for):
+${exts || '- (none: leave "capabilities" out)'}
 `;
 }
 $('#wf-draft').addEventListener('click', async () => {
   $('#draft-msg').textContent = '';
-  try { draftProfiles = (await api('/api/profiles')).profiles; } catch { draftProfiles = profiles; }
+  const [pr, md, ex] = await Promise.all(['/api/profiles', '/api/models', '/api/extensions'].map((u) => api(u).catch(() => null)));
+  draftProfiles = pr ? pr.profiles : profiles;
+  if (pr && pr.workflow_format) draftVersion = pr.workflow_format;
+  draftServers = (md && md.connections) || [];
+  draftExts = (ex && ex.extensions) || [];
   $('#draft-text').value = draftText();
   $('#draft-dialog').showModal(); $('#draft-objective').focus();
 });
@@ -1136,11 +1185,13 @@ $('#we-panel').addEventListener('click', (e) => {
 
 // ----- run page: the canvas with live states, approval gates, messages (ADR 0031: several steps can work at once) -----
 let run = null, runGv = null;
+// A handed-off file opens as plain text in a new tab (#111)
+const fileHref = (f) => `/api/wf-runs/${encodeURIComponent(currentRun || '')}/files/${encodeURIComponent(f.name)}?v=${encodeURIComponent(f.version || 0)}`;
 function handoffHtml(h) {
   if (!h) return '';
   const parts = [];
   if (h.repo) parts.push(`<a href="https://github.com/${esc(h.repo)}/commit/${esc(h.commit)}" target="_blank" rel="noopener">${esc(h.repo)}@${esc(h.commit.slice(0, 10))}</a> on ${esc(h.branch)}`);
-  if (h.files) parts.push(h.files.map((f) => `${esc(f.name)} v${esc(f.version)}`).join(', '));
+  if (h.files) parts.push(h.files.map((f) => `<a href="${esc(fileHref(f))}" target="_blank" rel="noopener">${esc(f.name)} v${esc(f.version)}</a>`).join(', '));
   return `<span class="sub">Hand-off: ${parts.join('; ')}</span>`;
 }
 const MERGE_STATE = { clean: 'ready to merge', locked: 'main is locked: only Approve and merge can merge it (other branch rules still apply)', blocked: 'blocked by a branch rule (for example a required review)',
@@ -1159,7 +1210,7 @@ function gateActions(step, { label = 'Approve', merge = false, can = true, backT
 function prHtml(c) {
   const pr = c.pr, matches = pr && pr.head_sha === c.commit, merged = pr && pr.state === 'merged';
   if (c.merged) return `<dt>${esc(c.repo)}</dt><dd><span class="badge ok">Merged</span> <a href="${esc(c.merged.url)}" target="_blank" rel="noopener">pull request #${esc(c.merged.number)}</a> at ${esc(c.commit.slice(0, 10))}</dd>`;
-  return `<dt>Tested code</dt><dd><a href="https://github.com/${esc(c.repo)}/commit/${esc(c.commit)}" target="_blank" rel="noopener">${esc(c.repo)}@${esc(c.commit.slice(0, 10))}</a> on ${esc(c.branch)} (handed off by ${esc(c.by)})</dd>
+  return `<dt data-merge-pr>Tested code</dt><dd><a href="https://github.com/${esc(c.repo)}/commit/${esc(c.commit)}" target="_blank" rel="noopener">${esc(c.repo)}@${esc(c.commit.slice(0, 10))}</a> on ${esc(c.branch)} (handed off by ${esc(c.by)})</dd>
     <dt>Pull request</dt><dd>${pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">#${esc(pr.number)} ${esc(pr.title)}</a> · ${esc(pr.state)}${pr.draft ? ' (draft)' : ''} · into ${esc(pr.base)}` : c.pr_error ? `<span class="msg bad">Couldn't ask GitHub: ${esc(c.pr_error)}</span>` : c.pr_checking ? '<span class="hint">Checking GitHub…</span>' : `<span class="msg bad">No pull request from ${esc(c.branch)} yet</span>`}</dd>
     ${pr && merged ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> it was merged at the tested commit' : `<span class="badge bad">No</span> it was merged at ${esc(pr.head_sha.slice(0, 10))}, which wasn't tested: check main yourself, then Reject to close this run`}</dd>` : ''}
     ${pr && !merged ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> the pull request is still at the tested commit' : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
@@ -1196,21 +1247,27 @@ function finalGateHtml(r) {
 // An approval step waiting for you; the run's other branches keep working meanwhile
 function stepGateHtml(r, st) {
   const g = st.gate || {}, ins = g.inputs || [];
-  const last = r.steps.every((x) => x.key === st.key || x.state === 'done');
-  const code = last && ins.some((x) => x.handoff && x.handoff.repo);
+  // The step that ends the run merges what was tested (#112): the server says which pull requests and commits
+  const code = (g.code || []).filter((c) => !c.merged);
+  const ready = (c) => c.pr && ['open', 'merged'].includes(c.pr.state) && c.pr.head_sha === c.commit;
+  const can = code.every(ready);
+  if (code.length && !github) refreshGithub();
+  const noMerger = code.length && github && github.merger?.state !== 'connected';
   const others = r.steps.filter((x) => x.state === 'active').length;
-  return `<section class="card attention gate" data-step="${esc(st.key)}" aria-labelledby="gate-h-${esc(st.key)}"><h2 id="gate-h-${esc(st.key)}">Your approval: ${esc(st.title)}</h2>
-    <dl>${ins.map((x) => `<dt>From</dt><dd>${esc(x.from || '')}: ${esc(x.report || '')} ${handoffHtml(x.handoff)}</dd>`).join('') || '<dt>From</dt><dd>Nothing handed off.</dd>'}</dl>
+  return `<section class="card attention gate" data-step="${esc(st.key)}" aria-labelledby="gate-h-${esc(st.key)}"><h2 id="gate-h-${esc(st.key)}">${code.length ? `${esc(st.title)}: approve and merge?` : `Your approval: ${esc(st.title)}`}</h2>
+    <dl>${ins.map((x) => `<dt>From</dt><dd>${esc(x.from || '')}: ${esc(x.report || '')} ${handoffHtml(x.handoff)}</dd>`).join('') || '<dt>From</dt><dd>Nothing handed off.</dd>'}
+      ${code.map(prHtml).join('')}</dl>
     ${st.instructions ? `<p class="note">${esc(st.instructions)}</p>` : ''}
     ${others ? `<p class="hint">${others} other step${others === 1 ? ' is' : 's are'} still working; only this branch waits for you.</p>` : ''}
-    ${code ? '<p class="hint">This is the last step: Approve and merge checks each pull request is still at its tested commit, then merges it.</p>' : ''}
-    ${gateActions(st.key, { label: code ? 'Approve and merge' : 'Approve', merge: code })}</section>`;
+    ${code.length ? `<p class="hint">This step ends the run: Approve and merge checks ${code.length > 1 ? `each of these ${code.length} pull requests is` : 'the pull request is'} still at the tested commit, then merges it into main.</p>` : ''}
+    ${noMerger ? `<p class="note">Merging isn't set up, so Approve and merge can't merge yet. <a href="#connections">Set up merging</a> on Connections.</p>` : ''}
+    ${gateActions(st.key, { label: code.length ? 'Approve and merge' : 'Approve', merge: code.length > 0, can })}</section>`;
 }
 const STEP_STATE = { waiting: ['Not yet', ''], active: null, approval: ['Waiting for you', 'warn'], done: ['Done', 'ok'], failed: ['Stopped: needs you', 'bad'] };
 // A step's state in a run, in words: [label, class for the box's top line, badge kind]
 function runStepState(st) {
   const k = st.task;
-  if (st.kind === 'approval') return st.state === 'done' ? ['Approved', '', 'ok'] : st.state === 'approval' ? ['Needs you', 'st-ask', 'warn'] : ['Waiting', 'st-wait', ''];
+  if (st.kind === 'approval') return st.state === 'done' ? ['Approved', 'st-ok', 'ok'] : st.state === 'approval' ? ['Needs you', 'st-ask', 'warn'] : ['Waiting', 'st-wait', ''];
   if (st.state === 'done') return ['Complete', '', 'ok'];
   if (st.state === 'failed' && !(k && ['interrupted', 'blocked'].includes(k.state))) return ['Stopped: needs you', 'st-bad', 'bad'];
   if (k && k.state === 'blocked') return ['Needs you', 'st-ask', 'warn'];
@@ -1229,6 +1286,14 @@ function withFinal(r) {
   const y = Math.round(ends.reduce((a, st) => a + st.y, 0) / (ends.length || 1));
   return [...r.steps, { key: FINAL_KEY, kind: 'approval', final: true, n: null, title: r.gate.title || 'Approve and merge', after: ends.map((st) => st.key),
     x, y, state: 'approval', task: null, rework_to: null, instructions: '' }];
+}
+// #115: the monitor only shows the flow, so its columns sit closer than the designer's (which leaves room to drag),
+// and Fit can show a small flow larger than 100 %: step names stay readable beside the step panel
+function compactColumns(boxes) {
+  const xs = [...new Set(boxes.map((st) => st.x))].sort((a, b) => a - b), col = new Map();
+  let n = -1, start = -Infinity;
+  for (const x of xs) { if (x - start >= 120) { n++; start = x; } col.set(x, n); }   // boxes a little apart share a column
+  return boxes.map((st) => ({ ...st, x: col.get(st.x) * 236 }));
 }
 function runNode(st) {
   const [label, cls] = runStepState(st);
@@ -1303,7 +1368,7 @@ function showDecision(r) {
 async function refreshRun() {
   if (!currentRun) return;
   const a = document.activeElement;
-  if ($('#page-run').contains(a) && a.matches('.gate-note, .gate-target')) return;   // don't wipe a note being typed
+  if ($('#page-run').contains(a) && a.matches('.gate-note, .gate-target, .answer-text')) return;   // don't wipe a note or answer being typed
   if (gateBusy) return;   // an Approve (or Send back) is still being carried out: keep its panel and "Merging…" note
   if (runLoading === currentRun) return;   // the last answer is still on its way: don't ask again on top of it
   let got;
@@ -1323,7 +1388,8 @@ async function refreshRun() {
   $('#run-back').href = ofWf ? `#workflow/${enc(r.workflow_id)}/runs` : '#runs';
   $('#run-back').textContent = ofWf ? '← Its workflow' : '← Runs';
   $('#run-crumb').textContent = `Run of ${when(r.created)}`;
-  $('#run-goal').textContent = `Goal: ${r.goal}`;
+  const gHtml = runGoalHtml(r);
+  if ($('#run-goal').dataset.sig !== gHtml) { $('#run-goal').innerHTML = gHtml; $('#run-goal').dataset.sig = gHtml; }   // keeps a fold open
   $('#run-source').innerHTML = r.issue ? `Automatic run, started by ${startedBy(r.issue)}.` : '';
   setBadge($('#run-state'), RUN_LABEL[r.state] || r.state, RUN_KIND[r.state] || '');
   const working = r.steps.filter((st) => st.state === 'active').length;
@@ -1349,15 +1415,16 @@ async function refreshRun() {
     + blocked.map((st) => st.task.wait_kind === 'model' ? modelWaitHtml(st.turtle_name, st.task, true)
       : st.task.wait_kind === 'unreported' ? unreportedHtml(st.turtle_name, { ...st.task, run_id: r.id, title: st.title })
       : `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>
-      <p class="hint">Answer in its terminal; it reports again when it can carry on.</p></section>`).join('');
+      ${st.vm ? answerBoxHtml(st.task.id, `Or answer in its terminal: select step ${esc(st.n)}, then Open terminal.`)
+    : '<p class="hint">Answer in its terminal; it reports again when it can carry on.</p>'}</section>`).join('');
   showDecision(r);
-  if (!runGv) runGv = GraphView.mount($('#run-flow'), { readOnly: true, selectable: true, label: 'Steps of this run (select one to see what it did)', nodeHtml: runNode,
+  if (!runGv) runGv = GraphView.mount($('#run-flow'), { readOnly: true, selectable: true, fitMax: 1.25, label: 'Steps of this run (select one to see what it did)', nodeHtml: runNode,
     nodeClass: (st) => ({ active: 'current', approval: 'asking', failed: 'failed', done: 'done' }[st.state] || ''),
     onSelect(sel) { if (sel && sel.type === 'node') { runSel = sel.key; runPicked = true; renderRunPanel(); } } });
   const fresh = runGv.run !== r.id;
   runGv.run = r.id;
   if (fresh) runPicked = false;
-  const boxes = withFinal(r);
+  const boxes = compactColumns(withFinal(r));
   if (!runPicked || !boxes.some((x) => x.key === runSel)) runSel = runDefaultStep(boxes, fresh ? null : runSel);
   // Leave the boxes alone while one has the keyboard focus (a redraw would drop it); the panel still updates
   const sig = JSON.stringify([runSel, boxes.map((x) => [x.key, runStepState(x)[0], x.rounds, x.title])]);
@@ -1430,7 +1497,7 @@ document.addEventListener('click', async (e) => {
   }
   if (b.classList.contains('gate-approve')) {
     if (b.dataset.merge === '1' && !confirm('Merge into main now? Only the tested commit of each pull request is merged.')) return;
-    const prs = b.dataset.merge === '1' ? gate.querySelectorAll('dd a[href*="/commit/"]').length : 0;
+    const prs = b.dataset.merge === '1' ? gate.querySelectorAll('[data-merge-pr]').length : 0;
     await post('approve', { note: note(), step }, null, prs
       ? { button: 'Merging…', state: 'Merging…', text: prs > 1
         ? `Your approval was received. Merging ${prs} pull requests into main: Box Turtle merges one pull request every 10 seconds, so this takes about ${prs * 10} seconds.`

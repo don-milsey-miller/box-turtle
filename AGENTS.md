@@ -50,6 +50,9 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
 - Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent` (not the deprecated
   `@mariozechner/pi-coding-agent`), Node.js 22.19 or later. Pin versions with a committed `package-lock.json`.
 - Avoid packages that need native build tools to install.
+- A turtle's machine has Node 22, Python 3 (with venv and pip), git, gh, rg and fd, and no sudo
+  ([what a turtle's machine has](docs/profile-format.md#what-a-turtles-machine-has)). Write instructions that use a
+  virtual environment for Python packages, and download any other runtime into `/work`.
 - Leave a profile's `model` empty unless the person names one: they choose models and model servers on the
   dashboard (Settings → Default model), and a model id you invent stops the turtle instead of falling back.
   When they name a model on one of their model servers, write `"model": {"connection": "<server name as on their

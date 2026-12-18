@@ -538,6 +538,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       return { waiting: busy };
     }
     s.runStart.run(Date.now(), run.id);
+    issueNote(run, `started working on this issue (${steps.length} step${steps.length === 1 ? '' : 's'}). Nothing is merged without the person's approval.`);
     for (const st of turtleSteps(steps)) s.memInsert.run(run.id, st.turtle_id, st.key, I.newTaskId());
     // Every start step begins (ADR 0031)
     const starts = mutate(run.id, (p, r, all) => { for (const st of all) p[st.key] = { state: 'waiting' }; return claimReady(p, all); });
@@ -618,6 +619,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       const code = (gate.inputs || []).map((x) => x.handoff).filter((h) => h && h.repo);
       ev('workflow', `${run.name} needs your approval at "${st.title}"${code.length ? `: ${code.map((c) => `${c.repo} ${c.branch} (${c.commit.slice(0, 10)})`).join(', ')}` : ''}`,
         { level: 'attention', ref: `run:${run.id}` });
+      issueNote(run, `the work is ready for review: the run waits for the person's approval at "${st.title}".`);
       return { ok: true, gate: true };
     }
     const mem = s.memGet.get(run.id, st.turtle_id);
@@ -795,6 +797,16 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return [...byBranch.values()].sort((a, b) => a.k.created - b.k.created)
       .map(({ k, h }) => ({ repo: h.repo, branch: h.branch, commit: h.commit, step_key: k.step_key, by: turtleName(k.turtle_id), merged: null }));
   }
+  // The code an Approve at this approval step would merge: none unless it is the step that ends the run (#112)
+  function stepMergeCode(run, key, inputs) {
+    const steps = stepsOf(run), p = progressOf(run);
+    if (!steps.every((st) => st.key === key || p[st.key].state === 'done')) return [];
+    const code = codeToMerge(run);
+    if (!code.length) for (const x of inputs || []) {
+      if (x.handoff && x.handoff.repo) code.push({ repo: x.handoff.repo, branch: x.handoff.branch, commit: x.handoff.commit, step_key: x.key, by: x.from, merged: null });
+    }
+    return code;
+  }
   async function openFinalGate(run, g) {
     const gate = { kind: 'final', title: 'Approve and merge', from: g.from, report: g.report || '', code: g.code, opened: Date.now() };
     for (const c of g.code || []) prCache.delete(`${c.repo} ${c.branch}`);   // a new hand-off: what was seen before is stale
@@ -803,6 +815,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     if (gate.code.length === 1) try { const pr = await sup({ op: 'github_pr', repo: gate.code[0].repo, branch: gate.code[0].branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
     ev('workflow', `${run.name} needs your approval: merge ${gate.code.map((c) => `${c.repo} ${c.branch} (tested at ${c.commit.slice(0, 10)})`).join(', ')}`,
       { level: 'attention', url, ref: `run:${run.id}` });
+    issueNote(run, `the work is ready for review${url ? ` in ${url}` : ''}: the run waits for the person's approval before anything is merged.`);
     return { ok: true, gate: true };
   }
   // The gate you're answering: a step's (by key, or the only one open), else the final gate
@@ -831,12 +844,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       ev('workflow', `You approved ${run.name} at "${g.step.title}"${n ? `: ${n}` : ''}`);
       const out = { key: g.step.key, from: 'the person', report: n ? `Approved. ${n}` : 'Approved.', inputs: g.gate.inputs || [] };
       // The approval that ends the run, with code: it is the final gate too, so one Approve merges (as before ADR 0031)
-      const steps = stepsOf(run), p = progressOf(run);
-      const last = steps.every((st) => st.key === g.step.key || p[st.key].state === 'done');
-      const code = last ? codeToMerge(run) : [];
-      if (last && !code.length) for (const x of g.gate.inputs || []) {
-        if (x.handoff && x.handoff.repo) code.push({ repo: x.handoff.repo, branch: x.handoff.branch, commit: x.handoff.commit, step_key: x.key, by: x.from, merged: null });
-      }
+      const code = stepMergeCode(run, g.step.key, g.gate.inputs);
       if (!code.length) { await advance(run.id, g.step.key, out); return { ok: true }; }
       mutate(run.id, (pp) => { pp[g.step.key] = { state: 'done', out }; });
       const gate = { kind: 'final', title: 'Approve and merge', from: (g.gate.inputs || []).map((x) => x.from).join(', '),
@@ -986,6 +994,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   async function pause(run, reason, text) {
     s.runState.run('paused', reason, text, run.id);
     ev('workflow', `${run.name} is paused for you: ${text}`, { level: 'attention', ref: `run:${run.id}` });
+    issueNote(run, `the run is paused until the person looks at it: ${text}`);
   }
 
   // The person continues a paused run: steps that were working resume, failed steps go again (a send-back past its
@@ -1020,6 +1029,37 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { ok: true };
   }
 
+  // ---------- the issue that started an automatic run (#113) ----------
+  // When its trigger keeps the issue up to date (on by default): a comment when the run starts, when it needs the
+  // person, and when it ends; at the end the trigger's label comes off (adding it again starts a new run), and a run
+  // that merged its pull request closes the issue as completed. Best effort: GitHub refusing never stops a run.
+  let trigUpdates = null;
+  function issueOf(run) {
+    if (!run || run.source !== 'trigger' || !run.issue) return null;
+    let i; try { i = JSON.parse(run.issue); } catch { return null; }
+    if (!i || i.source || !i.repo || !i.number) return null;   // a connected service's event has no issue
+    try {
+      trigUpdates = trigUpdates || db.prepare('SELECT issue_updates FROM wf_triggers WHERE id = ?');
+      const t = trigUpdates.get(run.trigger_id);
+      if (!t || t.issue_updates === 0) return null;
+    } catch { return null; }
+    return i;
+  }
+  const NOTE_HEAD = '**Box Turtle**';
+  function issueNote(run, text, { close = false, removeLabel = false } = {}) {
+    const i = issueOf(run);
+    if (!i) return;
+    const body = `${NOTE_HEAD}: ${text}\n\n<sub>Workflow "${run.name}", run ${run.id}, on the Box Turtle dashboard of the person who set it up.</sub>`;
+    sup({ op: 'github_issue_update', repo: i.repo, number: i.number, comment: body, close,
+      remove_label: removeLabel && i.kind === 'label' && i.label ? i.label : undefined }, 60000)
+      .then((r) => {
+        if (!r || !r.ok || r.status !== 'ok' || r.error) {
+          ev('workflow', `${run.name}: couldn't update issue #${i.number} on ${i.repo}: ${(r && (r.error || r.status)) || 'no answer'}`, { level: 'info', ref: `run:${run.id}` });
+        }
+      })
+      .catch((e) => ev('workflow', `${run.name}: couldn't update issue #${i.number} on ${i.repo}: ${e.message}`, { level: 'info', ref: `run:${run.id}` }));
+  }
+
   async function finish(run, state, note, url = null) {
     s.runFinish.run(state, Date.now(), note || null, run.id);
     s.msgDropRun.run(run.id);
@@ -1037,6 +1077,11 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     const skipped = /^Skipped: /.test(note || '');
     ev('workflow', state === 'done' ? `${run.name} is done: ${note}` : skipped ? `${run.name} was skipped: ${note.slice(9)}` : `${run.name} was ${state}${note ? `: ${note}` : ''}`,
       { level: 'info', url });
+    if (!skipped) {
+      const merged = state === 'done' && ((finalGate(s.runGet.get(run.id) || run) || {}).code || []).some((c) => c.merged);
+      issueNote(run, state === 'done' ? `the run is done: ${note || 'approved'}${url ? ` (${url})` : ''}.${merged ? ' Closing this issue as completed.' : ''}`
+        : `the run was ${state}${note ? `: ${note}` : ''}. Nothing was merged.`, { close: merged, removeLabel: true });
+    }
   }
 
   function cancel(runId) {
@@ -1146,6 +1191,39 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
   }
 
+  // A finished step's turtle gives its memory back (#109): once nothing in the run can still need it soon, and it has
+  // been quiet for 2 minutes, it stops. Kept: a turtle with work in this run (a step not done, a task active) or one a
+  // step not yet done can send work back to; a turtle whose terminal is open in a browser. A stopped turtle starts
+  // again in its own conversation if a step, a send-back or a message comes for it later.
+  const RELEASE_AFTER_MS = 2 * 60 * 1000;
+  async function releaseFinished() {
+    const runs = s.runsLive.all().filter((r) => r.state !== 'paused');
+    if (!runs.length) return;
+    let l = null;
+    for (const run of runs) {
+      let steps, p;
+      try { steps = stepsOf(run); p = progressOf(run); } catch { continue; }
+      const busy = new Set(s.tasksOfRun.all(run.id).filter((k) => ACTIVE.includes(k.state)).map((k) => k.turtle_id));
+      const needed = new Set();
+      for (const st of steps) {
+        if (st.kind !== 'turtle') continue;
+        const e = p[st.key] || { state: 'waiting' };
+        if (e.state !== 'done') needed.add(st.turtle_id);
+        if (e.state !== 'done' && st.rework_to) { const to = steps.find((x) => x.key === st.rework_to); if (to && to.turtle_id) needed.add(to.turtle_id); }
+      }
+      for (const m of s.memOfRun.all(run.id)) {
+        if (!m.instance_id || busy.has(m.turtle_id) || needed.has(m.turtle_id)) continue;
+        l = l || await sup({ op: 'list' });
+        const vm = (l.vms || []).find((v) => v.instance === m.instance_id);
+        if (!vm || vm.state !== 'running' || vm.attached || (vm.idle_s || 0) * 1000 < RELEASE_AFTER_MS) continue;
+        const name = turtleName(m.turtle_id);
+        console.log(`BT-MGMT: stopping ${name}: its part of ${run.name} is done`);
+        ev('turtle', `Stopped ${name}: its part of ${run.name} is done, so its memory goes back to other work. It starts again by itself if the run needs it.`, { turtle_id: m.turtle_id });
+        await sup({ op: 'stop', id: vm.id });
+      }
+    }
+  }
+
   async function tick() {
     // Runs from Run… are tried first, so they get free turtles before an automatic run does
     for (const run of s.runsWaiting.all()) {
@@ -1153,6 +1231,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
     try { await advanceAuto(); } catch (e) { console.log(`BT-MGMT: automatic runs: ${e.message}`); }
     await deliverMessages();
+    try { await releaseFinished(); } catch (e) { console.log(`BT-MGMT: releasing finished turtles: ${e.message}`); }
   }
 
   // ---------- automatic runs (#25, ADR 0030) ----------
@@ -1439,7 +1518,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
         const vm = mem && mem.instance_id ? (l.vms || []).find((v) => v.instance === mem.instance_id) : null;
         const e = p[st.key] || { state: 'waiting' };
         return { ...st, state: e.state, why: e.why || null, rounds: rounds[st.key] || 0, vm: vm ? { id: vm.id, state: vm.state } : null,
-          gate: e.state === 'approval' && e.gate ? { ...e.gate, inputs: redactInputs(e.gate.inputs) } : null,
+          gate: e.state === 'approval' && e.gate ? { ...e.gate, inputs: redactInputs(e.gate.inputs),
+            code: stepMergeCode(r, st.key, e.gate.inputs).map((c) => ({ ...c, ...prSeen(c) })) } : null,
           task: last ? { id: last.id, state: last.state, report: redact(last.report || ''), wait_kind: last.wait_kind || null, started: last.started, finished: last.finished,
             handoff: last.handoff ? JSON.parse(last.handoff) : null } : null, tasks_n: mine.length };
       }),
@@ -1456,7 +1536,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   }
 
   const needsYouById = (id) => { const r = s.runGet.get(id); return !!r && needsYou(r); };
-  return { WorkflowError, needsYouById, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  const runExists = (id) => !!s.runGet.get(id);
+  return { WorkflowError, needsYouById, runExists, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     enqueueAuto, advanceAuto, pauseAuto, automation, AUTO_MAX,
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
     collectMessages, tick, cleanup, stepsOf, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS, MAX_PARALLEL: G.MAX_PARALLEL };

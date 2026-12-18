@@ -561,6 +561,7 @@ class Turtle:
         self.state, self.booted, self.last_activity = "starting", False, time.time()
         self.api, self.cgroup, self.art_last = None, None, 0.0
         self.task, self.task_last = None, 0.0      # task: the Pi session (assignment id); task_id: the task it reports on
+        self.reported_turn = False                 # a report was filed since the last Pi turn ended (for the log)
         self.task_id, self.peers, self.run = None, [], False
         self.inbox, self.handed, self.msg_times = [], set(), []   # messages for this turtle (workflow runs)
         self.gh_token, self.gh_tokens = None, []   # this VM's own GitHub tokens, revoked when it stops
@@ -1380,11 +1381,12 @@ class Supervisor:
                 except ValueError as e:
                     writer.write(json.dumps({"ok": False, "error": f"hand-off not accepted: {e}"}).encode() + b"\n")
                     return
+            turn_reported, t.reported_turn = t.reported_turn, state != "settled"
             self.task_events = self.task_events[-499:] + [{"task": t.task_id, "session": t.task, "vm": t.id, "instance": t.instance,
                                                           "state": state, "message": message, "handoff": handoff,
                                                           **({"kind": kind, "retries": retries} if state == "model_failed" else {}),
                                                           "time": int(now * 1000)}]
-            log(f"{t.id}: task {t.task_id or t.task} {'stopped without a report' if state == 'settled' else 'reported ' + state}{' with a hand-off' if handoff else ''}")
+            log(f"{t.id}: task {t.task_id or t.task} {('turn ended after its report' if turn_reported else 'turn ended without a report') if state == 'settled' else 'reported ' + state}{' with a hand-off' if handoff else ''}")
             writer.write(json.dumps({"ok": True, **({"handoff": handoff} if handoff else {})}).encode() + b"\n")
         except Exception as e:
             log(f"task channel error ({t.id}): {e!r}")
@@ -2316,6 +2318,11 @@ class Supervisor:
                                                                req.get("since_id"), req.get("since_time")))}
             elif op == "github_issue":   # the check when an automatic run reaches the front of the line
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue, req.get("repo"), req.get("number")))}
+            elif op == "github_label":   # does a trigger's label exist (#102); read only
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.label_exists, req.get("repo"), req.get("label")))}
+            elif op == "github_issue_update":   # notes on the issue that started a run (#113): comment, label, close
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue_update, req.get("repo"), req.get("number"),
+                                                               req.get("comment"), req.get("close", False), req.get("remove_label")))}
             elif op == "github_merge":   # only after the owner pressed Approve in the dashboard (ADR 0023)
                 resp = await self.github_merge(req)
             elif op == "github_manifest":

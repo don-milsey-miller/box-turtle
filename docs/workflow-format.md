@@ -119,7 +119,9 @@ The whole import is one transaction: it all happens or none of it does. The file
 - One job per step. Use a few steps; each one costs a turtle's memory while it runs.
 - Put steps side by side (each with `"after"` the same earlier step) only when the work really splits, for example two
   independent reviews. Have the steps that push code each use their own branch, and add a step after them that
-  combines the results when the goal needs one pull request.
+  combines the results when the goal needs one pull request. Say so in their instructions ("push your branch and hand
+  it off; don't open a pull request"): a code step opens a pull request only when its instructions say to, or say
+  nothing about it.
 - Least access: list only the repositories each profile needs, and prefer read access. Narrow further per step with
   `repos`, `read_only` and `tools`.
 - End with an approval step when the workflow changes code.

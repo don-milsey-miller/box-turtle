@@ -141,8 +141,9 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   A run's turtles can send 100 messages before the run pauses for you (so they can't go round in circles
   unnoticed). Current.
 - **Idle rule:** workflow turtles stop after 30 minutes without activity like any other; their reservation and
-  conversation survive, and the next step or message starts them again. When the run ends, its turtles stop (unless
-  you have a terminal open). Current.
+  conversation survive, and the next step or message starts them again. Sooner: a turtle whose part of the run is done
+  (no step of its left, and no step still to finish that can send work back to it) stops after 2 quiet minutes, so its
+  memory goes to other work. When the run ends, its turtles stop (unless you have a terminal open). Current.
 - **Workflow files (drafting with a coding agent):** a workflow and the profiles it uses travel as one
   [workflow file](workflow-format.md). Your own coding agent can draft one (the dashboard writes the request); Box
   Turtle runs no AI for this and has no chat. Import shows a review first; it uses the same checks as the editor, in
@@ -157,7 +158,12 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   automations such as GitHub Actions) are ignored, and a new issue counts only when its author is the owner, a member
   or a collaborator of the repository. The issue goes into the run's goal after the trigger's own goal, its text
   marked as written by someone else and capped at 8,000 characters; the steps' instructions still set the job and
-  limits, and a turtle asks you if the issue asks for anything else. Current.
+  limits, and a turtle asks you if the issue asks for anything else. A label trigger says when the repository has no
+  such label (checked when it is saved or turned on, then every 5 minutes until it exists). **Keeping the issue up to
+  date** (on by default, per trigger): Box Turtle comments on the issue when the run starts, when it waits for your
+  approval or is paused, and when it ends; at the end it removes the trigger's label (adding it again starts a new
+  run), and a run that merged its pull request closes the issue as completed. These use a separate host-side token
+  with `issues: write` for that repository only, never given to a turtle. Current.
 - **Triggers from connected services** (#81, ADR 0034 §7): an enabled service can declare triggers (for example "an
   actionable message"), each with the permission a subscriber needs and the fields it can be filtered on. A
   workflow can subscribe only when one of its turtles already has that permission; a trigger never grants anything.
@@ -294,7 +300,7 @@ Measured on the minimum spec (8 GB RAM):
 | Each idle turtle | about 185–190 MB |
 
 Turtles run on demand: a turtle with no terminal activity for 30 minutes is stopped cleanly (its workspace is kept).
-A launch starts only if a network slot is free (4 by default) and the memory budget has room: total RAM minus a
+A launch starts only if a network slot is free (by default as many as memory allows for 512 MB turtles, 4 to 16) and the memory budget has room: total RAM minus a
 reserve for the desktop (1.5 GB or 25%, whichever is larger) and central command. Otherwise central command queues it
 and starts it when capacity returns. Each turtle runs with its own memory, CPU and process limits, and all turtles
 yield CPU to the desktop. The dashboard shows memory and disk use, and says when more slots would fit. Current.
