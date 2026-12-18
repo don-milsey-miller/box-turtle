@@ -139,7 +139,7 @@ def manifest_checks(folder, ext, tmp):
     m = checked["manifest"]
     check("README.md is in the folder and listed", "README.md" in m["files"])
     check("tests/contract.json is in the folder and listed", "tests/contract.json" in m["files"])
-    for a in m["actions"]:
+    for a in (m.get("actions") or []):
         tool = a["id"].replace(".", "_")
         check(f"{a['id']}: its Pi tool name {tool} is valid for model providers", len(tool) <= 64 and all(c.isalnum() or c in "_-" for c in tool))
     if m["kind"] == "guest":
@@ -156,7 +156,7 @@ def manifest_checks(folder, ext, tmp):
         except ext.ExtError:
             return check(f"the host refuses a copy with {why}", True)
     refused(lambda x: x.update(surprise=True), "an unknown field (manifests are closed)")
-    if m["actions"]:
+    if (m.get("actions") or []):
         refused(lambda x: x["actions"][0]["input"].update(pattern="^x"), "a schema keyword outside the subset")
         refused(lambda x: x["actions"][0]["input"].update(additionalProperties=True), "an open input object")
     refused(lambda x: x.update(version=2), "a newer contract version")
@@ -181,8 +181,8 @@ def manifest_checks(folder, ext, tmp):
         check("tests/contract.json is valid JSON", False, e)
         return None
     calls = contract.get("calls") or []
-    check("tests/contract.json has at least one call for each action", {c.get("action") for c in calls} >= {a["id"] for a in m["actions"]},
-          sorted({a["id"] for a in m["actions"]} - {c.get("action") for c in calls}))
+    check("tests/contract.json has at least one call for each action", {c.get("action") for c in calls} >= {a["id"] for a in (m.get("actions") or [])},
+          sorted({a["id"] for a in (m.get("actions") or [])} - {c.get("action") for c in calls}))
     return checked, contract
 
 
@@ -209,6 +209,9 @@ async def service_checks(sup, ext, checked, contract, tmp):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.path.join(tmp, "home"), "LANG": "C.UTF-8",
            "BT_EXT_SOCKET": sock, "BT_EXT_DATA": data, "BT_EXT_CREDENTIALS": os.path.join(ext.CRED_HOME, eid)}
     os.makedirs(env["HOME"], exist_ok=True)
+    fake = await start_provider(contract.get("provider"), ext.snapshot_dir(eid, m["release"]), env, tmp)
+    if fake is False:
+        return
     proc = subprocess.Popen(m["worker"]["command"], cwd=ext.snapshot_dir(eid, m["release"]), env=env,
                             stdout=open(logf, "w"), stderr=subprocess.STDOUT)
     try:
@@ -227,7 +230,7 @@ async def service_checks(sup, ext, checked, contract, tmp):
         t.profile_name, t.cap_run = "Contract test", None
         port = os.path.join(tmp, "tv.sock_1032")
         srv = await asyncio.start_unix_server(lambda r, w: S.handle_cap(t, r, w), path=port, limit=sup.CAP_LINE_MAX)
-        actions = {a["id"]: a for a in m["actions"]}
+        actions = {a["id"]: a for a in (m.get("actions") or [])}
 
         def grant(action, params=None):
             perm = actions[action]["permission"]
@@ -244,93 +247,101 @@ async def service_checks(sup, ext, checked, contract, tmp):
                                           "grant": {"permission": perm, "params": params or {}},
                                           "turtle": {"id": t.id, "name": t.profile_name}, "run": None})
 
-        section("calls (tests/contract.json), through Box Turtle's checks")
-        sup.LOG_RING.clear()
-        for c in contract.get("calls") or []:
-            name, action, args, params, want = c.get("name") or c["action"], c["action"], c.get("args", {}), c.get("params"), c.get("expect") or {"ok": True}
-            if action not in actions:
-                check(f"{name}: names a declared action", False, action)
-                continue
-            raw = await direct(action, args, params)
-            if raw and raw.get("ok") is True:
-                try:
-                    ext.validate(raw.get("result"), actions[action]["output"], refs, "result")
-                    check(f"{name}: the worker's answer matches the declared output", set(raw) <= {"ok", "result"}, sorted(raw))
-                except ValueError as e:
-                    check(f"{name}: the worker's answer matches the declared output", False, e)
-            r = await via_host(action, args, params)
-            ok = r is not None and r.get("ok") == want.get("ok", True)
-            if want.get("ok", True):
-                ok = ok and has(r.get("result"), want.get("result_has", {}))
-            else:
-                ok = ok and (want.get("error") is None or r.get("error") == want["error"]) and isinstance(r.get("message"), str)
-            check(f"{name}: answers as expected", ok, {"got": r, "want": want})
-            # paging: follow next_page while the action takes a page
-            pages, inp = 0, ext._resolve(actions[action]["input"], refs)
-            seen = set()
-
-            def fresh(res):   # every list in the answer: no item already returned on an earlier page
-                items = [json.dumps(x, sort_keys=True) for v in (res or {}).values() if isinstance(v, list) for x in v]
-                dup = [x for x in items if x in seen]
-                seen.update(items)
-                return dup
-            if r and r.get("ok") and isinstance(r.get("result"), dict):
-                fresh(r["result"])
-            while r and r.get("ok") and isinstance(r.get("result"), dict) and r["result"].get("next_page") and "page" in (inp.get("properties") or {}) and pages < 50:
-                pages += 1
-                r = await via_host(action, {**args, "page": r["result"]["next_page"]}, params)
-                if not check(f"{name}: page {pages + 1} answers and matches the output", r and r.get("ok"), r):
-                    break
-                dup = fresh(r["result"])
-                if not check(f"{name}: page {pages + 1} repeats no item from an earlier page", not dup, dup[:3]):
-                    break
-            if pages >= 50:
-                check(f"{name}: paging ends (stopped after 50 pages)", False)
-
-        section("strict arguments, grants and refusals")
-        for aid, a in actions.items():
-            sample = next((c.get("args", {}) for c in contract["calls"] if c["action"] == aid), {})
-            r = await via_host(aid, {**sample, "unexpected_argument": 1})
-            check(f"{aid}: an argument it doesn't declare is refused (invalid_args)", r and r.get("error") == "invalid_args", r)
-            props = ext._resolve(a["input"], refs).get("properties") or {}
-            for k, s in list(props.items())[:3]:
-                bad = wrong_value(ext._resolve(s, refs))
-                if bad is not None:
-                    r = await via_host(aid, {**sample, k: bad})
-                    check(f"{aid}: {k} of the wrong type ({json.dumps(bad)}) is refused, nothing converted", r and r.get("error") == "invalid_args", r)
-            t.grants = {}
-            r = await call_unix(port, {"call": os.urandom(6).hex(), "action": aid, "args": sample})
-            check(f"{aid}: a turtle without a grant is refused (not_granted)", r and r.get("error") == "not_granted", r)
-        first = next(iter(actions))
-        grant(first)   # granted while enabled, then turned off: the next call is refused
-        ext.set_enabled(eid, False)
-        r = await call_unix(port, {"call": os.urandom(6).hex(), "action": first, "args": next(c.get("args", {}) for c in contract["calls"] if c["action"] == first)})
-        check("while disabled, a granted call is refused (disabled)", r and r.get("error") == "disabled", r)
-        ext.set_enabled(eid, True)
-        r = await call_unix(sock, raw=b"this is not json\n")
-        check("the worker answers a malformed request with ok: false, as one JSON line", isinstance(r, dict) and r.get("ok") is False, r)
-        r = await direct(first, {})
-        check("the worker refuses missing arguments itself (ok: false), without crashing", isinstance(r, dict) and r.get("ok") is False, r)
-        r = await call_unix(sock, {"call": "000000000000", "action": f"{eid}.no_such_action", "args": {}})
-        check("the worker refuses an action it doesn't have", isinstance(r, dict) and r.get("ok") is False, r)
-        check("the worker is still running after all that", proc.poll() is None)
-
-        section("the marker string stays out of logs")
-        sent = 0
-        for aid, a in actions.items():
-            for c in [c for c in contract["calls"] if c["action"] == aid][:1]:
-                margs = marked_args(c.get("args", {}), a["input"], refs, ext)
-                if margs is not None:
-                    await via_host(aid, margs, c.get("params"))
-                    await direct(aid, margs, c.get("params"))
-                    sent += 1
-        if sent:
-            await asyncio.sleep(0.5)
-            wl = open(logf, errors="replace").read()
-            check(f"the worker's log never holds its arguments ({sent} calls carried the marker)", MARK not in wl, wl[-400:])
-            check("Box Turtle's log never holds them either", MARK not in "\n".join(sup.LOG_RING))
+        if not actions:   # a sign-in-only service (#48): nothing for turtles yet
+            section("actions (it declares none)")
+            r = await call_unix(sock, {"call": "000000000000", "action": f"{eid}.no_such_action", "args": {}})
+            check("the worker refuses any action (ok: false), as one JSON line", isinstance(r, dict) and r.get("ok") is False, r)
+            r = await call_unix(sock, raw=b"this is not json\n")
+            check("the worker answers a malformed request with ok: false, as one JSON line", isinstance(r, dict) and r.get("ok") is False, r)
+            check("the worker is still running after that", proc.poll() is None)
         else:
-            check("no action has a free-text argument to carry the marker (nothing to check)", True)
+            section("calls (tests/contract.json), through Box Turtle's checks")
+            sup.LOG_RING.clear()
+            for c in contract.get("calls") or []:
+                name, action, args, params, want = c.get("name") or c["action"], c["action"], c.get("args", {}), c.get("params"), c.get("expect") or {"ok": True}
+                if action not in actions:
+                    check(f"{name}: names a declared action", False, action)
+                    continue
+                raw = await direct(action, args, params)
+                if raw and raw.get("ok") is True:
+                    try:
+                        ext.validate(raw.get("result"), actions[action]["output"], refs, "result")
+                        check(f"{name}: the worker's answer matches the declared output", set(raw) <= {"ok", "result"}, sorted(raw))
+                    except ValueError as e:
+                        check(f"{name}: the worker's answer matches the declared output", False, e)
+                r = await via_host(action, args, params)
+                ok = r is not None and r.get("ok") == want.get("ok", True)
+                if want.get("ok", True):
+                    ok = ok and has(r.get("result"), want.get("result_has", {}))
+                else:
+                    ok = ok and (want.get("error") is None or r.get("error") == want["error"]) and isinstance(r.get("message"), str)
+                check(f"{name}: answers as expected", ok, {"got": r, "want": want})
+                # paging: follow next_page while the action takes a page
+                pages, inp = 0, ext._resolve(actions[action]["input"], refs)
+                seen = set()
+
+                def fresh(res):   # every list in the answer: no item already returned on an earlier page
+                    items = [json.dumps(x, sort_keys=True) for v in (res or {}).values() if isinstance(v, list) for x in v]
+                    dup = [x for x in items if x in seen]
+                    seen.update(items)
+                    return dup
+                if r and r.get("ok") and isinstance(r.get("result"), dict):
+                    fresh(r["result"])
+                while r and r.get("ok") and isinstance(r.get("result"), dict) and r["result"].get("next_page") and "page" in (inp.get("properties") or {}) and pages < 50:
+                    pages += 1
+                    r = await via_host(action, {**args, "page": r["result"]["next_page"]}, params)
+                    if not check(f"{name}: page {pages + 1} answers and matches the output", r and r.get("ok"), r):
+                        break
+                    dup = fresh(r["result"])
+                    if not check(f"{name}: page {pages + 1} repeats no item from an earlier page", not dup, dup[:3]):
+                        break
+                if pages >= 50:
+                    check(f"{name}: paging ends (stopped after 50 pages)", False)
+
+            section("strict arguments, grants and refusals")
+            for aid, a in actions.items():
+                sample = next((c.get("args", {}) for c in contract["calls"] if c["action"] == aid), {})
+                r = await via_host(aid, {**sample, "unexpected_argument": 1})
+                check(f"{aid}: an argument it doesn't declare is refused (invalid_args)", r and r.get("error") == "invalid_args", r)
+                props = ext._resolve(a["input"], refs).get("properties") or {}
+                for k, s in list(props.items())[:3]:
+                    bad = wrong_value(ext._resolve(s, refs))
+                    if bad is not None:
+                        r = await via_host(aid, {**sample, k: bad})
+                        check(f"{aid}: {k} of the wrong type ({json.dumps(bad)}) is refused, nothing converted", r and r.get("error") == "invalid_args", r)
+                t.grants = {}
+                r = await call_unix(port, {"call": os.urandom(6).hex(), "action": aid, "args": sample})
+                check(f"{aid}: a turtle without a grant is refused (not_granted)", r and r.get("error") == "not_granted", r)
+            first = next(iter(actions))
+            grant(first)   # granted while enabled, then turned off: the next call is refused
+            ext.set_enabled(eid, False)
+            r = await call_unix(port, {"call": os.urandom(6).hex(), "action": first, "args": next(c.get("args", {}) for c in contract["calls"] if c["action"] == first)})
+            check("while disabled, a granted call is refused (disabled)", r and r.get("error") == "disabled", r)
+            ext.set_enabled(eid, True)
+            r = await call_unix(sock, raw=b"this is not json\n")
+            check("the worker answers a malformed request with ok: false, as one JSON line", isinstance(r, dict) and r.get("ok") is False, r)
+            r = await direct(first, {})
+            check("the worker refuses missing arguments itself (ok: false), without crashing", isinstance(r, dict) and r.get("ok") is False, r)
+            r = await call_unix(sock, {"call": "000000000000", "action": f"{eid}.no_such_action", "args": {}})
+            check("the worker refuses an action it doesn't have", isinstance(r, dict) and r.get("ok") is False, r)
+            check("the worker is still running after all that", proc.poll() is None)
+
+            section("the marker string stays out of logs")
+            sent = 0
+            for aid, a in actions.items():
+                for c in [c for c in contract["calls"] if c["action"] == aid][:1]:
+                    margs = marked_args(c.get("args", {}), a["input"], refs, ext)
+                    if margs is not None:
+                        await via_host(aid, margs, c.get("params"))
+                        await direct(aid, margs, c.get("params"))
+                        sent += 1
+            if sent:
+                await asyncio.sleep(0.5)
+                wl = open(logf, errors="replace").read()
+                check(f"the worker's log never holds its arguments ({sent} calls carried the marker)", MARK not in wl, wl[-400:])
+                check("Box Turtle's log never holds them either", MARK not in "\n".join(sup.LOG_RING))
+            else:
+                check("no action has a free-text argument to carry the marker (nothing to check)", True)
 
         if m.get("triggers"):
             section("trigger events (the outbox)")
@@ -374,6 +385,38 @@ async def service_checks(sup, ext, checked, contract, tmp):
             proc.wait(5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+async def start_provider(spec, cwd, env, tmp):
+    """tests/contract.json "provider": a stand-in for the outside service (#48), run from the extension's files on a
+    free loopback port (BT_TEST_PORT). Its "env" (BT_ names, http://127.0.0.1:{port} values only) goes to the worker,
+    so the worker talks to the stand-in, never to the real service. None without one; False if it couldn't start."""
+    if not spec:
+        return None
+    import re, socket
+    ok_env = isinstance(spec.get("env"), dict) and all(re.fullmatch(r"BT_[A-Z0-9_]{1,40}", k) and isinstance(v, str)
+                                                       and v.startswith("http://127.0.0.1:{port}") for k, v in spec["env"].items())
+    if not check("tests/contract.json's provider: a command, and env of BT_ names pointing at http://127.0.0.1:{port}",
+                 isinstance(spec.get("command"), list) and spec["command"] and ok_env, spec):
+        return False
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    flog = open(os.path.join(tmp, "provider.log"), "w")
+    p = subprocess.Popen(spec["command"], cwd=cwd, env={"PATH": env["PATH"], "LANG": "C.UTF-8", "BT_TEST_PORT": str(port)},
+                         stdout=flog, stderr=subprocess.STDOUT)
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.2).close()
+            break
+        except OSError:
+            if p.poll() is not None:
+                break
+            await asyncio.sleep(0.1)
+    if not check("the stand-in provider starts", p.poll() is None, open(flog.name).read()[-400:]):
+        return False
+    import atexit
+    atexit.register(p.terminate)
+    env.update({k: v.replace("{port}", str(port)) for k, v in spec["env"].items()})
+    return p
 
 
 async def signin_checks(sup, ext, S, m, contract, sock, logf):
@@ -477,7 +520,7 @@ def guest_checks(ext, checked, contract, folder, tmp):
         fh.write(RUNNER)
     calls = list(contract.get("calls") or [])
     marked = []
-    for a in m["actions"]:
+    for a in (m.get("actions") or []):
         c = next((c for c in calls if c["action"] == a["id"]), None)
         margs = c and marked_args(c.get("args", {}), a["input"], refs, ext)
         if margs is not None:
@@ -493,9 +536,9 @@ def guest_checks(ext, checked, contract, folder, tmp):
     check("no grants.json: no tool", out["none"] == [], out["none"])
     check("grants.json without its actions (a narrowed step): no tool", out["other"] == [], out["other"])
     names = [t["name"] for t in out["tools"]]
-    want = [a["id"].replace(".", "_") for a in m["actions"]]
+    want = [a["id"].replace(".", "_") for a in (m.get("actions") or [])]
     check("granted: one tool per action, named <id>_<name>", sorted(names) == sorted(want), names)
-    for a in m["actions"]:
+    for a in (m.get("actions") or []):
         tool = next((t for t in out["tools"] if t["name"] == a["id"].replace(".", "_")), None)
         if not tool:
             continue
@@ -504,7 +547,7 @@ def guest_checks(ext, checked, contract, folder, tmp):
         check(f"{a['id']}: the tool's parameters are the action's input (same properties and required)",
               set((tp.get("properties") or {})) == set((inp.get("properties") or {})) and set(tp.get("required") or []) == set(inp.get("required") or []), tp)
         check(f"{a['id']}: the tool has a description for the model", isinstance(tool.get("description"), str) and len(tool["description"]) >= 10)
-    by_action = {a["id"]: a for a in m["actions"]}
+    by_action = {a["id"]: a for a in (m.get("actions") or [])}
     for c, r in zip(calls, out["calls"]):
         name, want = c.get("name") or c["action"], c.get("expect") or {"ok": True}
         if "error" in r:

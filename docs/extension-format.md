@@ -7,7 +7,7 @@ This page is the whole contract. Start from a template, change it, and run the c
 | You want | Start from | Example |
 |---|---|---|
 | A tool that runs inside the turtle and needs no credentials or private data (parsing, checking, formatting) | [templates/extension/guest](../templates/extension/guest/) | [extensions/json-check](../extensions/json-check/) |
-| Access to something that needs a credential or private data on this computer (an account, a mailbox, a synced archive) | [templates/extension/service](../templates/extension/service/) | the template |
+| Access to something that needs a credential or private data on this computer (an account, a mailbox, a synced archive) | [templates/extension/service](../templates/extension/service/) | [extensions/gmail](../extensions/gmail/) (sign-in only so far) and the template |
 
 ```bash
 cp -r templates/extension/service my-folder         # or templates/extension/guest
@@ -77,7 +77,7 @@ Every object in it is closed: a field this page doesn't name is refused. It neve
 | `kind` | `guest` or `service` |
 | `title`, `description` | Plain text, 1–60 and 1–500 characters. Shown on the dashboard |
 | `permissions` | Services only, required as soon as an action or trigger names one (below) |
-| `actions`, `triggers` | At least one action or trigger in all. Triggers are for services only |
+| `actions`, `triggers` | At least one action or trigger in all, except a service with `signin`, which may have neither yet (it only connects an account, as Gmail does before turtles can read mail). Triggers are for services only |
 | `config` | Services only, optional: settings the owner enters on the dashboard (below) |
 | `signin` | Services only, optional: the service signs in to an account (below) |
 | `worker` | Required for a service, refused for a guest tool |
@@ -296,6 +296,12 @@ with Box Turtle's own host code, in throwaway folders: nothing is installed. A g
 - `settings` (services with `config`): stored as the owner would enter them, before the worker starts. Use test
   values, never real ones.
 - `signin` (services with `signin`): the account the worker names after a test sign-in.
+- `provider` (optional): a stand-in for the outside service, so the test never reaches the real one:
+  `{"command": ["python3", "-I", "tests/fake_x.py"], "env": {"BT_X_URL": "http://127.0.0.1:{port}"}}`. The test
+  starts the command from your files with `BT_TEST_PORT` set to a free port, waits for it to listen on
+  `127.0.0.1`, and gives the worker `env` with `{port}` filled in (names start with `BT_`; values must be
+  `http://127.0.0.1:{port}…`). Your worker uses such an address only when it is a loopback one, so a setting or
+  variable can never send tokens elsewhere. `extensions/gmail/tests/fake_google.py` is an example.
 - `data_files` (services): written into `$BT_EXT_DATA` before the worker starts.
 - `calls`: at least one per action. `params`: the grant's limits for that call. `result_has`: the parts of the result
   that must match (objects by the keys given; a list must have the same length and match item by item).

@@ -285,7 +285,8 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Extensions** (#82, ADR 0034 §4): a card per installed connected service, under Model servers: its name, id and
   release, description, status, worker (Running, Starting, Not running, Failed, or Stopped when disabled), the
   profiles granted it, the turtles using it now, its triggers (each with the workflows using it, "(off)" when that
-  trigger is off, or "no workflow uses it"), a folded **Permissions and what they allow** (each
+  trigger is off, or "no workflow uses it"), (a service with no permissions, such as Gmail before #55, says "Nothing to grant yet" instead of
+  the profiles and turtles), a folded **Permissions and what they allow** (each
   permission with its actions: reads or changes things, asks you each time), and a folded **Update** saying it is a
   command on this computer (an update that gives turtles more asks for approval there). **Enable** / **Disable** and
   **Remove…**. Status: Connected (enabled, worker running), Checking (starting), Action required (enabled, worker not

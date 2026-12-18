@@ -73,6 +73,13 @@ service. The model must support tool calls: Pi works by calling tools.
 The host makes the calls, so a server on this computer or your network works even though turtles can't reach those
 addresses themselves. The key stays on this computer.
 
+## Connecting Gmail (optional)
+`./onboard.sh` installs the Gmail connected service, turned off. It connects one Google account with read-only
+access; turtles can't read mail yet (that comes later). It needs your own Google OAuth client (a Desktop app in a
+Google Cloud project of yours): the steps are in [extensions/gmail/README.md](../extensions/gmail/README.md). Then on
+**Connections**, Gmail's card: **Enable**, enter the client ID and secret, **Save settings**, **Sign in with
+Google**.
+
 ## Options
 | Option | Use |
 |---|---|

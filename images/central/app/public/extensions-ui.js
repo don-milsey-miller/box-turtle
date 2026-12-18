@@ -109,16 +109,16 @@ function renderExtCards() {
         ${signinHtml(e)}
         <dl class="ext-detail">
           <dt>Worker</dt><dd>${e.enabled ? esc(WORKER_TEXT[e.worker] || 'Checking…') : 'Stopped (disabled)'}</dd>
-          <dt>Granted to</dt><dd>${profLinks(e)}</dd>
-          <dt>Turtles using it</dt><dd>${turtleLinks(e)}</dd>
+          ${(e.permissions || []).length ? `<dt>Granted to</dt><dd>${profLinks(e)}</dd>
+          <dt>Turtles using it</dt><dd>${turtleLinks(e)}</dd>` : `<dt>Turtles</dt><dd><span class="hint">Nothing to grant yet: this release gives turtles no access.</span></dd>`}
           <dt>Triggers</dt><dd>${(e.triggers || []).length ? e.triggers.map((t) => {
             const wf = (t.workflows || []).map((w) => `<a href="#workflow/${encodeURIComponent(w.id)}/triggers">${esc(w.name)}</a>${w.enabled ? '' : ' (off)'}`);
             return `${esc(t.title || t.type)}: ${wf.length ? wf.join(', ') : '<span class="hint">no workflow uses it</span>'}`;
           }).join('<br>') : '<span class="hint">none</span>'}</dd>
         </dl>
-        <details><summary>Permissions and what they allow</summary>
-          ${perms ? `<ul class="ext-perms">${perms}</ul>` : '<p class="hint">It declares no permissions.</p>'}
-          <p class="hint">Enabling it gives no turtle anything: a profile grants each permission, with your approval.</p></details>
+        ${perms ? `<details><summary>Permissions and what they allow</summary>
+          <ul class="ext-perms">${perms}</ul>
+          <p class="hint">Enabling it gives no turtle anything: a profile grants each permission, with your approval.</p></details>` : ''}
         <details><summary>Update</summary>
           <p class="hint">Updating is done on this computer: <code>python3 -I ~/.local/share/box-turtle/host/bt-supervisor.py ext install FOLDER</code>.
           An update that gives turtles more than before (a new permission, reading to changing, or no longer asking you) needs
