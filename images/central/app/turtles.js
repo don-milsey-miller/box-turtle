@@ -76,6 +76,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     taskNudged: db.prepare("UPDATE tasks SET nudges = nudges + 1, wait_kind = NULL WHERE id = ? AND state = 'working'"),
     taskUnreported: db.prepare("UPDATE tasks SET wait_kind = 'unreported' WHERE id = ? AND state = 'working'"),
     taskModelOk: db.prepare("UPDATE tasks SET state = 'working', wait_kind = NULL WHERE id = ? AND state = 'blocked' AND wait_kind = 'model'"),
+    // The person answered a turtle that asked them (#104, #105): its task is working again
+    taskAnswered: db.prepare("UPDATE tasks SET state = 'working', wait_kind = NULL, nudges = 0 WHERE id = ? AND state = 'blocked'"),
+    blockedOfTurtle: db.prepare("SELECT * FROM tasks WHERE turtle_id = ? AND state = 'blocked'"),
     // A task waiting for the person stays "blocked" when its turtle stops; only working tasks become interrupted
     taskByVm: db.prepare("SELECT * FROM tasks WHERE vm_id = ? AND state IN ('starting', 'working')"),
     tasksOnVms: db.prepare("SELECT * FROM tasks WHERE vm_id IS NOT NULL AND state IN ('starting', 'working')"),
@@ -408,6 +411,39 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     return deliver(t.taskGet.get(task.id), rows, cols);
   }
 
+  // ---------- answering a turtle that asked you (#104, #105) ----------
+  // From the dashboard: the answer goes into the turtle's running conversation, like a workflow step does
+  async function answerTask(taskId, text) {
+    const task = t.taskGet.get(taskId);
+    const words = String(text || '').trim();
+    if (!words) throw new TurtleError('Write your answer first.');
+    if (words.length > 4000) throw new TurtleError('An answer is at most 4000 characters; use the terminal for more.');
+    if (!task || task.state !== 'blocked') throw new TurtleError("This task isn't waiting for an answer.", 409);
+    const tu = t.get.get(task.turtle_id);
+    const vm = tu && await runningVm(tu);
+    if (!vm || vm.state === 'stopping' || vm.task !== (task.session || task.id)) {
+      throw new TurtleError(`${tu ? tu.name : 'The turtle'} isn't running now: open its terminal to start it again and answer there.`, 409);
+    }
+    const mid = 'm-' + crypto.randomBytes(6).toString('hex');
+    const put = await sup({ op: 'inbox_put', vm: vm.id, items: [{ id: mid,
+      text: `[bt:${mid}] Box Turtle: the person answered your question about "${task.title}":\n${words}\nCarry on with your task.` }] });
+    if (!put.ok) throw new TurtleError(put.error || "Couldn't reach the turtle.", 502);
+    t.taskAnswered.run(task.id);
+    ev('task', `You answered ${tu.name} on "${task.title}": ${words.length > 200 ? words.slice(0, 200) + '…' : words}`, { turtle_id: tu.id, task_id: task.id });
+    return { ok: true };
+  }
+  // In the terminal: the person pressed Enter in a turtle that was waiting for them. Its next turn is their answer.
+  async function typedInTerminal(vmId) {
+    const l = await sup({ op: 'list' });
+    const vm = (l.vms || []).find((v) => v.id === vmId);
+    const tu = vm && turtleByInstance(vm.instance);
+    if (!tu) return;
+    for (const task of t.blockedOfTurtle.all(tu.id)) {
+      if (vm.task && vm.task !== (task.session || task.id)) continue;
+      if (t.taskAnswered.run(task.id).changes) ev('task', `You answered ${tu.name} in its terminal; it's working on "${task.title}" again`, { turtle_id: tu.id, task_id: task.id });
+    }
+  }
+
   // ---------- background: task reports, interrupted tasks, the launch queue ----------
   async function collectReports() {
     const r = await sup({ op: 'task_events' });
@@ -554,7 +590,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
         turtle_id: k.turtle_id, turtle_name: k.turtle_name, started: k.started, created: k.created })) };
   }
 
-  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, remindTask, markDone, remove, list, detail, collectReports, collectCalls, vmEnded, reconcile, drain,
+  return { TurtleError, overview, create, defaultTurtle, start, assign, cancel, continueTask, answerTask, typedInTerminal, remindTask, markDone, remove, list, detail, collectReports, collectCalls, vmEnded, reconcile, drain,
     setWorkflows: (w) => { W = w; }, internals: { t, launch, runningVm, makeRoom, QUEUE_REASONS, DONE_GRACE_MS, newTaskId: () => 't-' + crypto.randomBytes(6).toString('hex') },
     // The turtle's own model, or null to use its profile's (and the default). Applies from its next task.
     setModel: (id, b) => {

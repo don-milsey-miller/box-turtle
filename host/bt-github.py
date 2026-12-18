@@ -45,6 +45,8 @@ PERMISSIONS = {
     "backup": {"contents": "write", "metadata": "read"},
     # host-side polling for workflow triggers (ADR 0030): reads issues and their events, never given to a turtle
     "issues": {"issues": "read", "metadata": "read"},
+    # host-side notes on the issue that started a run (#113): comment, close, remove the trigger label; never given to a turtle
+    "issuenote": {"issues": "write", "metadata": "read"},
 }
 MERGER_PERMISSIONS = {"contents": "write", "pull_requests": "write", "administration": "write", "metadata": "read"}
 BACKUP_PERMISSIONS = {"contents": "write", "metadata": "read"}
@@ -695,6 +697,69 @@ def issue(repo, number):
     if code != 200 or not isinstance(data, dict):
         return _failure(code, data, h)
     return {"status": "ok", "issue": _issue_view(data)}
+
+
+def label_exists(repo, label):
+    """Whether a label exists in a repository (#102: a trigger on a label nobody can add would wait forever).
+    Returns {status: ok|auth|rate|error, exists}."""
+    if not isinstance(label, str) or not 1 <= len(label) <= 50:
+        return {"status": "error", "error": "bad label"}
+    try:
+        tok = _poll_token(repo)
+        code, data, h = _get(f"/repos/{repo}/labels/{urllib.parse.quote(label, safe='')}", tok)
+    except GitHubError as e:
+        return _token_failure(e)
+    if code == 200:
+        return {"status": "ok", "exists": True}
+    if code == 404:
+        return {"status": "ok", "exists": False}
+    return _failure(code, data, h)
+
+
+ISSUE_NOTE_MAX = 6000
+
+
+def issue_update(repo, number, comment=None, close=False, remove_label=None):
+    """Keep the issue that started a run up to date (#113): add a comment, remove the trigger's label, close it as
+    completed. Each part is tried on its own; the answer says which worked. Never reopens or edits anything else."""
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        return {"status": "error", "error": "bad issue number"}
+    if comment is not None and (not isinstance(comment, str) or not comment.strip()):
+        return {"status": "error", "error": "bad comment"}
+    if remove_label is not None and (not isinstance(remove_label, str) or not 1 <= len(remove_label) <= 50):
+        return {"status": "error", "error": "bad label"}
+    if not isinstance(close, bool):
+        return {"status": "error", "error": "close: true or false"}
+    try:
+        if not isinstance(repo, str) or not REPO_RE.match(repo):
+            raise GitHubError("bad repository name")
+        auth = f"token {mint([repo], 'issuenote')['token']}"
+    except GitHubError as e:
+        return _token_failure(e)
+    done, errors = [], []
+    path = f"/repos/{repo}/issues/{number}"
+    if comment:
+        try:
+            _api("POST", f"{path}/comments", auth, {"body": comment[:ISSUE_NOTE_MAX]})
+            done.append("comment")
+        except GitHubError as e:
+            errors.append(f"comment: {e}")
+    if remove_label:
+        try:
+            _api("DELETE", f"{path}/labels/{urllib.parse.quote(remove_label, safe='')}", auth)
+            done.append("label")
+        except GitHubError as e:
+            if getattr(e, "http", None) == 404:
+                done.append("label")   # already gone
+            else:
+                errors.append(f"label: {e}")
+    if close:
+        try:
+            _api("PATCH", path, auth, {"state": "closed", "state_reason": "completed"})
+            done.append("close")
+        except GitHubError as e:
+            errors.append(f"close: {e}")
+    return {"status": "error" if errors and not done else "ok", "done": done, **({"error": "; ".join(errors)} if errors else {})}
 
 
 def identity():

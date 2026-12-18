@@ -108,7 +108,7 @@ const GraphView = (() => {
       const xs = steps.map((st) => st.x), ys = steps.map((st) => st.y);
       const x0 = Math.min(...xs), y0 = Math.min(...ys);
       const x1 = Math.max(...steps.map((st) => st.x + NODE_W)), y1 = Math.max(...steps.map((st) => st.y + sizeOf(st.key).h)) + (steps.some((st) => st.rework_to) ? 70 : 0);
-      const pad = 32, z = Math.max(FIT_MIN, Math.min(1, (el.clientWidth - 2 * pad) / (x1 - x0), (el.clientHeight - 2 * pad - 40 - o.topInset) / (y1 - y0)));
+      const pad = 32, z = Math.max(FIT_MIN, Math.min(o.fitMax || 1, (el.clientWidth - 2 * pad) / (x1 - x0), (el.clientHeight - 2 * pad - 40 - o.topInset) / (y1 - y0)));
       const spare = el.clientWidth - (x1 - x0) * z;   // too wide even so: start at the left; the rest is a drag away
       // The monitor (read only) is centred up and down too, so a small flow doesn't sit at the top of an empty canvas
       // (#57). The designer keeps it at the top, under its floating tools (topInset).

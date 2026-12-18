@@ -92,8 +92,16 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 ## What a turtle receives
 Box Turtle assembles the turtle's instructions (added to Pi's own system prompt) from `name`, `role`,
 `responsibilities`, `instructions` and `info_sources`, followed by fixed **Box Turtle rules**: each task starts with
-a fresh conversation, where the workspace and shared files are, never push to or merge into main, and ask the person
-only for access, passwords, approvals or decisions. Don't repeat those rules in a profile.
+a fresh conversation, where the workspace and shared files are, never push to or merge into main (hand code off the
+way the step says: a pull request, or a pushed branch for a later step to combine), message other turtles only when
+they need to act or know something (no thanks or acknowledgements), and ask the person only for access, passwords,
+approvals or decisions. Don't repeat those rules in a profile.
+
+### What a turtle's machine has
+Node 22 with npm, Python 3 with `venv` and `pip` (packages go in a virtual environment: `python3 -m venv /work/.venv`),
+git, the GitHub CLI `gh`, `rg` and `fd`. There is no sudo and nothing else can be installed system-wide; a project
+that needs another runtime downloads it into `/work`. `/work` is the workspace disk (`workspace_gb`, 10 GB by default).
+`/tmp` is in memory and small (at most half the turtle's `mem_mb`): `TMPDIR` points to `/work/.turtle/tmp` instead.
 
 ## Only these fields
 A file with any other field (at the top, in `profile`, in `github` or in a file entry) is refused, naming the field.

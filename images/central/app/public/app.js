@@ -218,7 +218,37 @@ function maybeShowSetup() {
 }
 $('#setup-go').addEventListener('click', () => $('#setup-dialog').close());
 $('#setup-later').addEventListener('click', () => { sessionStorage.setItem('bt-setup-later', '1'); $('#setup-dialog').close(); });
+// ---------- answering a turtle that asked you (#105): a reply box wherever its question is shown ----------
+// The answer goes into the turtle's conversation; "Needs you" clears at once (#104). Drafts survive the page's redraws.
+const answerDrafts = new Map();
+function answerBoxHtml(taskId, terminalHint) {
+  const id = `ans-${taskId}-${Math.random().toString(36).slice(2, 7)}`;
+  return `<div class="answer" data-task="${esc(taskId)}"><label for="${id}">Your answer</label>
+    <textarea id="${id}" class="answer-text" rows="2" maxlength="4000">${esc(answerDrafts.get(taskId) || '')}</textarea>
+    <div class="answer-actions"><button type="button" class="answer-send">Send answer</button>
+    <span class="msg answer-msg" role="status"></span></div>
+    <p class="hint">${terminalHint}</p></div>`;
+}
+const typingAnswer = (root) => { const a = document.activeElement; return !!(a && a.matches('.answer-text') && (!root || root.contains(a))); };
+document.addEventListener('input', (e) => { const box = e.target.closest('.answer'); if (box && e.target.matches('.answer-text')) answerDrafts.set(box.dataset.task, e.target.value); });
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('.answer-send'); if (!b) return;
+  const box = b.closest('.answer'), msg = box.querySelector('.answer-msg'), text = box.querySelector('.answer-text').value.trim();
+  if (!text) { msg.className = 'msg bad answer-msg'; msg.textContent = 'Write your answer first.'; box.querySelector('.answer-text').focus(); return; }
+  b.disabled = true; msg.className = 'msg answer-msg'; msg.textContent = 'Sending…';
+  try {
+    await api(`/api/tasks/${encodeURIComponent(box.dataset.task)}/answer`, { text });
+    answerDrafts.delete(box.dataset.task);
+    msg.textContent = 'Sent. The turtle is working on it.';
+    box.querySelector('.answer-text').value = '';
+    document.activeElement.blur?.();
+    refreshTurtles();
+    if (typeof refreshRun === 'function' && typeof currentRun !== 'undefined' && currentRun) refreshRun();
+    if (typeof currentTurtle !== 'undefined' && currentTurtle) refreshTurtleDetail();
+  } catch (er) { msg.className = 'msg bad answer-msg'; msg.textContent = er.message; b.disabled = false; }
+});
 function renderAttention() {
+  if (typingAnswer($('#ov-attention')) || typingAnswer($('#act-attention'))) return;   // don't wipe an answer being typed
   const items = [];
   if (connState.model === 'attention') items.push(`ChatGPT sign-in stopped working: turtles can't start. <a href="#connections">Sign in again</a>`);
   if (connState.model === 'off') items.push(`ChatGPT isn't connected yet: turtles can't think without it. <a href="#connections">Connect</a>`);
@@ -226,11 +256,12 @@ function renderAttention() {
   if (connState.github === 'off' || connState.github === 'not_installed') items.push(`GitHub setup isn't finished. <a href="#connections">Finish it</a>`);
   for (const tu of turtles) {
     if (tu.task && tu.task.state === 'blocked') {
-      items.push(`<b>${esc(tu.name)}</b> needs you on "${esc(tu.task.title)}": ${esc(tu.task.report || '')} <a href="#turtle/${encodeURIComponent(tu.id)}">Open</a>`);
+      items.push(`<b>${esc(tu.name)}</b> needs you on "${esc(tu.task.title)}": ${esc(tu.task.report || '')} <a href="#turtle/${encodeURIComponent(tu.id)}">Open</a>`
+        + (tu.task.wait_kind === 'model' ? '' : answerBoxHtml(tu.task.id, 'Or answer in its terminal, on its page.')));
     }
   }
   const html = items.length ? `<section class="card attention"><h2>Needs your attention (${items.length})</h2>
-    ${items.map((i) => `<p>${i}</p>`).join('')}</section>` : '';
+    ${items.map((i) => `<div class="att-item">${i}</div>`).join('')}</section>` : '';
   $('#ov-attention').innerHTML = html;
   $('#act-attention').innerHTML = html;
   maybeShowSetup();
@@ -580,7 +611,8 @@ async function refreshTurtleDetail() {
     : k && k.state === 'working' && k.wait_kind === 'unreported' ? unreportedHtml(d.name, k)
     : k && k.state === 'blocked'
     ? `<section class="card attention"><h2>${esc(d.name)} needs you</h2><p>${esc(k.report || '')}</p>
-       <p class="hint">Answer in the terminal${d.vm ? '' : ' (choose Resume to start it again)'}; the turtle reports again when it can carry on.</p></section>` : '';
+       ${d.vm ? answerBoxHtml(k.id, 'Or answer in the terminal below.')
+    : '<p class="hint">Answer in the terminal (choose Resume to start it again); the turtle reports again when it can carry on.</p>'}</section>` : '';
   $('#td-task-h').textContent = active || !k ? 'Current task' : 'Last task';
   $('#td-task').innerHTML = k ? `<p><b>${esc(k.title)}</b> · ${esc(taskLabel(k))}${k.started ? `, started ${esc(when(k.started))}` : ''}${k.finished ? `, finished ${esc(when(k.finished))}` : ''}</p>
       ${k.report ? `<p class="hint">Last report: ${esc(k.report)}</p>` : ''}${taskModelLine(k)}
@@ -596,7 +628,7 @@ async function refreshTurtleDetail() {
     <dt>Workspace</dt><dd>${esc(d.workspace_gb || 10)} GB, kept between tasks</dd>${turtleModelFacts(d)}`;
   $('#td-adv').innerHTML = `<dt>Turtle id</dt><dd>${esc(d.id)}</dd>${d.vm ? `<dt>VM</dt><dd>${esc(d.vm.id)}</dd><dt>Memory</dt><dd>${esc(d.vm.mem_mb)} MB</dd><dt>Slot</dt><dd>${esc(d.vm.slot)}</dd>` : ''}`;
 }
-setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement)) refreshTurtleDetail(); }, 4000);
+setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement) && !typingAnswer($('#td-attention'))) refreshTurtleDetail(); }, 4000);
 // A task whose model stopped without reporting (#65, ADR 0035). Box Turtle doesn't judge the work: the person reads
 // the terminal and decides. A workflow step can't be marked done (its hand-off comes from its turtle).
 function unreportedHtml(name, k) {

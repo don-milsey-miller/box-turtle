@@ -52,7 +52,8 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 
 ### Overview
 - **Needs your attention** (only when non-empty): who, what they need in their own words, the workflow, and the
-  action (usually **Open terminal**).
+  action: a turtle's question has a **Your answer** box with **Send answer** (the answer goes into its conversation
+  and it carries on), and **Open terminal** for more; a model that stopped answering has no box.
 - **Counts:** turtles (running/stopped), workflows running, tasks done in the last 24 hours, items needing you. Each
   links to its page.
 - **Active workflow:** its steps left to right with each step's task state; the conditional return ("If tests fail,
@@ -182,7 +183,11 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Run page** (built; the monitor): like the designer it takes the whole window; **← Its workflow** leads back to
   the workflow's Runs tab (or **← Runs**). Top bar: the workflow's name, when the run started, its state (Waiting in
   line, Running, Paused for you, Waiting for your approval, Done, Cancelled) and its actions; then the goal and
-  "2 steps working at once". What needs you comes first, above the steps. Then the same canvas, read only (pan and
+  "2 steps working at once". A goal from a GitHub issue shows the goal on its own line, then the issue's text and
+  what the step was told folded below it (closed at first; line breaks kept). What needs you comes first, above the
+  steps: a step's question has the same **Your answer** box as Overview; an approval step that ends the run says
+  **Approve and merge**, links the pull request, the tested commit and any report file, and says whether the pull
+  request is still at the tested commit. Then the same canvas, read only (pan and
   zoom), with compact boxes: the top line of each says its state in words (**Complete**, **Working**, **Waiting**,
   **Needs you**, **Stopped: needs you**), then its name and turtle. Working steps are outlined and gently pulsing
   (no pulse with reduced motion), a step waiting for you is amber, a stopped step red. Selecting a box (each is a
@@ -215,11 +220,15 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   trigger: what it watches ("Label **go** added to an issue on owner/app", "New issue on owner/app"), the first line
   of its goal, its status (**Watching**, checked 40 s ago; **Off**, with why if it turned itself off; **Action
   required**; **Retrying**; **Waiting for GitHub** at a rate limit; **May have missed events**, with Dismiss), an
-  On/Off switch, **Edit** and **Remove**. **+ Trigger** opens a dialog: repository (only those the workflow's
+  On/Off switch (one switch that says On or Off; no separate badge), **Edit** and **Remove**. A label the
+  repository doesn't have is said in red with a link to its labels page ("nothing can start this"). A GitHub trigger
+  says when it keeps the issue up to date. **+ Trigger** opens a dialog: repository (only those the workflow's
   turtles can reach), what starts a run (a label is added to an issue / a new issue is opened), the label, the goal,
   and a preview of what the turtles get (the goal, then the issue, its text marked as written by someone else). The
   dialog says: only people start runs (labels added by apps and issues from people outside the repository don't
-  count), and turning it on starts from now (nothing that already happened starts a run).
+  count), and turning it on starts from now (nothing that already happened starts a run). **Keep the issue up to
+  date** (on by default): Box Turtle comments on the issue when the run starts, needs you and ends, closes the issue
+  when the run merges its code, and removes the trigger's label when the run ends.
 - **Triggers from connected services** (#81, ADR 0034 §7): the dialog starts with **Where events come from**:
   GitHub (when a turtle reaches a repository) and each enabled service with a trigger this workflow's turtles have
   the permission for. A service shows **What starts a run** (its triggers this workflow can reach; the permission it
@@ -252,7 +261,7 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
     signing in works); **Sign in** / **Reconnect**; Disconnect in a ⋯ menu.
   - **GitHub**: three connections as sub-cards, each with its own state, a line of essentials and Set up / Manage /
     Fix: **Turtle access** (repositories, 1-hour passes), **Approved merges** (ADR 0024; the owner's own app, marked
-    with a shield and an amber edge: turtles never get it; needs Turtle access first) and **Backups** (#14, ADR 0025:
+    with a shield and a "Can merge into main" tag, no warning colour: turtles never get it; needs Turtle access first) and **Backups** (#14, ADR 0025:
     repository, automatic on/off, last backup). Folded **Repository details**: which repositories each connection
     covers, and the backup repository ("backups only").
 - **Side panel** per GitHub connection (from Manage, Set up, Fix or the catalog): the full setup steps and settings,

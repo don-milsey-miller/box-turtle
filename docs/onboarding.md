@@ -76,7 +76,7 @@ addresses themselves. The key stays on this computer.
 ## Options
 | Option | Use |
 |---|---|
-| `--slots N` | Network slots: the most turtles that can run at once (default 4, up to 16). Memory usually limits it first; the dashboard says when more slots would fit. Changing it runs the system step again |
+| `--slots N` | Network slots: the most turtles that can run at once. Default: as many 512 MB turtles as this computer's memory allows (8 on an 8 GB computer), at least 4 and at most 16. Memory admission still decides each launch. Changing it runs the system step again (asks for your password once) |
 | `--rebuild` | Rebuild both images even if their sources haven't changed |
 | `--no-self-test` | Skip the self-test |
 | `--remove` | Stop and remove the service, its runtime files and the system network setup. Your profiles, history and sign-ins are kept |

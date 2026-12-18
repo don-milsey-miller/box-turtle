@@ -3,7 +3,8 @@
 # Safe to re-run: every step skips what is already done. See docs/onboarding.md.
 #
 #   ./onboard.sh                  set up or update; asks for sudo once if the system step is needed
-#   ./onboard.sh --slots N        network slots: most turtles that can run at once (default 4; system step)
+#   ./onboard.sh --slots N        network slots: most turtles that can run at once (default: as many 512 MB turtles
+#                                 as this computer's memory allows, 4 to 16; system step)
 #   ./onboard.sh --rebuild        rebuild the central command and turtle images even if unchanged
 #   ./onboard.sh --no-self-test   skip the final self-test
 #   ./onboard.sh --remove         stop and remove the service and the system network setup (keeps your data)
@@ -25,7 +26,7 @@ KERNEL_VERSION=6.1.155
 KERNEL_URL=https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.15/x86_64/vmlinux-$KERNEL_VERSION
 KERNEL_SHA256=e20e46d0c36c55c0d1014eb20576171b3f3d922260d9f792017aeff53af3d4f2
 
-SLOTS=4 REBUILD= SELFTEST=1 REMOVE= PURGE=
+SLOTS= REBUILD= SELFTEST=1 REMOVE= PURGE=
 while [ $# -gt 0 ]; do
   case "$1" in
     --slots) SLOTS=${2:?--slots needs a number}; shift ;;
@@ -38,6 +39,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Default slots (#109): as many 512 MB turtles as the supervisor's memory budget holds (its budget_mb: total minus the
+# default reserve, central command and the supervisor), at least 4 and at most 16. Memory admission still decides
+# whether each turtle can start, so a slot never lets the computer run out of memory.
+if [ -z "$SLOTS" ]; then
+  total=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+  reserve=$(( total * 25 / 100 )); [ "$reserve" -lt 1536 ] && reserve=1536
+  fit=$(( (total - reserve - (384 + 64) - 64) / (512 + 64) ))
+  SLOTS=$(( fit < 4 ? 4 : fit > 16 ? 16 : fit ))
+fi
 [[ $SLOTS =~ ^[0-9]+$ ]] && [ "$SLOTS" -ge 1 ] && [ "$SLOTS" -le 16 ] || { echo "--slots must be 1..16" >&2; exit 2; }
 
 step() { printf '\n== %s\n' "$*"; }

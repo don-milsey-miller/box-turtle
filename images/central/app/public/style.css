@@ -504,10 +504,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .conn-list { display: grid; gap: 12px; }
 .conn.sub { display: flex; align-items: flex-start; gap: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
 .conn.sub h3 { margin: 0 0 2px; font-size: 15px; } .conn.sub p { margin: 0 0 6px; }
-.conn.privileged { border-left: 3px solid var(--warn); }
+/* #114: what this app can do is said in words (its tag), not in the warning colour */
 .conn-ic { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 8px;
   background: var(--bg); color: var(--accent); flex: none; }
-.conn.privileged .conn-ic { color: var(--warn); }
+
 .conn-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 13px; }
 .conn-meta span { display: inline-flex; align-items: center; gap: 5px; } .conn-meta .ic { width: 14px; height: 14px; }
 .conn-side { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; flex: none; }
@@ -554,7 +554,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #trig-service > p.hint { margin: -8px 0 0 28px; }
 #wf-auto h3 { margin: 12px 0 4px; font-size: 1rem; }
 #wf-auto .list:empty::after { content: 'None'; color: var(--muted, #888); font-size: 13px; }
-.list .trig-row { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr) 250px; gap: 6px 16px; align-items: start; }
+.list .trig-row { display: grid; grid-template-columns: minmax(280px, 2.2fr) minmax(160px, 1fr) auto; gap: 6px 16px; align-items: start; }
 .trig-row .acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; }
 .run-report { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 8px; }
 
@@ -606,3 +606,32 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .cap-limits input { width: 16em; }
 .tool-row { display: flex; align-items: flex-start; gap: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; }
 .tool-row .conn-side { margin-left: auto; }
+
+/* A reply to a turtle that asked you (#105) */
+.att-item { margin: 10px 0; }
+.answer { margin-top: 10px; display: grid; gap: 6px; max-width: 720px; }
+.answer label { font-weight: 600; }
+.answer textarea { width: 100%; }
+.answer-actions { display: flex; align-items: center; gap: 12px; }
+.answer-send { min-height: 44px; }   /* the main action where a turtle asked you */
+.answer .hint { margin: 0; }
+
+/* Triggers tab (#101): the list uses the width; one on/off switch per trigger; "+ Trigger" stays on one line */
+#we-triggers { max-width: 1500px; }
+#we-triggers .card-head p { max-width: 860px; }
+#trig-add { white-space: nowrap; }
+.trig-row .switch { gap: 6px; }
+.trig-row .switch-text { min-width: 2em; }
+
+/* A run's goal (#110): line breaks kept; an issue's text folded */
+#run-goal .goal-text { white-space: pre-wrap; margin: 0 0 4px; }
+#run-goal .goal-fold { margin: 2px 0; }
+#run-goal .goal-fold summary { cursor: pointer; color: var(--accent); min-height: 32px; display: flex; align-items: center; }
+#run-goal .goal-body { max-height: 320px; overflow: auto; border-left: 3px solid var(--line); padding: 6px 10px; margin: 6px 0; }
+
+/* #114: amber only for what needs you. An approval that is done looks done, like any finished step */
+.gv-node.approval .gv-kind.st-ok { background: color-mix(in srgb, var(--accent) 13%, var(--card)); color: var(--accent); }
+.gv-node.approval.done .gv-body { border-color: var(--line); }
+
+.cap-tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px;
+  font-size: 12px; font-weight: 500; color: var(--muted); vertical-align: middle; }
