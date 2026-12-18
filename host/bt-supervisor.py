@@ -603,6 +603,7 @@ class Turtle:
         # manifest of each granted extension as it was at launch (a running turtle keeps its release); the workflow
         # run and step it works for, passed to the worker
         self.grants, self.cap_ext, self.cap_run, self.tools = {}, {}, None, []
+        self.offline = []               # #94: the granted permissions that keep it off the internet (no network device)
         self.done = asyncio.Event()     # set when the VM has exited and its slot and files are released
 
     def feed(self, data):
@@ -628,12 +629,64 @@ class Turtle:
                 "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
                 "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
                 "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait,
-                "capabilities": sorted(self.grants), "tools": self.tools}
+                "capabilities": sorted(self.grants), "tools": self.tools, "internet": not self.offline}
 
 
 # ---------------- capabilities (ADR 0034) ----------------
 ACTION_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}\.[a-z][a-z0-9_]{0,40}$")
 RUN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CHATGPT_ADDR = ("chatgpt.com", 443)   # #94: the only place the relay for a turtle without internet connects to
+CHATGPT_SNI = "chatgpt.com"           # ... and the only site a connection through it may name (see client_hello_sni)
+
+
+async def read_client_hello(reader):
+    """The TLS records that carry a ClientHello (as received, to pass on) and the ClientHello's body. ValueError if the
+    connection doesn't start with one."""
+    raw, hs = b"", b""
+    while True:
+        hdr = await reader.readexactly(5)
+        ln = int.from_bytes(hdr[3:5], "big")
+        if hdr[0] != 0x16 or not 0 < ln <= 16384:
+            raise ValueError("not a TLS handshake")
+        body = await reader.readexactly(ln)
+        raw, hs = raw + hdr + body, hs + body
+        if len(hs) >= 4:
+            need = 4 + int.from_bytes(hs[1:4], "big")
+            if hs[0] != 1 or need > 65536:
+                raise ValueError("not a ClientHello")
+            if len(hs) >= need:
+                return raw, hs[4:need]
+        if len(raw) > 70000:
+            raise ValueError("ClientHello too long")
+
+
+def client_hello_sni(ch):
+    """The server names a ClientHello asks for; None if it can't be read or it uses Encrypted Client Hello, whose real
+    name is hidden (Cloudflare, which serves chatgpt.com, routes on it: fronting any site of theirs, #94)."""
+    try:
+        i = 2 + 32
+        i += 1 + ch[i]                                    # session id
+        i += 2 + int.from_bytes(ch[i:i + 2], "big")       # cipher suites
+        i += 1 + ch[i]                                    # compression methods
+        end = i + 2 + int.from_bytes(ch[i:i + 2], "big")
+        i += 2
+        names = []
+        while i + 4 <= end:
+            typ, ln = int.from_bytes(ch[i:i + 2], "big"), int.from_bytes(ch[i + 2:i + 4], "big")
+            data = ch[i + 4:i + 4 + ln]
+            if typ in (0xFE0D, 0xFE02, 0xFFCE):           # encrypted_client_hello (and its drafts), encrypted_server_name
+                return None
+            if typ == 0:                                  # server_name: list of (type, name)
+                j = 2
+                while j + 3 <= len(data):
+                    nl = int.from_bytes(data[j + 1:j + 3], "big")
+                    if data[j] == 0:
+                        names.append(data[j + 3:j + 3 + nl].decode("ascii").lower())
+                    j += 3 + nl
+            i += 4 + ln
+        return names
+    except (IndexError, UnicodeDecodeError):
+        return None
 
 
 def grant_table(caps, manifests=None):
@@ -681,6 +734,17 @@ def grant_table(caps, manifests=None):
             if a.get("permission") == pid:
                 grants[a["id"]] = {"extension": eid, "permission": pid, "params": params}
     return grants, exts, skipped
+
+
+def offline_permissions(grants, exts):
+    """#94 (ADR 0037 A1): the granted permissions that keep a turtle off the internet ("no_internet" in the manifest).
+    Any of them launches the turtle with no network device: it reaches only Box Turtle's own channels (vsock)."""
+    out = set()
+    for g in grants.values():
+        perm = next((p for p in exts[g["extension"]]["manifest"].get("permissions") or [] if p["id"] == g["permission"]), {})
+        if perm.get("no_internet"):
+            out.add(g["permission"])
+    return sorted(out)
 
 
 def tool_name(action):
@@ -1028,8 +1092,12 @@ class Supervisor:
                 cap_run = check_cap_run(profile.get("capability_run"))
             except ValueError as e:
                 return {"ok": False, "error": f"capabilities: {e}"}
+            offline = offline_permissions(grants, cap_ext)
+            if offline and gh:
+                return {"ok": False, "error": f"{', '.join(offline)} keeps this turtle off the internet, so it can't also have "
+                        "GitHub access; remove one of them from the profile or step"}
             profile = {**profile, "github": gh or None, "pi_settings": settings, "model_conn": model_conn,
-                       "grants": grants, "cap_ext": cap_ext, "cap_run": cap_run, "cap_skipped": skipped}
+                       "grants": grants, "cap_ext": cap_ext, "cap_run": cap_run, "cap_skipped": skipped, "offline": offline}
         assignment = req.get("assignment")
         if assignment is not None:
             if inst is None or not isinstance(assignment, dict):
@@ -1120,6 +1188,7 @@ class Supervisor:
             if profile is not None:
                 t.profile, t.profile_name = profile["id"], profile["name"]
                 t.grants, t.cap_ext, t.cap_run = profile["grants"], profile["cap_ext"], profile["cap_run"]
+                t.offline = profile["offline"]
                 for k, fname in (("append_system", "APPEND_SYSTEM.md"), ("agents_md", "AGENTS.md")):
                     if (profile.get(k) or "").strip():
                         with open(os.path.join(sdir, fname), "w") as fh:
@@ -1177,7 +1246,7 @@ class Supervisor:
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033)]
             seed_mb = 8 + 2 * (sum(len(d) for _, d in decoded) + dir_bytes(os.path.join(sdir, "extensions"))) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -1199,10 +1268,15 @@ class Supervisor:
             shutil.rmtree(stage, ignore_errors=True)
         bt_mode = mode if mode in ("job", "probe") else "interactive"
         bt_cred = "login" if mode == "login" else "inject"
+        # #94: a turtle granted a no_internet permission gets no network device at all. It reaches only the host's
+        # vsock channels; ChatGPT (when it is its model) through a relay to chatgpt.com:443 and nothing else.
+        relay = bool(t.offline) and not t.model_conn and mode not in ("login", "probe")
+        net_args = (f"bt_net=none bt_relay={int(relay)} " if t.offline else
+                    f"ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off bt_dns=8.8.8.8 ")
         cfg = {
             "boot-source": {"kernel_image_path": KERNEL, "boot_args":
-                f"console=ttyS0 reboot=k panic=1 pci=off quiet ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off "
-                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} "
+                f"console=ttyS0 reboot=k panic=1 pci=off quiet {net_args}"
+                f"bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} "
                 f"bt_rows={rows} bt_cols={cols} init=/init-turtle.sh"
                 + (f" bt_netcheck={','.join(netcheck)}" if netcheck else "")},
             "drives": [
@@ -1210,7 +1284,7 @@ class Supervisor:
                 {"drive_id": "work", "path_on_host": t.work, "is_root_device": False, "is_read_only": False},
                 {"drive_id": "secrets", "path_on_host": t.secrets, "is_root_device": False, "is_read_only": True},
             ],
-            "network-interfaces": [{"iface_id": "eth0", "guest_mac": f"06:00:AC:10:{slot:02x}:02", "host_dev_name": f"bt-tap{slot}"}],
+            "network-interfaces": [] if t.offline else [{"iface_id": "eth0", "guest_mac": f"06:00:AC:10:{slot:02x}:02", "host_dev_name": f"bt-tap{slot}"}],
             "machine-config": {"vcpu_count": t.vcpus, "mem_size_mib": mem},
             # Each VM has its own vsock socket. The host answers only the ports below on it; the management API
             # (mgmt.vsock_1024) is a different socket no turtle can reach.
@@ -1234,6 +1308,8 @@ class Supervisor:
                 handlers.append((1030, self.handle_message))      # messages: within its workflow run (bt-message); Continue
             if t.grants:
                 handlers.append((1032, self.handle_cap))          # its granted actions of connected services (ADR 0034)
+            if relay:
+                handlers.append((1033, self.handle_chatgpt))      # #94: no internet, so ChatGPT through the host, only there
         try:
             for port, h in handlers:
                 srv = await asyncio.start_unix_server(lambda r, w, t=t, h=h: h(t, r, w), path=t.vsock + f"_{port}",
@@ -1302,6 +1378,47 @@ class Supervisor:
             log(f"token channel error ({t.id}): {e!r}")
         finally:
             writer.close()
+
+    async def handle_chatgpt(self, t, reader, writer):
+        """#94: a turtle without internet reaches ChatGPT through this relay: bytes to and from chatgpt.com:443 and
+        nowhere else. TLS runs end to end between Pi and ChatGPT (the host sees no content); the access token is the
+        one the turtle already gets on port 1025. The connection must name chatgpt.com in its ClientHello, without
+        Encrypted Client Hello: chatgpt.com's servers (Cloudflare) would otherwise serve any site they host. With the
+        right name, Cloudflare refuses a request for another site (403, tested 2026-12-17)."""
+        up = None
+        try:
+            if t.ended is not None:
+                return
+            try:
+                hello, ch = await asyncio.wait_for(read_client_hello(reader), 20)
+            except (ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+                log(f"{t.id}: ChatGPT relay refused a connection that isn't TLS")
+                return
+            if client_hello_sni(ch) != [CHATGPT_SNI]:
+                log(f"{t.id}: ChatGPT relay refused a connection to another site")
+                return
+            ur, up = await asyncio.wait_for(asyncio.open_connection(*CHATGPT_ADDR), 20)
+            up.write(hello)
+            await up.drain()
+
+            async def pipe(src, dst):
+                try:
+                    while data := await src.read(65536):
+                        dst.write(data)
+                        await dst.drain()
+                finally:
+                    try:
+                        dst.write_eof()
+                    except (OSError, RuntimeError):
+                        pass
+
+            await asyncio.gather(pipe(reader, up), pipe(ur, writer), return_exceptions=True)
+        except (OSError, asyncio.TimeoutError) as e:
+            log(f"{t.id}: ChatGPT relay couldn't connect ({type(e).__name__})")
+        finally:
+            for w in (writer, up):
+                if w is not None:
+                    w.close()
 
     async def handle_model(self, t, reader, writer):
         """A turtle's request to its model connection (ADR 0033). The connection is read fresh from the host's

@@ -593,7 +593,8 @@ async function refreshTurtleDetail() {
     : '<tr><td colspan="4" class="hint">No tasks yet.</td></tr>';
   $('#td-facts').innerHTML = `<dt>Status</dt><dd>${esc(vmText(d))}${d.vm ? `, since ${esc(new Date(d.vm.started).toLocaleTimeString())}` : ''}</dd>
     <dt>Stops</dt><dd>After 30 minutes without activity; the workspace is kept</dd>
-    <dt>Workspace</dt><dd>${esc(d.workspace_gb || 10)} GB, kept between tasks</dd>${turtleModelFacts(d)}`;
+    <dt>Workspace</dt><dd>${esc(d.workspace_gb || 10)} GB, kept between tasks</dd>${turtleModelFacts(d)}
+    ${d.vm && d.vm.internet === false ? `<dt>Internet</dt><dd><span class="badge" data-status="info">No internet</span> A permission it holds keeps it off the internet: it reaches only its model and your connected services, through Box Turtle</dd>` : ''}`;
   $('#td-adv').innerHTML = `<dt>Turtle id</dt><dd>${esc(d.id)}</dd>${d.vm ? `<dt>VM</dt><dd>${esc(d.vm.id)}</dd><dt>Memory</dt><dd>${esc(d.vm.mem_mb)} MB</dd><dt>Slot</dt><dd>${esc(d.vm.slot)}</dd>` : ''}`;
 }
 setInterval(() => { if (currentTurtle && !$('#assign-form').contains(document.activeElement)) refreshTurtleDetail(); }, 4000);

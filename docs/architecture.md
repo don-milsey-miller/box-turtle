@@ -257,6 +257,12 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
 - Each turtle runs in its own Firecracker microVM: its own kernel, hardware virtualization (KVM), fixed memory.
 - Turtles reach the internet through NAT. They can't reach the host, its services or the local network. They
   can't reach the supervisor's management requests.
+- **A turtle granted private data has no internet** (#94, ADR 0037). A permission marked `no_internet` (Gmail's,
+  for one) launches the turtle with no network device at all: it reaches only its vsock channels to the host. Its
+  model still works: a model server through the host's proxy, or ChatGPT through a relay that connects only to
+  `chatgpt.com:443` and refuses any connection naming another site (ChatGPT is served by Cloudflare, which would
+  otherwise serve any site it hosts). So email it reads can't be sent anywhere by a web request, even if a message
+  talks it into trying. Such a turtle can't use GitHub.
 - A turtle can read its own access tokens, and code it runs could misuse them until they expire. Grant only what
   the job needs.
 - Extension grants are different: they are checked by the host on every call, so narrowing or revoking them, or

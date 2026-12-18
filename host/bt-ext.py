@@ -228,8 +228,10 @@ def check_manifest(m, read=None):
     perms = {}
     for i, p in enumerate(m.get("permissions") or []):
         where = f"permissions[{i}]"
-        _only(p, {"id", "text", "params"}, where)
+        _only(p, {"id", "text", "params", "no_internet"}, where)
         pid = ident(p.get("id"), where, "permission")
+        if "no_internet" in p and not isinstance(p["no_internet"], bool):
+            raise ExtError(f"{where} no_internet: true or false")
         if pid in perms:
             raise ExtError(f"{where}: {pid} is listed twice")
         _text(p.get("text"), f"{where} text", 1, 200)
@@ -488,6 +490,9 @@ def widening(old, new):
     out = []
     oper = {p["id"] for p in o.get("permissions") or []}
     out += [f"new permission {p['id']}: {p['text']}" for p in n.get("permissions") or [] if p["id"] not in oper]
+    ocut = {p["id"] for p in o.get("permissions") or [] if p.get("no_internet")}   # #94: losing the cut gives turtles the internet
+    out += [f"{p['id']} no longer keeps turtles off the internet" for p in n.get("permissions") or []
+            if p["id"] in ocut and not p.get("no_internet")]
     oact = {a["id"]: a for a in o.get("actions") or []}
     for a in n.get("actions") or []:
         b = oact.get(a["id"])
@@ -804,7 +809,8 @@ def public(eid):
     m = ld["manifest"]
     return {"id": eid, "release": m["release"], "kind": m["kind"], "title": m["title"], "description": m["description"],
             "enabled": bool(st.get("enabled")), "installed": st.get("installed"),
-            "permissions": [{"id": p["id"], "text": p["text"], "params": p.get("params") or {}} for p in m.get("permissions") or []],
+            "permissions": [{"id": p["id"], "text": p["text"], "params": p.get("params") or {}, "no_internet": bool(p.get("no_internet"))}
+                            for p in m.get("permissions") or []],
             "actions": [{"id": a["id"], "title": a["title"], "effect": a["effect"], "approval": a.get("approval", "none"),
                          "permission": a.get("permission")} for a in m.get("actions") or []],
             "triggers": [{"type": t["type"], "version": t["version"], "title": t.get("title"), "permission": t["permission"],
