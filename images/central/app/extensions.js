@@ -102,6 +102,22 @@ module.exports = function extensions({ sup, P, q, T, ev = () => {} }) {
     }
   }
 
+  // #94 (ADR 0037 A1): a permission marked no_internet launches its turtles without a network device, so a profile
+  // can't also give them GitHub (which needs the internet). The host refuses such a launch too.
+  async function checkOffline(caps, repos) {
+    if (!(repos || []).length || !caps.some((c) => c.permission)) return;
+    let installed;
+    try { installed = await hostList(); } catch { return; }
+    const cut = caps.map((c) => {
+      const e = installed.find((x) => x.id === c.extension);
+      const perm = e && (e.permissions || []).find((p) => p.id === c.permission);
+      return perm && perm.no_internet ? perm.text : null;
+    }).filter(Boolean);
+    if (cut.length) {
+      throw new P.InputError(`"${cut[0]}" keeps these turtles off the internet, so they can't also use GitHub. Remove the GitHub repositories, or untick it.`);
+    }
+  }
+
   // Settings: values go to the host, which keeps them in the extension's credentials folder; secret ones are never
   // kept here or sent back (the host answers only which are set)
   async function setSettings(eid, values) {
@@ -138,5 +154,5 @@ module.exports = function extensions({ sup, P, q, T, ev = () => {} }) {
     return { ok: true, state: r.state };
   }
 
-  return { ExtError, list, enabledIds, setEnabled, remove, checkGrants, setSettings, signinStart, signinFinish, signOut, needsYou };
+  return { ExtError, list, enabledIds, setEnabled, remove, checkGrants, checkOffline, setSettings, signinStart, signinFinish, signOut, needsYou };
 };

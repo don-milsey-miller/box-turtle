@@ -94,7 +94,7 @@ function renderExtCards() {
       : st === 'action' && e.worker !== 'running' ? `It's enabled, but its worker isn't running. Disable and enable it to start it again; its log is <code>journalctl --user-unit bt-ext-${esc(e.id)}</code>.`
       : st === 'error' ? `Its worker failed. Disable and enable it to start it again; its log is <code>journalctl --user-unit bt-ext-${esc(e.id)}</code>.`
       : !e.enabled ? "Disabled: turtles can't use it, and automatic runs that need it are skipped." : '';
-    const perms = (e.permissions || []).map((p) => `<li><b>${esc(p.text)}</b> <code>${esc(p.id)}</code>
+    const perms = (e.permissions || []).map((p) => `<li><b>${esc(p.text)}</b> <code>${esc(p.id)}</code>${p.no_internet ? ' <span class="hint">(turtles granted it have no internet)</span>' : ''}
       ${actionsOf(e, p.id).length ? `<ul>${actionsOf(e, p.id).map((a) => `<li>${actionText(a)}</li>`).join('')}</ul>` : ''}</li>`).join('');
     const search = [e.id, e.title, e.description, ...(e.permissions || []).map((p) => `${p.id} ${p.text}`), 'extension service'].join(' ');
     return `<article class="card provider" data-provider="ext-${esc(e.id)}" aria-labelledby="ext-${esc(e.id)}-h">
@@ -313,7 +313,8 @@ function renderCaps(caps) {
     if (e.kind === 'guest') {
       return `<div class="cap-ext">${row(e, { extension: e.id }, `<b>${esc(e.title || e.id)}</b> <span class="hint">a tool that runs inside the turtle</span>`, off)}</div>`;
     }
-    const perms = (e.permissions || []).map((p) => row(e, { extension: e.id, permission: p.id }, `${esc(p.text)} <code>${esc(p.id)}</code>`)).join('');
+    const perms = (e.permissions || []).map((p) => row(e, { extension: e.id, permission: p.id }, `${esc(p.text)} <code>${esc(p.id)}</code>`,
+      p.no_internet ? ' <span class="hint">No internet: turtles granted this reach only Box Turtle (their model and your connected services), so they can\'t also use GitHub</span>' : '')).join('');
     return `<div class="cap-ext"><b>${esc(e.title || e.id)}</b>${off}${perms || '<span class="hint">no permissions</span>'}</div>`;
   });
   // grants this computer can't show: the extension isn't installed, or doesn't declare the permission (any more)

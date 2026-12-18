@@ -34,6 +34,9 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
     secret) and a `signin` in its manifest; the owner enters them and signs in on its card. Never ask the owner to
     paste a secret into a file or a chat. The worker speaks the provider's sign-in protocol (see "Signing in" in
     `docs/extension-format.md`).
+  - A permission that gives turtles private data (mail, documents, personal records) should say `"no_internet": true`:
+    its turtles then run without internet, so what they read can't be sent anywhere. Don't combine it with GitHub
+    access in one profile; Box Turtle refuses that.
   - Return large results in pages (`page` in, `next_page` out), never as one huge answer.
   - Turtles can call only the actions of extensions the person installed and granted: that is the host's list of
     requests on port 1032, and the host checks every call and argument. Don't add another way to reach the host.

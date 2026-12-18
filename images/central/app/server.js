@@ -589,6 +589,7 @@ const server = http.createServer(async (req, res) => {
       const keep = b.id && b.capabilities === undefined ? q.profGet.get(b.id) : null;
       const p = P.check(keep ? { ...b, capabilities: keep.capabilities } : b);
       if (!keep) await X.checkGrants(p.capabilities);
+      await X.checkOffline(p.capabilities, p.github_repos);
       refuseBackupRepo(p);
       if (p.model_conn && p.model_conn !== M.BUILTIN) M.checkSel({ conn: p.model_conn, model: p.model }, true);
       const now = Date.now();

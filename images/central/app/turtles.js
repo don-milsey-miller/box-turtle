@@ -517,7 +517,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const qd = queue.find((x) => x.turtle_id === tu.id);
     const vmState = vm ? vm.state : qd ? 'queued' : 'stopped';
     return { id: tu.id, name: tu.name, profile_id: tu.profile_id, profile_name: tu.profile_name, role: tu.role,
-      vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot, model_wait: vm.model_wait ? M.nameOf(vm.model_conn) : null } : null,
+      vm: vm ? { id: vm.id, state: vm.state, started: vm.started, idle_s: vm.idle_s, attached: vm.attached, mem_mb: vm.mem_mb, slot: vm.slot, internet: vm.internet !== false, model_wait: vm.model_wait ? M.nameOf(vm.model_conn) : null } : null,
       vm_state: vmState, queued: qd ? qd.reason : null, run: run ? { id: run.id, name: run.name, state: run.state } : null,
       task: task ? { id: task.id, title: task.title, state: task.state, report: task.report, wait_kind: task.wait_kind || null, created: task.created,
         started: task.started, finished: task.finished, active: ACTIVE.includes(task.state), run_id: task.run_id || null,

@@ -3,8 +3,8 @@
 # Base image pinned by digest (node:22-slim); update deliberately.
 FROM docker.io/library/node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 # fd and rg on the PATH so Pi never downloads them; socat for the token channel (vsock);
-# git + ca-certificates for GitHub over HTTPS
-RUN apt-get update && apt-get install -y --no-install-recommends ripgrep fd-find socat git ca-certificates curl \
+# git + ca-certificates for GitHub over HTTPS; iproute2 to raise loopback in a turtle without a network device (#94)
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep fd-find socat git ca-certificates curl iproute2 \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd && rm -rf /var/lib/apt/lists/*
 # GitHub CLI, pinned release, checksum from https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_checksums.txt
 ARG GH_VERSION=2.105.0

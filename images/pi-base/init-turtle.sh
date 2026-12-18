@@ -4,11 +4,14 @@
 #   bt_mode=interactive|job|probe|measure  bt_cred=inject|login  bt_tokens=1  bt_dns=<ip>  bt_rows/bt_cols
 #   bt_netcheck=<ip:port,...>  (self-test only) report whether each target accepts a TCP connection
 #   bt_model=1  the turtle's model uses an OpenAI-compatible connection: 127.0.0.1:11400 is bridged to vsock 1031
+#   bt_net=none  no network device (#94: a grant keeps it off the internet); bt_relay=1: chatgpt.com:443 is bridged
+#                to vsock 1033, the host's relay to ChatGPT and nowhere else
 # Disks (found by ext4 label): bt-work (/work: an instance's durable workspace, or a job's scratch disk),
 # bt-secrets (read-only seed: access token, prompts, GitHub token, inputs/). /agent and /tmp are RAM.
 # Host channels over vsock (CID 2): 1025 model token, 1026 GitHub token, 1027 shared files (bt-artifact),
 # 1028 task reports (bt-task), 1029 sign-in hand-back (sign-in VMs only), 1030 workflow messages (bt-message),
-# 1031 the model connection (the host's proxy; ADR 0033). The host answers only the ports it opened for this VM.
+# 1031 the model connection (the host's proxy; ADR 0033), 1032 granted actions of connected services (ADR 0034),
+# 1033 the ChatGPT relay of a turtle without internet (#94). The host answers only the ports it opened for this VM.
 # Clean stop: the host sends Ctrl+Alt+Del; this script stops Pi, unmounts /work and powers off.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /tmp
@@ -79,6 +82,16 @@ if [ "$(arg bt_tokens)" = 1 ]; then
   ) &
 fi
 
+# No internet (#94): there is no network device and no ip= configuration, so raise loopback here. ChatGPT, when it
+# is the model, is reached through the host's relay: chatgpt.com resolves to 127.0.0.1 (/etc/hosts, below).
+if [ "$(arg bt_net)" = none ]; then
+  ip link set lo up
+  if [ "$(arg bt_relay)" = 1 ]; then
+    socat TCP-LISTEN:443,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:2:1033 2>/dev/null &
+  fi
+  echo "BT: network: none (Box Turtle's channels only)$( [ "$(arg bt_relay)" = 1 ] && echo ', ChatGPT through the host')"
+fi
+
 # The model connection (ADR 0033): Pi's models.json points at 127.0.0.1:11400; the host forwards to the one server
 # this turtle may use and adds its API key there. Loopback is up: the kernel's ip= configuration raises it.
 if [ "$(arg bt_model)" = 1 ]; then
@@ -100,7 +113,11 @@ export GIT_CONFIG_GLOBAL=/agent/gitconfig GH_CONFIG_DIR=/agent/gh   # the root d
 dns=$(arg bt_dns)
 if [ -n "$dns" ]; then echo "nameserver $dns" > /tmp/resolv.conf; mount --bind /tmp/resolv.conf /etc/resolv.conf; fi
 # The image has no /etc/hosts entries (container runtimes add them at run time); without them `localhost` doesn't resolve
-printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n127.0.1.1\tturtle\n' > /tmp/hosts; mount --bind /tmp/hosts /etc/hosts
+printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n127.0.1.1\tturtle\n' > /tmp/hosts
+[ "$(arg bt_relay)" = 1 ] && printf '127.0.0.1\tchatgpt.com\n' >> /tmp/hosts
+mount --bind /tmp/hosts /etc/hosts
+# Without internet Pi's startup checks (version, model catalog) would only time out
+[ "$(arg bt_net)" = none ] && export PI_OFFLINE=1
 hostname turtle 2>/dev/null
 echo "BT: boot-done uptime=$(cut -d' ' -f1 /proc/uptime)s ip=$(awk '/32 host/{print f} {f=$2}' /proc/net/fib_trie | sort -u | grep -v '^127' | tr '\n' ' ')"
 

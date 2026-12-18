@@ -77,6 +77,8 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - Current task with steps so far; this turtle's activity.
 - Side: role (links to profile), turtle (running time, when it will stop, workspace use), shared files of its
   workflow, access (and that the main-branch rule is a guard), **Advanced** (VM id, memory, CPUs, slot, image, console log).
+- While it runs without internet (#94), the side card's facts say **Internet: No internet**, and that a permission it
+  holds keeps it off the internet, so it reaches only its model and your connected services, through Box Turtle.
 - **Model** (#44, ADR 0033), in the side card: the model it uses and where that comes from ("from its profile", "the
   default", "its own choice"). **Change model** offers "Use its profile's model (now: X)" first, then every model on
   every connection; it applies from the turtle's next task. The current task shows the model it started with, which
@@ -93,7 +95,9 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 - **Extensions** (#82, ADR 0034): under Connections, a tick box per installed guest tool ("a tool that runs inside the
   turtle") and per permission of each connected service, in the extension's own words. A ticked permission that
   declares limits shows a field per limit (a list as comma-separated words, a number, yes/no/any; empty means not
-  limited). A disabled extension says "(disabled: turtles get it once it is enabled)". A grant this computer can't
+  limited). A permission marked `no_internet` (#94) says "No internet: turtles granted this reach only Box Turtle
+  (their model and your connected services), so they can't also use GitHub"; saving it with GitHub repositories is
+  refused, saying why. A disabled extension says "(disabled: turtles get it once it is enabled)". A grant this computer can't
   show (the extension isn't installed, or no longer has that permission) stays ticked with "needs <extension>" and is
   kept unless unticked. The profile list's Access column names a profile's extensions, with "needs <extension>" or
   "(disabled)".

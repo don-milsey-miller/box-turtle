@@ -84,13 +84,18 @@ Every object in it is closed: a field this page doesn't name is refused. It neve
 | `files` | `{"path": "sha256:<64 hex>"}` for every file except `manifest.json`; plain relative paths |
 
 ### Permissions
-`{"id": "<id>.<name>", "text": "…", "params": {…}}`
+`{"id": "<id>.<name>", "text": "…", "params": {…}, "no_internet": true?}`
 - `<name>`: lowercase letters, digits and `_`. `text` (1–200 characters) is what the owner reads in the approval
   dialog: say plainly what a turtle could do with it.
 - `params` (optional) are **limits** a grant may set, each with a schema: `{"tags": {"type": "array", …}}`. A limit
   only ever restricts: a grant without it is unrestricted, a grant with it is narrower, and an empty list (`[]`)
   allows nothing. Your worker receives the grant's values and **must apply them on every call**.
 - Limits apply to calls only, not to triggers (a recheck carries no grant). See [Triggers](#triggers).
+- `no_internet: true` (optional) for a permission that gives turtles private data worth stealing, such as email: a
+  turtle granted it launches **without internet** (#94). It reaches only Box Turtle: its model (a model server
+  through Box Turtle's proxy, or ChatGPT through a relay to `chatgpt.com` only), its task and message channels and
+  the connected services it was granted. It can't fetch packages or use GitHub, and a profile can't combine it with
+  GitHub. An update that drops `no_internet` gives turtles more, so it asks for approval.
 
 ### Actions
 `{"id", "title", "description"?, "effect", "approval", "permission"?, "input", "output"}`
