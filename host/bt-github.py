@@ -716,6 +716,44 @@ def label_exists(repo, label):
     return _failure(code, data, h)
 
 
+def project_check(repo, milestone=None, label=None):
+    """Before a project trigger is turned on (ADR 0043): can the repository be read, does its scope exist (a milestone
+    by number, or a label), and can Box Turtle update its issues (the closing note is how dependents learn an issue is
+    done). Read only: the issue-update token is minted, never used.
+    Returns {status: ok|auth|rate|error, milestone: {exists, title, state} | None, label_exists, can_update_issues,
+    update_error}."""
+    if (milestone is None) == (label is None):
+        return {"status": "error", "error": "give a milestone or a label"}
+    if milestone is not None and (not isinstance(milestone, int) or isinstance(milestone, bool) or not 1 <= milestone <= 1000000):
+        return {"status": "error", "error": "bad milestone number"}
+    out = {"status": "ok", "milestone": None, "label_exists": None}
+    if label is not None:
+        r = label_exists(repo, label)
+        if r["status"] != "ok":
+            return r
+        out["label_exists"] = r["exists"]
+    else:
+        try:
+            tok = _poll_token(repo)
+            code, data, h = _get(f"/repos/{repo}/milestones/{milestone}", tok)
+        except GitHubError as e:
+            return _token_failure(e)
+        if code == 404:
+            out["milestone"] = {"exists": False}
+        elif code == 200 and isinstance(data, dict):
+            out["milestone"] = {"exists": True, "title": str(data.get("title") or "")[:200], "state": data.get("state")}
+        else:
+            return _failure(code, data, h)
+    try:
+        mint([repo], "issuenote")
+        out["can_update_issues"], out["update_error"] = True, None
+    except GitHubError as e:
+        if getattr(e, "network", False):
+            return {"status": "error", "error": str(e)}
+        out["can_update_issues"], out["update_error"] = False, str(e)[:300]
+    return out
+
+
 ISSUE_NOTE_MAX = 6000
 
 
