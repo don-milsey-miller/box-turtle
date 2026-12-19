@@ -2323,6 +2323,12 @@ class Supervisor:
             elif op == "github_issue_update":   # notes on the issue that started a run (#113): comment, label, close
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue_update, req.get("repo"), req.get("number"),
                                                                req.get("comment"), req.get("close", False), req.get("remove_label")))}
+            elif op == "github_branches_cleanup":   # after an approved merge (#120): delete the run's merged branches
+                brs = req.get("branches")
+                if not isinstance(brs, list) or not all(isinstance(x, str) and BRANCH_RE.match(x) for x in brs):
+                    resp = {"ok": False, "error": "bad branch names"}
+                else:
+                    resp = {"ok": True, **(await asyncio.to_thread(btgithub.branches_cleanup, req.get("repo"), req.get("merged"), brs))}
             elif op == "github_merge":   # only after the owner pressed Approve in the dashboard (ADR 0023)
                 resp = await self.github_merge(req)
             elif op == "github_manifest":

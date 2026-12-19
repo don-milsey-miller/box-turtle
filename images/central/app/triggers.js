@@ -119,6 +119,21 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     return [...out].sort();
   }
 
+  // The turtle steps of a workflow that can't read a repository (#117): a run from that repository's issue would stop at
+  // them to ask for access. Numbered as the dashboard numbers steps.
+  function stepsWithout(workflowId, repo) {
+    let w; try { w = W.get(workflowId); } catch { return []; }
+    const lc = String(repo || '').toLowerCase(), out = [];
+    w.steps.forEach((st, i) => {
+      if (st.kind === 'approval') return;
+      const tu = T.internals.t.get.get(st.turtle_id);
+      const prof = tu && q.profGet.get(tu.profile_id);
+      const repos = !prof ? [] : (st.repos && st.repos.length ? st.repos : P.reposOf(prof));
+      if (!repos.some((r) => r.toLowerCase() === lc)) out.push({ n: i + 1, title: st.title, turtle: tu ? tu.name : 'a deleted turtle', profile: prof ? prof.name : null });
+    });
+    return out;
+  }
+
   // The extension permissions a workflow's turtles have (each profile's grants, narrowed by its step)
   function workflowCaps(workflowId) {
     const w = W.get(workflowId);
@@ -591,6 +606,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     return { ...svc, id: t.id, workflow_id: t.workflow_id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, enabled: !!t.enabled,
       enabled_at: t.enabled_at, missed_at: t.missed_at, off_reason: t.off_reason,
       issue_updates: isSvc(t) ? false : t.issue_updates !== 0, label_missing: !isSvc(t) && t.kind === 'label' && !!t.label_missing,
+      steps_without_repo: isSvc(t) ? [] : stepsWithout(t.workflow_id, t.repo),
       health: !t.enabled ? 'off' : !p ? 'starting' : p.status || 'ok', health_note: p ? p.note : null,
       last_ok: p ? p.last_ok : null, next_poll: p ? p.next_poll : null };
   }
@@ -598,7 +614,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const all = () => s.all.all().map((t) => ({ ...view(t), workflow_name: wfName(t.workflow_id) }));
   const get = (id) => s.get.get(id);
 
-  return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, ofWorkflow, all, get, tick,
+  return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, stepsWithout, ofWorkflow, all, get, tick,
     sources, stopSource, svcReachable,
     docOf, parseDoc, restoreFor,
     reject, KINDS, POLL_MS };

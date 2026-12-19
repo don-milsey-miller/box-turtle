@@ -719,6 +719,53 @@ def label_exists(repo, label):
 ISSUE_NOTE_MAX = 6000
 
 
+BRANCHES_MAX = 20
+
+
+def branches_cleanup(repo, merged_sha, branches):
+    """After the owner approved and merged a run's pull request (#120): delete the run's branches whose every commit is
+    part of what was merged (compare merged...branch is identical or behind), never the default branch. A branch with
+    commits that weren't merged is kept. Done by the merger app, which can already write to the repository.
+    Returns {"deleted": [...], "kept": [{"branch", "why"}], "gone": [...]}."""
+    if not isinstance(merged_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", merged_sha):
+        raise GitHubError("give the full 40-character commit SHA that was merged")
+    if not isinstance(branches, list) or not all(isinstance(b, str) for b in branches) or len(branches) > BRANCHES_MAX:
+        raise GitHubError(f"give at most {BRANCHES_MAX} branch names")
+    tok = _merger_token(repo, "merge")
+    out = {"deleted": [], "kept": [], "gone": []}
+    try:
+        default = _api("GET", f"/repos/{repo}", f"token {tok}").get("default_branch")
+        for br in dict.fromkeys(branches):
+            if br == default:
+                continue
+            q = urllib.parse.quote(br, safe="")
+            try:
+                cmp = _api("GET", f"/repos/{repo}/compare/{merged_sha}...{q}", f"token {tok}")
+            except GitHubError as e:
+                if getattr(e, "http", None) == 404:
+                    out["gone"].append(br)
+                    continue
+                out["kept"].append({"branch": br, "why": f"GitHub: {e}"})
+                continue
+            if cmp.get("status") not in ("identical", "behind"):
+                out["kept"].append({"branch": br, "why": f"has {cmp.get('ahead_by', 'some')} commit(s) that weren't merged"})
+                continue
+            try:
+                _api("DELETE", f"/repos/{repo}/git/refs/heads/{q}", f"token {tok}")
+                out["deleted"].append(br)
+            except GitHubError as e:
+                if getattr(e, "http", None) in (404, 422) and "not exist" in str(e).lower():
+                    out["gone"].append(br)
+                else:
+                    out["kept"].append({"branch": br, "why": f"GitHub refused: {e}"})
+        return out
+    finally:
+        try:
+            revoke(tok)
+        except GitHubError:
+            pass
+
+
 def issue_update(repo, number, comment=None, close=False, remove_label=None):
     """Keep the issue that started a run up to date (#113): add a comment, remove the trigger's label, close it as
     completed. Each part is tried on its own; the answer says which worked. Never reopens or edits anything else."""
