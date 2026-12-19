@@ -56,7 +56,7 @@ on Box Turtle for isolation.** Give turtles only tasks, files and repositories y
 - **Linux only** for now. Reference platform: **Rocky Linux 10** (or another RHEL 10-compatible distribution) with
   SELinux enforcing.
 - Minimum hardware (what Box Turtle is designed and tested against): 8 GB RAM, 64-bit x86-64-v3 CPU with
-  hardware virtualization, 60 GB free disk (each turtle workspace reserves 10 GB), integrated graphics.
+  hardware virtualization, 60 GB free disk (a running turtle's workspace can grow to 10 GB), integrated graphics.
 - **KVM** available to your user (`/dev/kvm`). Box Turtle runs directly on the host: it doesn't support running
   inside another virtual machine (nested virtualization).
 - **One `sudo` step during setup** to create the network devices turtles use. Everyday use needs no root.

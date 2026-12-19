@@ -7,7 +7,7 @@ done, and re-running it is also how you update.
 - **Rocky Linux 10** (or another RHEL 10-compatible distribution), SELinux enforcing, installed directly on the
   computer (not inside a virtual machine).
 - **Hardware virtualization** turned on in the firmware settings (Intel VT-x or AMD-V), so `/dev/kvm` exists.
-- 8 GB RAM, a 64-bit x86-64-v3 CPU, **60 GB free disk** (each turtle workspace reserves 10 GB).
+- 8 GB RAM, a 64-bit x86-64-v3 CPU, **60 GB free disk** (a running turtle's workspace can grow to 10 GB).
 - An account with `sudo`, used **once** for the system step.
 - A ChatGPT subscription for the model, and a GitHub account.
 

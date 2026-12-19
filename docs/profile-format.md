@@ -93,7 +93,8 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 Box Turtle assembles the turtle's instructions (added to Pi's own system prompt) from `name`, `role`,
 `responsibilities`, `instructions` and `info_sources`, followed by fixed **Box Turtle rules**: each task starts with
 a fresh conversation, where the workspace and shared files are, never push to or merge into main (hand code off the
-way the step says: a pull request, or a pushed branch for a later step to combine), message other turtles only when
+way the step says: a pull request, or a pushed branch for a later step to combine; in a workflow, the step's
+instructions about hand-off come before the profile's), message other turtles only when
 they need to act or know something (no thanks or acknowledgements), and ask the person only for access, passwords,
 approvals or decisions. Don't repeat those rules in a profile.
 
@@ -118,6 +119,8 @@ capabilities.
 - One job. If it needs two jobs, make two profiles.
 - Say where information lives instead of relying on memory: each task starts fresh.
 - Prefer `read` GitHub access unless the role must push branches and open pull requests.
+- Don't fix how code is handed off ("always open a pull request"): a profile used in workflows hands off the way each
+  step says. Write "hand off the way your step says" instead.
 - Leave `model` empty unless the role needs a specific one. If it does, name the model server as the person named
   it on their Connections page; don't guess one.
 - Never put secrets in a profile or its files.

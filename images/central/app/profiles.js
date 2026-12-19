@@ -262,7 +262,9 @@ ${stepsLine(wf)}
 - Code reaches main only through a pull request the person approves. Hand off code the way your step's instructions
   say: if they say to open a pull request, push your branch, open one into main and hand off its exact commit; if
   they say to hand off your branch (a later step combines it), push it and hand off its exact commit without opening
-  a pull request. If they say neither, open a pull request. At the end of the run the person approves and Box Turtle
+  a pull request. If they say neither, open a pull request. Your step's instructions about what to hand off, and
+  whether to open a pull request, come before your profile's general instructions: the step was written for this run,
+  so follow it without asking. At the end of the run the person approves and Box Turtle
   merges exactly the commit that was tested; any later push means it has to be tested again.${wf.rework ? `
 - ${wf.rework}` : ''}
 `;
