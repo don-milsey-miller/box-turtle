@@ -618,7 +618,11 @@ def _issue_view(i):
             "body_truncated": len(body) > ISSUE_BODY_MAX, "url": i.get("html_url"), "state": i.get("state"),
             "labels": [x.get("name") for x in i.get("labels") or [] if isinstance(x, dict)],
             "author": (i.get("user") or {}).get("login"), "author_type": (i.get("user") or {}).get("type"),
-            "author_association": i.get("author_association"), "is_pr": "pull_request" in i, "created_at": i.get("created_at")}
+            "author_association": i.get("author_association"), "is_pr": "pull_request" in i, "created_at": i.get("created_at"),
+            # project triggers (ADR 0043): its milestone, state reason, sub-issues and blocker count
+            "milestone": (i.get("milestone") or {}).get("number"), "state_reason": i.get("state_reason"),
+            "sub_issues": int((i.get("sub_issues_summary") or {}).get("total") or 0),
+            "blocked_by_total": int((i.get("issue_dependencies_summary") or {}).get("total_blocked_by") or 0)}
 
 
 def _ts(s):
@@ -682,8 +686,10 @@ def poll(repo, what, etag=None, since_id=None, since_time=None):
             "items": items, "complete": complete}
 
 
-def issue(repo, number):
-    """One issue as it is now (the check when an automatic run reaches the front of the line).
+def issue(repo, number, blockers=False):
+    """One issue as it is now (the check when an automatic run reaches the front of the line). blockers: also its
+    blocked_by list (a project's issue, ADR 0043 #130), each blocker with repository, state and reason, or
+    blocked_by_error when it can't be read.
     Returns {status: ok|gone|auth|rate|error, issue}."""
     if not isinstance(number, int) or isinstance(number, bool) or number < 1:
         return {"status": "error", "error": "bad issue number"}
@@ -696,7 +702,23 @@ def issue(repo, number):
         return {"status": "gone"}
     if code != 200 or not isinstance(data, dict):
         return _failure(code, data, h)
-    return {"status": "ok", "issue": _issue_view(data)}
+    view = _issue_view(data)
+    if blockers:
+        view["blocked_by"] = []
+        if view["blocked_by_total"] > 0:
+            try:
+                code, bl, h = _get(f"/repos/{repo}/issues/{number}/dependencies/blocked_by?per_page=100", tok)
+            except GitHubError as e:
+                return _token_failure(e)
+            if code == 200 and isinstance(bl, list):
+                view["blocked_by"] = [{"repo": _repo_of(b.get("repository_url")), "number": b.get("number"), "state": b.get("state"),
+                                       "state_reason": b.get("state_reason")} for b in bl if isinstance(b, dict) and isinstance(b.get("number"), int)]
+            else:
+                f = _failure(code, bl, h)
+                if f["status"] == "rate":
+                    return f
+                view["blocked_by"], view["blocked_by_error"] = None, f["error"]
+    return {"status": "ok", "issue": view}
 
 
 def label_exists(repo, label):

@@ -28,6 +28,7 @@ function issueLink(i) {
 function startedBy(i) {
   if (!i) return '';
   if (i.source) return `the ${esc(i.source_title)} event <b>${esc(i.title)}</b>${i.occurred_at ? ` (${esc(new Date(i.occurred_at).toLocaleString())})` : ''}`;
+  if (i.kind === 'project') return `issue ${issueLink(i)}, the next ready issue of the project in ${i.milestone ? `milestone <b>${esc(i.milestone_title || `#${i.milestone}`)}</b>` : `label <b>${esc(i.label)}</b>`}`;
   return `${i.kind === 'label' ? `the label <b>${esc(i.label)}</b> on issue` : 'the new issue'} ${issueLink(i)}${i.by ? ` (by ${esc(i.by)})` : ''}`;
 }
 let workflows = { workflows: [], runs: [] };
@@ -214,15 +215,16 @@ function trigStatus(t) {
   if (t.missed_at) return ['May have missed events', 'warn', t.source && t.source !== 'github'
     ? `On ${when(t.missed_at)} ${t.source_title || t.source} dropped events before Box Turtle read them.`
     : `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
-  // A project's backlog is read (#129); starting its issues comes with admission (#130)
+  // A project's backlog is read (#129) and its next ready issue goes in line, one at a time (#130)
   if (t.kind === 'project') {
-    const notYet = "Project triggers don't start runs yet in this version.";
-    if (t.health === 'starting' || !(t.project && t.project.read) && t.health === 'ok') return ['Reading', 'ok', `Reading the project's issues for the first time. ${notYet}`];
+    if (t.health === 'starting' || !(t.project && t.project.read) && t.health === 'ok') return ['Reading', 'ok', "Reading the project's issues for the first time."];
     if (t.health === 'incomplete') return ['Too many issues', 'warn', 'The project has more than 1,000 issues, more than one read covers, so none of them starts. Narrow it to a smaller milestone or label.'];
     if (t.health === 'ok') {
-      const k = t.project.counts || {};
-      const parts = [`${k.ready || 0} ready`, `${k.blocked || 0} blocked`, k.unknown ? `${k.unknown} unknown` : '', `${k.done || 0} done`].filter(Boolean).join(', ');
-      return ['Reading', 'ok', `Checked ${ago(t.last_ok)}: ${parts}. ${notYet}`];
+      const k = t.project.counts || {}, cur = t.project.current;
+      const parts = [`${k.ready || 0} ready`, `${k.blocked || 0} blocked`, k.unknown ? `${k.unknown} unknown` : '', k.held ? `${k.held} held` : '', `${k.done || 0} done`].filter(Boolean).join(', ');
+      const now = cur ? `Issue #${cur.number} is ${cur.state === 'queued' ? 'in line' : cur.state === 'approval' ? 'waiting for your approval' : cur.state === 'paused' ? 'paused, waiting for you' : 'running'}. `
+        : !k.ready ? (k.blocked || k.unknown || k.held ? 'Nothing can start: every open issue waits for something. ' : 'Nothing left to start. ') : '';
+      return [cur ? 'Working' : 'Watching', 'ok', `${now}Checked ${ago(t.last_ok)}: ${parts}.`];
     }
   }
   if (t.health === 'auth') return ['Action required', 'bad', `${t.health_note || 'GitHub refused access.'} Checked again every 15 minutes.`];
@@ -1443,7 +1445,7 @@ async function refreshRun() {
     + (r.state === 'waiting' && r.note ? `<section class="card"><p>${esc(r.note)}. The run starts by itself when all its turtles are free.</p></section>` : '')
     + (r.state === 'queued' ? `<section class="card"><p>${esc(r.note || 'In line for automatic runs.')}</p><p class="hint">Automatic runs go one at a time, first in, first out. When this one reaches the front, Box Turtle checks ${r.issue && r.issue.source
       ? `with ${esc(r.issue.source_title)} that the event still counts, and that a turtle still has the permission its trigger needs, and skips it if not`
-      : `the issue again and skips it if it was closed${r.issue && r.issue.kind === 'label' ? ' or the label was removed' : ''}`}.</p></section>` : '')
+      : `the issue again and skips it if it was closed${r.issue && r.issue.kind === 'label' ? ' or the label was removed' : r.issue && r.issue.kind === 'project' ? ', left the project or is no longer ready' : ''}`}.</p></section>` : '')
     + blocked.map((st) => st.task.wait_kind === 'model' ? modelWaitHtml(st.turtle_name, st.task, true)
       : st.task.wait_kind === 'unreported' ? unreportedHtml(st.turtle_name, { ...st.task, run_id: r.id, title: st.title })
       : `<section class="card attention"><h2>${esc(st.turtle_name)} needs you</h2><p>${esc(st.task.report)}</p>

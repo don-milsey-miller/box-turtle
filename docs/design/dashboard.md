@@ -233,12 +233,15 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   date** (on by default): Box Turtle comments on the issue when the run starts, needs you (an approval, or a step that
   has waited 3 minutes for an answer) and ends, closes the issue when the run merges its code, and removes the
   trigger's label when the run ends.
-- **Project triggers** (#127, ADR 0043; configuration and reading so far): in the list a project reads "Project: issues in
+- **Project triggers** (#127, ADR 0043; configuration, reading and starting issues so far): in the list a project reads "Project: issues in
   milestone **Download queue v2** on owner/app, in dependency order" (or "in label **…**"), with the On/Off switch and
   **Remove** but no **Edit**: until the dashboard part (#132) it is added and changed through the API. While on it
-  says **Reading**, "Checked 1 min ago: 1 ready, 1 blocked, 1 done. Project triggers don't start runs yet in this
-  version." (**Too many issues** past 1,000; read failures as other triggers: **Action required**, **Retrying**,
-  **Waiting for GitHub**). Turning it on says that issues already in the
+  says **Working**, "Issue #2 is in line. Checked 1 min ago: 1 ready, 1 blocked, 1 done." (or running, waiting for
+  your approval, paused), **Watching** with "Nothing can start: every open issue waits for something." or "Nothing
+  left to start.", **Reading** before the first read, **Too many issues** past 1,000, and read failures as other
+  triggers (**Action required**, **Retrying**, **Waiting for GitHub**). A project's run says on the run page that it
+  was started by "issue #2, the next ready issue of the project in milestone …", and that the front of the line
+  skips it if it was closed, left the project or is no longer ready. Turning it on says that issues already in the
   project count. After any trigger's switch, keyboard focus stays on that switch.
 - **Triggers from connected services** (#81, ADR 0034 §7): the dialog starts with **Where events come from**:
   GitHub (when a turtle reaches a repository) and each enabled service with a trigger this workflow's turtles have

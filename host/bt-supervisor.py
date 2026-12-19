@@ -2347,7 +2347,7 @@ class Supervisor:
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.poll, req.get("repo"), req.get("what"), req.get("etag"),
                                                                req.get("since_id"), req.get("since_time")))}
             elif op == "github_issue":   # the check when an automatic run reaches the front of the line
-                resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue, req.get("repo"), req.get("number")))}
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue, req.get("repo"), req.get("number"), req.get("blockers") is True))}
             elif op == "github_label":   # does a trigger's label exist (#102); read only
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.label_exists, req.get("repo"), req.get("label")))}
             elif op == "github_project_check":   # before a project trigger turns on (ADR 0043); read only

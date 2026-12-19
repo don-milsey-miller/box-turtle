@@ -13,8 +13,8 @@
 //   trigger's permission in one of the workflow's turtles; a trigger never grants anything. GitHub's code is unchanged.
 // - Project triggers (#127, dev ADR 0043) run a backlog: a repository's milestone or label, issues in dependency order.
 //   #128 is their configuration: one per repository, issue updates always on, no baseline (turning one on approves the
-//   scope). #129: one that is on reads its backlog (projects.js) and says what is ready; until admission (#130) it
-//   starts nothing.
+//   scope). #129: one that is on reads its backlog (projects.js) and says what is ready. #130: it puts its next ready
+//   issue in the automatic line, one at a time; an issue whose run ended without a merge is held.
 'use strict';
 const crypto = require('node:crypto');
 
@@ -96,7 +96,20 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       VALUES (?, 'events', ?, ?, 'ok', ?, ?) ON CONFLICT (repo, what) DO NOTHING`),
   };
 
-  const PJ = require('./projects.js')({ db, sup, ev });   // #129: a project's backlog and what is ready
+  // #130: a project's runs. Held: an issue whose last project run ended (not skipped before it began) stays out until a
+  // person retries it (#131); a merged one is closed on GitHub, so it is done anyway.
+  const runQ = {
+    ofTrigger: db.prepare("SELECT id, name, state, note, event_key, finished, gate, created FROM wf_runs WHERE trigger_id = ? ORDER BY created"),
+  };
+  const ACTIVE_RUN = ['queued', 'waiting', 'running', 'paused', 'approval'];
+  const numOf = (key) => Number(String(key || '').split('#').pop());
+  const STALE_SKIP = 'Skipped: not ready any more: ';
+  function held(t) {
+    const last = new Map();
+    for (const r of runQ.ofTrigger.all(t.id)) if (r.state === 'done' || r.state === 'cancelled') last.set(numOf(r.event_key), r);
+    return [...last.entries()].filter(([, r]) => !/^Skipped: /.test(r.note || '')).map(([n]) => n);
+  }
+  const PJ = require('./projects.js')({ db, sup, ev, held });   // #129: a project's backlog and what is ready
   class TriggerError extends T.TurtleError {}
   const rid = () => 'g-' + crypto.randomBytes(4).toString('hex');
   // Installed extensions as the host reports them, kept a few seconds (the host asks systemd about each worker)
@@ -424,6 +437,66 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     return { ok: true };
   }
 
+  // ---------- admission (#130) ----------
+  // The facts readiness() reads, from the host's view of one issue (github_issue with blockers)
+  const factsOf = (i) => ({ number: i.number, title: i.title, url: i.url, state: i.state, state_reason: i.state_reason || null,
+    author: i.author, author_type: i.author_type, author_association: i.author_association, is_pr: !!i.is_pr,
+    sub_issues: i.sub_issues || 0, blocked_by_total: i.blocked_by_total || 0, blocked_by: i.blocked_by === undefined ? [] : i.blocked_by,
+    ...(i.blocked_by_error ? { blocked_by_error: i.blocked_by_error } : {}) });
+  // Is this issue, as GitHub has it now, still in the project and ready? null when it is, or why not. The issue's own
+  // run (queued, at the front) doesn't hold it.
+  function verify(t, issue) {
+    if (t.milestone ? issue.milestone !== t.milestone : !(issue.labels || []).some((l) => String(l).toLowerCase() === String(t.label).toLowerCase())) {
+      return `issue #${issue.number} is no longer in the project (${t.milestone ? 'its milestone changed' : `the label "${t.label}" was removed`})`;
+    }
+    const it = PJ.readiness(t.repo, [factsOf(issue)], { held: held(t) }).items[0];
+    if (!it) return `issue #${issue.number} is a pull request`;
+    if (it.state === 'ready') return null;
+    return `issue #${issue.number} is ${it.state === 'done' ? 'done' : it.state === 'closed' ? 'closed' : it.state.replace('_', ' ')}${it.reasons.length ? ` (${it.reasons.join('; ')})` : ''}`;
+  }
+  W.setProjectCheck((run, issue) => {
+    const t = s.get.get(run.trigger_id);
+    if (!t || !isProject(t)) return 'its project trigger was removed';
+    if (!t.enabled) return 'its project trigger was turned off';
+    const why = verify(t, issue);
+    if (why) setTimeout(() => PJ.read(t, true).catch(() => {}), 0);   // the last read was wrong about it: read again now
+    return why;
+  });
+  // Issues GitHub said weren't ready after all, not tried again until the project has been read again
+  const notNow = new Map();   // trigger id -> Map(number -> last_ok of the read it was chosen from)
+  const waitSaid = new Map();   // trigger id -> the last "can't queue" reason said in Activity
+  // One project's turn: when none of its issues is in line or going, the lowest-numbered ready issue goes in line.
+  async function admit(t) {
+    const st = PJ.status(t);
+    if (!st || !st.read || st.complete === false || !st.ready.length) return { none: true };
+    const runs = runQ.ofTrigger.all(t.id);
+    if (runs.some((r) => ACTIVE_RUN.includes(r.state))) return { busy: true };
+    // A run skipped at the front because it wasn't ready: wait for a read newer than that skip
+    const skippedAt = new Map();
+    for (const r of runs) if ((r.note || '').startsWith(STALE_SKIP)) skippedAt.set(numOf(r.event_key), r.finished || 0);
+    const nn = notNow.get(t.id) || new Map();
+    for (const n of st.ready) {
+      if ((skippedAt.get(n) || 0) >= (st.last_ok || 0)) continue;
+      if (nn.has(n) && nn.get(n) >= (st.last_ok || 0)) continue;
+      const out = await W.enqueueProject(t, n, (issue) => verify(t, issue));
+      if (out.ok) { nn.delete(n); notNow.set(t.id, nn); waitSaid.delete(t.id); return { queued: n, run: out.run }; }
+      if (out.busy) continue;   // another run has it: the next ready issue
+      if (out.stale) { nn.set(n, st.last_ok || 0); notNow.set(t.id, nn); PJ.read(t, true).catch(() => {}); continue; }
+      const why = out.full ? `${out.limit} automatic runs are already waiting in line` : out.wait;
+      if (waitSaid.get(t.id) !== why) {
+        waitSaid.set(t.id, why);
+        ev('workflow', `The project ${label(t)} can't put issue #${n} in line yet: ${why}. It tries again in a moment.`, { level: out.full ? 'info' : 'attention', ref: `trigger:${t.id}` });
+      }
+      return { waiting: why };
+    }
+    return { none: true };
+  }
+  // The project's issue in line or going now, for the trigger's view
+  function current(t) {
+    const r = runQ.ofTrigger.all(t.id).filter((x) => ACTIVE_RUN.includes(x.state)).pop();
+    return r ? { number: numOf(r.event_key), run: r.id, state: r.state } : null;
+  }
+
   function disable(id, reason = null) {
     const t = s.get.get(id);
     if (!t) throw new TriggerError('No such trigger.', 404);
@@ -524,7 +597,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
         let ok = false;
         try { ok = allowedRepos(t.workflow_id).includes(t.repo); } catch { ok = false; }
         if (!ok) { disable(t.id, `the workflow's turtles can no longer reach ${t.repo}`); continue; }
-        if (isProject(t)) { await PJ.read(t); continue; }   // its backlog, when a read is due (projects.js); never events
+        if (isProject(t)) {   // its backlog, when a read is due (projects.js), then its next ready issue in line; never events
+          await PJ.read(t);
+          const fresh = s.get.get(t.id);
+          if (fresh && fresh.enabled) { try { await admit(fresh); } catch (e) { console.log(`BT-MGMT: project ${t.id}: ${e.message}`); } }
+          continue;
+        }
         const k = `${t.repo} ${KINDS[t.kind]}`;
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k).push(t);
@@ -698,7 +776,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       health: !t.enabled ? 'off' : pj ? (pj.status === 'ok' && pj.complete === false ? 'incomplete' : pj.status || 'starting') : !p ? 'starting' : p.status || 'ok',
       health_note: pj ? pj.note : p ? p.note : null,
       last_ok: pj ? pj.last_ok : p ? p.last_ok : null, next_poll: pj ? pj.next_read : p ? p.next_poll : null,
-      ...(pj ? { project: { counts: pj.counts, ready: pj.ready, read: pj.read } } : {}) };
+      ...(pj ? { project: { counts: pj.counts, ready: pj.ready, read: pj.read, current: current(t) } } : {}) };
   }
   const ofWorkflow = (workflowId) => s.ofWf.all(workflowId).map(view);
   const all = () => s.all.all().map((t) => ({ ...view(t), workflow_name: wfName(t.workflow_id) }));
@@ -707,11 +785,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   function project(id) {
     const t = s.get.get(id);
     if (!isProject(t)) throw new TriggerError('No such project trigger.', 404);
-    return { id, workflow_id: t.workflow_id, repo: t.repo, enabled: !!t.enabled, ...(PJ.status(t) || { status: t.enabled ? 'starting' : 'off', read: false, items: [], ready: [], counts: null }) };
+    return { id, workflow_id: t.workflow_id, repo: t.repo, enabled: !!t.enabled, current: current(t),
+      ...(PJ.status(t) || { status: t.enabled ? 'starting' : 'off', read: false, items: [], ready: [], counts: null }) };
   }
 
   return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, stepsWithout, ofWorkflow, all, get, tick,
     sources, stopSource, svcReachable,
-    docOf, parseDoc, restoreFor, project, PJ,
+    docOf, parseDoc, restoreFor, project, PJ, admit, held,
     reject, KINDS, PROJECT, POLL_MS };
 };
