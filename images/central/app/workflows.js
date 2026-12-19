@@ -58,7 +58,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   // #25 (ADR 0030): automatic runs. source 'trigger' or 'manual'; issue: what started it (repo, number, title, url, label)
   // ADR 0031: progress per step (waiting, active, approval, done, failed) and what each finished step handed on
   const runCols = db.prepare('PRAGMA table_info(wf_runs)').all().map((c) => c.name);
-  for (const col of ["source TEXT DEFAULT 'manual'", 'trigger_id TEXT', 'event_key TEXT', 'issue TEXT', 'progress TEXT']) {
+  // asked (#121): the steps whose wait for the person was already said on the run's issue, so it is said once a step
+  for (const col of ["source TEXT DEFAULT 'manual'", 'trigger_id TEXT', 'event_key TEXT', 'issue TEXT', 'progress TEXT', 'asked TEXT']) {
     if (!runCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE wf_runs ADD COLUMN ${col}`);
   }
 
@@ -907,7 +908,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       c.merged = { number: m.number, url: m.url, sha: m.sha, method: m.method, base: pr.base, time: Date.now() };
       save();
     }
-    const fresh = s.runGet.get(run.id), extra = n ? `. ${n}` : '';
+    const tidy = await tidyBranches(run, code);
+    const fresh = s.runGet.get(run.id), extra = (n ? `. ${n}` : '') + tidy;
     if (code.length === 1) {
       const c = code[0], mm = c.merged;
       if (mm.outside) {
@@ -919,6 +921,27 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     }
     await finish(fresh, 'done', `You approved; ${code.map((c) => `pull request #${c.merged.number} (${c.repo} ${c.branch}, ${c.commit.slice(0, 10)}) ${c.merged.outside ? 'was already merged' : 'merged'}`).join('; ')}${extra}`, code[0].merged.url);
     return { ok: true, merged: code.map((c) => c.merged.number) };
+  }
+  // After the run's code is merged (#120): its branches whose every commit is part of what was merged go (the merged
+  // branch and those its steps handed off, which were combined into it); any other branch is kept and named. Never
+  // fails the approval: GitHub not answering only means the branches stay.
+  async function tidyBranches(run, code) {
+    const words = [];
+    for (const c of code.filter((x) => x.merged && !x.merged.outside)) {
+      const brs = [c.branch];
+      for (const k of s.tasksOfRun.all(run.id)) {
+        let h; try { h = JSON.parse(k.handoff || 'null'); } catch { h = null; }
+        if (h && h.repo === c.repo && h.branch) brs.push(h.branch);
+      }
+      const uniq = [...new Set(brs)].slice(0, 20);
+      try {
+        const r = await sup({ op: 'github_branches_cleanup', repo: c.repo, merged: c.commit, branches: uniq }, 60000);
+        if (!r || !r.ok) { words.push(`branches kept (${(r && r.error) || "GitHub didn't answer"})`); continue; }
+        if (r.deleted.length) words.push(`deleted the merged branch${r.deleted.length > 1 ? 'es' : ''} ${r.deleted.join(', ')}`);
+        if (r.kept.length) words.push(`kept ${r.kept.map((x) => `${x.branch} (${x.why})`).join(', ')}`);
+      } catch (e) { words.push(`branches kept (${e.message || e})`); }
+    }
+    return words.length ? `. ${words.join('; ')}` : '';
   }
   // Send back: to a turtle step before the gate, with your note; no round counted. At a step, by default the step whose
   // code (else hand-off) it is; at the end, the step that handed off the code (choose one when there are several).
@@ -1046,6 +1069,28 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return i;
   }
   const NOTE_HEAD = '**Box Turtle**';
+  // A step that has waited for the person for 3 minutes is said once on the run's issue (#121); never the question
+  // itself, which can describe the private workspace. When it started waiting is kept here: a restart starts over.
+  const ASK_NOTE_AFTER_MS = 3 * 60 * 1000;
+  const blockedSince = new Map();
+  let setAsked = null;
+  function noteWaits(run) {
+    if (!issueOf(run)) return;
+    let asked; try { asked = JSON.parse(run.asked || '[]'); } catch { asked = []; }
+    const steps = stepsOf(run), now = Date.now();
+    for (const k of s.tasksOfRun.all(run.id)) {
+      if (k.state !== 'blocked') { blockedSince.delete(k.id); continue; }
+      if (!blockedSince.has(k.id)) blockedSince.set(k.id, now);
+      if (now - blockedSince.get(k.id) < ASK_NOTE_AFTER_MS || asked.includes(k.step_key)) continue;
+      const i = steps.findIndex((x) => x.key === k.step_key);
+      if (i < 0) continue;
+      asked.push(k.step_key);
+      setAsked = setAsked || db.prepare('UPDATE wf_runs SET asked = ? WHERE id = ?');
+      setAsked.run(JSON.stringify(asked), run.id);
+      run.asked = JSON.stringify(asked);
+      issueNote(run, `${k.wait_kind ? 'waiting for the person' : "waiting for the person's answer"} at step ${i + 1} (${steps[i].title}).`);
+    }
+  }
   function issueNote(run, text, { close = false, removeLabel = false } = {}) {
     const i = issueOf(run);
     if (!i) return;
@@ -1196,6 +1241,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   // step not yet done can send work back to; a turtle whose terminal is open in a browser. A stopped turtle starts
   // again in its own conversation if a step, a send-back or a message comes for it later.
   const RELEASE_AFTER_MS = 2 * 60 * 1000;
+  const released = new Set();   // VMs this run stopped itself: their end needs no second Activity line (#119)
+  function wasReleased(vmId) { return released.delete(vmId); }
   async function releaseFinished() {
     const runs = s.runsLive.all().filter((r) => r.state !== 'paused');
     if (!runs.length) return;
@@ -1219,6 +1266,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
         const name = turtleName(m.turtle_id);
         console.log(`BT-MGMT: stopping ${name}: its part of ${run.name} is done`);
         ev('turtle', `Stopped ${name}: its part of ${run.name} is done, so its memory goes back to other work. It starts again by itself if the run needs it.`, { turtle_id: m.turtle_id });
+        released.add(vm.id);
         await sup({ op: 'stop', id: vm.id });
       }
     }
@@ -1232,6 +1280,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     try { await advanceAuto(); } catch (e) { console.log(`BT-MGMT: automatic runs: ${e.message}`); }
     await deliverMessages();
     try { await releaseFinished(); } catch (e) { console.log(`BT-MGMT: releasing finished turtles: ${e.message}`); }
+    for (const run of s.runsLive.all()) { try { noteWaits(run); } catch (e) { console.log(`BT-MGMT: issue note for ${run.id}: ${e.message}`); } }
   }
 
   // ---------- automatic runs (#25, ADR 0030) ----------
@@ -1537,7 +1586,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
 
   const needsYouById = (id) => { const r = s.runGet.get(id); return !!r && needsYou(r); };
   const runExists = (id) => !!s.runGet.get(id);
-  return { WorkflowError, needsYouById, runExists, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  return { WorkflowError, needsYouById, runExists, wasReleased, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     enqueueAuto, advanceAuto, pauseAuto, automation, AUTO_MAX,
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
     collectMessages, tick, cleanup, stepsOf, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS, MAX_PARALLEL: G.MAX_PARALLEL };

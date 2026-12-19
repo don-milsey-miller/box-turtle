@@ -192,7 +192,9 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   **Needs you**, **Stopped: needs you**), then its name and turtle. Working steps are outlined and gently pulsing
   (no pulse with reduced motion), a step waiting for you is amber, a stopped step red. Selecting a box (each is a
   button) shows that step beside the canvas: state, turtle, what it comes after, send-backs used, messages sent and
-  received, **Open terminal**, its report or question, its hand-off, and what it was asked to do. The selection follows
+  received, **Open terminal**, its report or question, its hand-off, **Previous reports** (earlier rounds of the step,
+  folded) and what it was asked to do. **Steps so far** shows every report; one longer than 3 lines shows its start
+  with "…" and **Show all**, except a send-back reason, which starts open. The selection follows
   the work: the step that needs you, else one that is working, else the last one that finished, moving on as the run
   does; once you pick a step yourself your choice is kept while the page refreshes. While the run waits for its own
   final approval, a **Needs you** box for it ("Approve and merge", "You approve the run") follows the last steps and
@@ -222,13 +224,15 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   required**; **Retrying**; **Waiting for GitHub** at a rate limit; **May have missed events**, with Dismiss), an
   On/Off switch (one switch that says On or Off; no separate badge), **Edit** and **Remove**. A label the
   repository doesn't have is said in red with a link to its labels page ("nothing can start this"). A GitHub trigger
-  says when it keeps the issue up to date. **+ Trigger** opens a dialog: repository (only those the workflow's
+  says when it keeps the issue up to date. A step whose turtle can't read the trigger's repository is named, with what
+  to do ("give the Planner profile read access", linking to Profiles). **+ Trigger** opens a dialog: repository (only those the workflow's
   turtles can reach), what starts a run (a label is added to an issue / a new issue is opened), the label, the goal,
   and a preview of what the turtles get (the goal, then the issue, its text marked as written by someone else). The
   dialog says: only people start runs (labels added by apps and issues from people outside the repository don't
   count), and turning it on starts from now (nothing that already happened starts a run). **Keep the issue up to
-  date** (on by default): Box Turtle comments on the issue when the run starts, needs you and ends, closes the issue
-  when the run merges its code, and removes the trigger's label when the run ends.
+  date** (on by default): Box Turtle comments on the issue when the run starts, needs you (an approval, or a step that
+  has waited 3 minutes for an answer) and ends, closes the issue when the run merges its code, and removes the
+  trigger's label when the run ends.
 - **Triggers from connected services** (#81, ADR 0034 §7): the dialog starts with **Where events come from**:
   GitHub (when a turtle reaches a repository) and each enabled service with a trigger this workflow's turtles have
   the permission for. A service shows **What starts a run** (its triggers this workflow can reach; the permission it

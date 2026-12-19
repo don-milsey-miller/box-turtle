@@ -161,9 +161,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   limits, and a turtle asks you if the issue asks for anything else. A label trigger says when the repository has no
   such label (checked when it is saved or turned on, then every 5 minutes until it exists). **Keeping the issue up to
   date** (on by default, per trigger): Box Turtle comments on the issue when the run starts, when it waits for your
-  approval or is paused, and when it ends; at the end it removes the trigger's label (adding it again starts a new
+  approval or is paused, once per step when a step has waited 3 minutes for your answer (never the question itself),
+  and when it ends; at the end it removes the trigger's label (adding it again starts a new
   run), and a run that merged its pull request closes the issue as completed. These use a separate host-side token
-  with `issues: write` for that repository only, never given to a turtle. Current.
+  with `issues: write` for that repository only, never given to a turtle. A trigger names any step whose turtle can't
+  read the trigger's repository (it would stop each run to ask for access). After **Approve and merge** (ADR 0041),
+  the Approved merges app deletes the run's branches whose every commit was merged (the merged branch and the ones
+  its steps handed off); a branch with other commits is kept and named. Current.
 - **Triggers from connected services** (#81, ADR 0034 §7): an enabled service can declare triggers (for example "an
   actionable message"), each with the permission a subscriber needs and the fields it can be filtered on. A
   workflow can subscribe only when one of its turtles already has that permission; a trigger never grants anything.

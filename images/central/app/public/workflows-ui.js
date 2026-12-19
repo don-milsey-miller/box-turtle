@@ -328,8 +328,10 @@ async function refreshTriggers() {
     const what = t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}` : `${t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`;
     // #102: a label the repository doesn't have can't be added, so the trigger would wait forever
     const missing = t.label_missing ? `<br><span class="msg bad">${esc(t.repo)} has no label "${esc(t.label)}" yet, so nothing can start this. <a href="https://github.com/${esc(t.repo)}/labels" target="_blank" rel="noopener">Create it on GitHub</a>; Box Turtle checks again every 5 minutes.</span>` : '';
+    // #117: a step whose turtle can't read the repository would stop every run to ask for access
+    const noRepo = (t.steps_without_repo || []).length ? `<br><span class="msg warn-text">${t.steps_without_repo.map((x) => `Step ${x.n} (${esc(x.title)}, ${esc(x.turtle)})`).join(', ')} can't read ${esc(t.repo)}, so ${t.steps_without_repo.length > 1 ? 'they' : 'it'} would stop each run to ask for it. Give ${[...new Set(t.steps_without_repo.map((x) => x.profile).filter(Boolean))].map((p) => `the ${esc(p)} profile`).join(' and ') || 'its profile'} read access in <a href="#turtles">Turtles, Profiles</a>.</span>` : '';
     const notes = t.source && t.source !== 'github' ? '' : `<br><span class="hint">${t.issue_updates ? 'Keeps the issue up to date: comments, and closes it when the merge is done' : "Doesn't change the issue on GitHub"}</span>`;
-    return `<div class="row trig-row" data-id="${esc(t.id)}"><span class="what">${trigWhat(t)}<br><span class="hint">Goal: ${esc(t.goal.split('\n')[0].slice(0, 140))}</span>${notes}${missing}</span>
+    return `<div class="row trig-row" data-id="${esc(t.id)}"><span class="what">${trigWhat(t)}<br><span class="hint">Goal: ${esc(t.goal.split('\n')[0].slice(0, 140))}</span>${notes}${missing}${noRepo}</span>
       <span>${label ? `<span class="badge ${kind}">${esc(label)}</span>` : ''}${note ? `${label ? '<br>' : ''}<span class="hint">${esc(note)}</span>` : ''}</span>
       <span class="acts">
         <label class="inline switch"><input type="checkbox" role="switch" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="Trigger ${esc(what)}"> <span class="switch-text">${t.enabled ? 'On' : 'Off'}</span></label>
@@ -580,6 +582,7 @@ Write one JSON file in the format "box-turtle-workflow", version ${v}. The full 
 
 Rules:
 - Least access: give each profile only the repositories and tools it needs, and read access unless it must push. GitHub access in the file is only a proposal: I approve it when I import the file.
+- A step that plans, reviews or tests work on a repository needs to read it: give its profile read access to that repository (it gets a checkout it can't push from). Steps that change code get write access.
 - Turtles never push to or merge into main: they work on branches and open pull requests. Box Turtle adds its own rules to every turtle, so don't repeat or change them.
 - Each step's instructions say what to hand off: code as --repo/--branch/--commit, files with bt-artifact publish and --file.
 - I type a goal for every run. Instructions set each step's job and limits; leave the specifics (which file, which feature) to the goal. If a goal conflicts with a step, the turtle asks me.
@@ -1320,18 +1323,20 @@ function runDefaultStep(steps, current) {
 }
 function renderRunPanel() {
   const r = run, st = withFinal(r).find((x) => x.key === runSel), panel = $('#run-panel');
-  if (!st) { panel.innerHTML = '<p class="hint">Select a step to see what it did.</p>'; return; }
+  if (!st) { setHtml(panel, '<p class="hint">Select a step to see what it did.</p>'); return; }
   const [label, , kind] = runStepState(st), k = st.task;
   const sent = r.messages.filter((m) => m.from === st.turtle_name).length, got = r.messages.filter((m) => m.to === st.turtle_name).length;
   const back = st.rework_to ? (r.steps.find((x) => x.key === st.rework_to) || {}).title || 'an earlier step' : null;
   const after = (st.after || []).map((a) => (r.steps.find((x) => x.key === a) || {}).title).filter(Boolean);
   if (st.final) {
-    panel.innerHTML = `<div class="we-panel-head"><div><h2>${esc(st.title)}</h2><small>The run's approval</small></div></div>
+    setHtml(panel, `<div class="we-panel-head"><div><h2>${esc(st.title)}</h2><small>The run's approval</small></div></div>
       <p><span class="badge warn">Needs you</span></p>
-      <p class="hint">Every step is complete. The run waits for your decision: see the panel above the steps.</p>`;
+      <p class="hint">Every step is complete. The run waits for your decision: see the panel above the steps.</p>`);
     return;
   }
-  panel.innerHTML = `<div class="we-panel-head"><div><h2>Step ${st.n}: ${esc(st.title)}</h2><small>${st.kind === 'approval' ? 'Your approval' : 'Turtle task'}</small></div></div>
+  // Earlier rounds of this step, newest first: a send-back reason stays readable after the step runs again (#118)
+  const earlier = r.history.filter((h) => h.step_key === st.key && (!k || h.id !== k.id)).sort((a, b) => (b.created || 0) - (a.created || 0));
+  setHtml(panel, `<div class="we-panel-head"><div><h2>Step ${st.n}: ${esc(st.title)}</h2><small>${st.kind === 'approval' ? 'Your approval' : 'Turtle task'}</small></div></div>
     <p><span class="badge ${kind}">${esc(label)}</span></p>
     ${st.kind === 'approval' ? `<p class="hint">${st.state === 'approval' ? 'Waiting for your decision: see the panel above the steps.' : st.state === 'done' ? 'You approved this step.' : 'The run waits here for you when the steps before it are done.'}</p>`
     : `<dl><dt>Turtle</dt><dd><a href="#turtle/${enc(st.turtle_id)}">${esc(st.turtle_name)}</a>${st.vm ? ` · ${st.state === 'done' && st.vm.state === 'running'
@@ -1341,9 +1346,17 @@ function renderRunPanel() {
       ${sent || got ? `<dt>Messages</dt><dd>${sent} sent, ${got} received</dd>` : ''}</dl>
       ${st.vm ? `<p><button class="small go attach" data-id="${esc(st.vm.id)}" data-label="${esc(st.turtle_name)}" data-turtle="${esc(st.turtle_id)}">Open terminal</button></p>` : ''}
       ${k && k.report ? `<h3>${k.state === 'blocked' ? 'It asks' : 'Its report'}</h3><p class="run-report">${esc(k.report)}</p>` : '<p class="hint">Nothing reported yet.</p>'}
-      ${k ? handoffHtml(k.handoff) : ''}`}
-    ${st.instructions ? `<details><summary>What this step was asked to do</summary><p class="hint">${esc(st.instructions)}</p></details>` : ''}`;
+      ${k ? handoffHtml(k.handoff) : ''}
+      ${earlier.length ? `<details class="prev-reports" id="prev-${esc(st.key)}"${prevOpen.has(st.key) ? ' open' : ''}><summary>Previous reports (${earlier.length})</summary>
+        ${earlier.map((h) => `<div class="msg-row"><span class="badge ${taskKind(h)}">${esc(taskLabel(h))}</span> <span class="hint">${esc(when(h.finished || h.created))}</span>
+          ${h.report ? `<p class="run-report">${esc(h.report)}</p>` : ''}${handoffHtml(h.handoff)}</div>`).join('')}</details>` : ''}`}
+    ${st.instructions ? `<details><summary>What this step was asked to do</summary><p class="hint">${esc(st.instructions)}</p></details>` : ''}`);
 }
+const prevOpen = new Set();
+document.addEventListener('toggle', (e) => {
+  const d = e.target; if (!(d instanceof HTMLDetailsElement) || !d.classList.contains('prev-reports')) return;
+  const key = d.id.slice(5); if (d.open) prevOpen.add(key); else prevOpen.delete(key);
+}, true);
 let gateBusy = false, runLoading = null;
 // A decision another tab or window is carrying out (#58): its panel says so, with the same words this tab would use,
 // and every choice in it is off until it is done. Merging takes about 10 seconds per pull request.
@@ -1436,11 +1449,44 @@ async function refreshRun() {
       <b>${esc(m.from)} → ${esc(m.to)}</b> <span class="badge ${m.state === 'delivered' ? 'ok' : m.state === 'failed' ? 'bad' : ''}">${esc({ queued: 'Waiting', handed: 'On its way', delivered: 'Delivered', failed: 'Not delivered' }[m.state] || m.state)}</span>
       <pre>${esc(m.text)}</pre>${m.note && m.state === 'failed' ? `<span class="hint">${esc(m.note)}</span>` : ''}</div>`).join('')
     : '<p class="hint">No messages yet. Turtles in a run can message each other with bt-message; every message is shown here.</p>';
-  $('#run-history').innerHTML = r.history.length ? r.history.map((k) => `<div class="msg-row"><b>${esc(r.steps.find((x) => x.key === k.step_key)?.title || k.step_key)}</b> · ${esc(k.turtle_name)}
+  setHtml($('#run-history'), r.history.length ? r.history.map((k) => `<div class="msg-row"><b>${esc(r.steps.find((x) => x.key === k.step_key)?.title || k.step_key)}</b> · ${esc(k.turtle_name)}
       <span class="badge ${taskKind(k)}">${esc(taskLabel(k))}</span>
-      ${k.report ? `<div class="hint">${esc(k.report.slice(0, 300))}</div>` : ''}${handoffHtml(k.handoff)}</div>`).join('')
-    : '<p class="hint">Nothing yet.</p>';
+      ${k.report ? reportHtml(k) : ''}${handoffHtml(k.handoff)}</div>`).join('')
+    : '<p class="hint">Nothing yet.</p>');
 }
+// A report longer than 3 lines shows its start with "…" and Show all (#118). A send-back reason starts open: it says
+// why the work went back. What the person opened or closed is kept while the page refreshes.
+const reportOpen = new Map();
+function reportHtml(k, where = 'h') {
+  const id = `rep-${where}-${k.id}`, text = String(k.report || '');
+  const long = text.length > 240 || text.split('\n').length > 3;
+  if (!long) return `<div class="hint report-text">${esc(text)}</div>`;
+  const open = reportOpen.has(id) ? reportOpen.get(id) : k.state === 'returned';
+  return `<div class="hint report-text${open ? '' : ' clamp'}" id="${id}">${esc(text)}</div>
+    <button type="button" class="linkish rep-more" data-rep="${id}" aria-controls="${id}" aria-expanded="${open}">${open ? 'Show less' : 'Show all'}</button>`;
+}
+// Replace an element's content only when it changed, so open folds and the scroll position survive a refresh; when it
+// does change, focus goes back to the same control (a report's Show all, a fold's summary, a button with an id)
+function setHtml(el, html) {
+  if (!el || el._html === html) return;
+  const a = document.activeElement;
+  let key = null;
+  if (a && el.contains(a)) {
+    if (a.dataset && a.dataset.rep) key = `[data-rep="${CSS.escape(a.dataset.rep)}"]`;
+    else if (a.id) key = `#${CSS.escape(a.id)}`;
+    else if (a.tagName === 'SUMMARY' && a.parentElement && a.parentElement.id) key = `#${CSS.escape(a.parentElement.id)} > summary`;
+  }
+  el.innerHTML = html; el._html = html;
+  const back = key && el.querySelector(key);
+  if (back) back.focus();
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button.rep-more'); if (!b) return;
+  const id = b.dataset.rep, t = document.getElementById(id), open = b.getAttribute('aria-expanded') !== 'true';
+  reportOpen.set(id, open);
+  if (t) t.classList.toggle('clamp', !open);
+  b.setAttribute('aria-expanded', String(open)); b.textContent = open ? 'Show less' : 'Show all';
+});
 setInterval(() => { if (currentRun) refreshRun(); }, 4000);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'); if (!b || !currentRun) return;

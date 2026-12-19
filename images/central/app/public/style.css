@@ -635,3 +635,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 
 .cap-tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px;
   font-size: 12px; font-weight: 500; color: var(--muted); vertical-align: middle; }
+/* #118: a long step report shows 3 lines, then Show all */
+.report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.report-text.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.rep-more { min-height: 28px; font-size: 13px; text-decoration: underline; }
+.prev-reports { margin: 10px 0; }
+.prev-reports summary { cursor: pointer; color: var(--accent); min-height: 28px; display: flex; align-items: center; }
+.prev-reports .run-report { margin: 4px 0 0; }

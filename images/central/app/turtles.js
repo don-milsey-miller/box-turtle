@@ -491,7 +491,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       t.taskState.run('interrupted', note || 'The turtle stopped before the task was reported done.', task.id);
       ev('task', `${tu ? tu.name : 'A turtle'} stopped before finishing "${task.title}"${note ? ` (${note})` : ''}; Resume continues it`, { turtle_id: task.turtle_id, task_id: task.id });
       if (task.run_id && W) W.onStepInterrupted(task, note);
-    } else if (tu) {
+    } else if (tu && !(W && W.wasReleased && W.wasReleased(vmId))) {   // a run that stopped it already said why (#119)
       ev('turtle', `${tu.name} stopped${note ? `: ${note}` : ''}`, { turtle_id: tu.id });
     }
   }

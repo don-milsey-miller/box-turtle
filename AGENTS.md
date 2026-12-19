@@ -46,7 +46,8 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
 
 ## Rules
 - One job per profile. If it needs two jobs, it should be two profiles.
-- Grant the least access that does the job: list only the repositories needed, and prefer read access.
+- Grant the least access that does the job: list only the repositories needed, and prefer read access. A planning,
+  review or test step still needs read access to the repository it works on.
 - Pi Coding Agent is the npm package `@earendil-works/pi-coding-agent` (not the deprecated
   `@mariozechner/pi-coding-agent`), Node.js 22.19 or later. Pin versions with a committed `package-lock.json`.
 - Avoid packages that need native build tools to install.

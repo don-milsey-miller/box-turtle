@@ -123,7 +123,8 @@ The whole import is one transaction: it all happens or none of it does. The file
   it off; don't open a pull request"): a code step opens a pull request only when its instructions say to, or say
   nothing about it.
 - Least access: list only the repositories each profile needs, and prefer read access. Narrow further per step with
-  `repos`, `read_only` and `tools`.
+  `repos`, `read_only` and `tools`. A step that plans, reviews or tests work on a repository needs read access to it
+  (or it stops to ask): give its profile read access; steps that change code need write access.
 - End with an approval step when the workflow changes code.
 - What a turtle can use: its repositories are cloned into `/work` (with read or write access as approved); a step
   that receives code gets the repository, branch and exact commit. Tell a reviewer to check that commit with git;
