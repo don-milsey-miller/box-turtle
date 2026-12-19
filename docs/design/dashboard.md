@@ -233,10 +233,12 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   date** (on by default): Box Turtle comments on the issue when the run starts, needs you (an approval, or a step that
   has waited 3 minutes for an answer) and ends, closes the issue when the run merges its code, and removes the
   trigger's label when the run ends.
-- **Project triggers** (#127, ADR 0043; configuration only so far): in the list a project reads "Project: issues in
+- **Project triggers** (#127, ADR 0043; configuration and reading so far): in the list a project reads "Project: issues in
   milestone **Download queue v2** on owner/app, in dependency order" (or "in label **…**"), with the On/Off switch and
   **Remove** but no **Edit**: until the dashboard part (#132) it is added and changed through the API. While on it
-  says "Project triggers don't start runs yet in this version." Turning it on says that issues already in the
+  says **Reading**, "Checked 1 min ago: 1 ready, 1 blocked, 1 done. Project triggers don't start runs yet in this
+  version." (**Too many issues** past 1,000; read failures as other triggers: **Action required**, **Retrying**,
+  **Waiting for GitHub**). Turning it on says that issues already in the
   project count. After any trigger's switch, keyboard focus stays on that switch.
 - **Triggers from connected services** (#81, ADR 0034 §7): the dialog starts with **Where events come from**:
   GitHub (when a turtle reaches a repository) and each enabled service with a trigger this workflow's turtles have

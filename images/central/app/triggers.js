@@ -13,7 +13,8 @@
 //   trigger's permission in one of the workflow's turtles; a trigger never grants anything. GitHub's code is unchanged.
 // - Project triggers (#127, dev ADR 0043) run a backlog: a repository's milestone or label, issues in dependency order.
 //   #128 is their configuration: one per repository, issue updates always on, no baseline (turning one on approves the
-//   scope). Until discovery (#129) and admission (#130) are built, one that is on reads nothing and starts nothing.
+//   scope). #129: one that is on reads its backlog (projects.js) and says what is ready; until admission (#130) it
+//   starts nothing.
 'use strict';
 const crypto = require('node:crypto');
 
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       VALUES (?, 'events', ?, ?, 'ok', ?, ?) ON CONFLICT (repo, what) DO NOTHING`),
   };
 
+  const PJ = require('./projects.js')({ db, sup, ev });   // #129: a project's backlog and what is ready
   class TriggerError extends T.TurtleError {}
   const rid = () => 'g-' + crypto.randomBytes(4).toString('hex');
   // Installed extensions as the host reports them, kept a few seconds (the host asks systemd about each worker)
@@ -414,6 +416,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     }
     s.seenDelTrigger.run(t.id);
     s.on.run(0, Date.now(), t.id);
+    PJ.reset(t.id);
+    PJ.read(s.get.get(t.id), true).catch(() => {});   // the first read at once, in the background
     if (!quiet) {
       ev('workflow', `Turned on the project trigger ${label(s.get.get(t.id))} for ${wfName(t.workflow_id)}. Issues already in it count; tracking issues and issues opened by apps never run.`);
     }
@@ -437,12 +441,13 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     if (!t) throw new TriggerError('No such trigger.', 404);
     s.del.run(id);
     s.seenDelTrigger.run(id);
+    PJ.forget(id);
     dropUnusedPolls();
     ev('workflow', `Removed the trigger ${label(t)} from ${wfName(t.workflow_id)}`);
     return { ok: true };
   }
   function removeOfWorkflow(workflowId) {
-    for (const t of s.ofWf.all(workflowId)) { s.del.run(t.id); s.seenDelTrigger.run(t.id); }
+    for (const t of s.ofWf.all(workflowId)) { s.del.run(t.id); s.seenDelTrigger.run(t.id); PJ.forget(t.id); }
     dropUnusedPolls();
   }
   function dismissMissed(id) {
@@ -519,7 +524,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
         let ok = false;
         try { ok = allowedRepos(t.workflow_id).includes(t.repo); } catch { ok = false; }
         if (!ok) { disable(t.id, `the workflow's turtles can no longer reach ${t.repo}`); continue; }
-        if (isProject(t)) continue;   // its backlog is read by project discovery (#129), not as events
+        if (isProject(t)) { await PJ.read(t); continue; }   // its backlog, when a read is due (projects.js); never events
         const k = `${t.repo} ${KINDS[t.kind]}`;
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k).push(t);
@@ -682,6 +687,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   // ---------- views ----------
   function view(t) {
     const p = t.enabled && !isProject(t) ? s.pollGet.get(t.repo, isSvc(t) ? 'events' : KINDS[t.kind]) : null;
+    const pj = t.enabled && isProject(t) ? PJ.status(t) || { status: 'starting', read: false, counts: null, ready: [] } : null;
     const svc = isSvc(t) ? { source: t.source, source_title: extTitle(t.source), type: t.type, version: t.version, filters: filtersOf(t), replay: !!t.replay }
       : { source: 'github' };
     return { ...svc, id: t.id, workflow_id: t.workflow_id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, enabled: !!t.enabled,
@@ -689,15 +695,23 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       issue_updates: isSvc(t) ? false : t.issue_updates !== 0, label_missing: !isSvc(t) && (t.kind === 'label' || t.kind === PROJECT) && !!t.label_missing,
       ...(isProject(t) ? { milestone: t.milestone || null, milestone_title: t.milestone_title || null } : {}),
       steps_without_repo: isSvc(t) ? [] : stepsWithout(t.workflow_id, t.repo),
-      health: !t.enabled ? 'off' : isProject(t) ? 'project' : !p ? 'starting' : p.status || 'ok', health_note: p ? p.note : null,
-      last_ok: p ? p.last_ok : null, next_poll: p ? p.next_poll : null };
+      health: !t.enabled ? 'off' : pj ? (pj.status === 'ok' && pj.complete === false ? 'incomplete' : pj.status || 'starting') : !p ? 'starting' : p.status || 'ok',
+      health_note: pj ? pj.note : p ? p.note : null,
+      last_ok: pj ? pj.last_ok : p ? p.last_ok : null, next_poll: pj ? pj.next_read : p ? p.next_poll : null,
+      ...(pj ? { project: { counts: pj.counts, ready: pj.ready, read: pj.read } } : {}) };
   }
   const ofWorkflow = (workflowId) => s.ofWf.all(workflowId).map(view);
   const all = () => s.all.all().map((t) => ({ ...view(t), workflow_name: wfName(t.workflow_id) }));
   const get = (id) => s.get.get(id);
+  // A project's issues and what is ready (#129), from the last good read. Read only: nothing is queued here.
+  function project(id) {
+    const t = s.get.get(id);
+    if (!isProject(t)) throw new TriggerError('No such project trigger.', 404);
+    return { id, workflow_id: t.workflow_id, repo: t.repo, enabled: !!t.enabled, ...(PJ.status(t) || { status: t.enabled ? 'starting' : 'off', read: false, items: [], ready: [], counts: null }) };
+  }
 
   return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, stepsWithout, ofWorkflow, all, get, tick,
     sources, stopSource, svcReachable,
-    docOf, parseDoc, restoreFor,
+    docOf, parseDoc, restoreFor, project, PJ,
     reject, KINDS, PROJECT, POLL_MS };
 };

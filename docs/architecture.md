@@ -193,8 +193,10 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   record: an issue is done when it is closed as completed. Turning one on approves the whole scope (issues already in
   it count), but only issues opened by the owner, a member or a collaborator run, never tracking issues (those with
   sub-issues) or issues opened by apps. One project per repository; it always keeps its issues up to date. **Done so
-  far: configuration only** (add through the API, turn on and off, checks, backup). A project trigger that is on
-  doesn't read its backlog or start runs yet.
+  far:** configuration (add through the API, turn on and off, checks, backup) and **reading the backlog**: a project
+  that is on is read every minute (in full every 15 minutes) and each issue is ready, blocked (with why: waiting for
+  #12, closed as not planned, in another repository, can't be read, a cycle), a tracking issue, not eligible, done or
+  closed. A failed read keeps the last one. It doesn't start runs yet.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist
