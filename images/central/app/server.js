@@ -754,6 +754,7 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/enable') return send(res, 200, await TR.enable(id));
       if (sub === '/disable') return send(res, 200, TR.disable(id));
       if (sub === '/delete') return send(res, 200, TR.remove(id));
+      if (sub === '/retry') return send(res, 200, TR.retry(id, b.issue));   // #131: a held project issue
       if (sub === '/dismiss') return send(res, 200, TR.dismissMissed(id));
       return send(res, 404, { ok: false, error: 'not found' });
     }

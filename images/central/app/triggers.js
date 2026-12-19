@@ -104,12 +104,29 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const ACTIVE_RUN = ['queued', 'waiting', 'running', 'paused', 'approval'];
   const numOf = (key) => Number(String(key || '').split('#').pop());
   const STALE_SKIP = 'Skipped: not ready any more: ';
+  // #131: a person's Retry (PJ.retry) frees the issue from runs that ended before it. The reason says what to do.
   function held(t) {
     const last = new Map();
-    for (const r of runQ.ofTrigger.all(t.id)) if (r.state === 'done' || r.state === 'cancelled') last.set(numOf(r.event_key), r);
-    return [...last.entries()].filter(([, r]) => !/^Skipped: /.test(r.note || '')).map(([n]) => n);
+    for (const r of runQ.ofTrigger.all(t.id)) {
+      if ((r.state === 'done' || r.state === 'cancelled') && !/^Skipped: /.test(r.note || '')) last.set(numOf(r.event_key), r);
+    }
+    const retried = PJ.retries(t.id);
+    const out = [];
+    for (const [n, r] of last) {
+      if ((retried.get(n) || 0) >= (r.finished || 0)) continue;
+      out.push({ number: n, run: r.id, why: heldWhy(r) });
+    }
+    return out;
   }
-  const PJ = require('./projects.js')({ db, sup, ev, held });   // #129: a project's backlog and what is ready
+  function heldWhy(r) {
+    const tail = ': retry it to run it again';
+    if (r.state === 'done' && W.runMerged(r)) {
+      return `its run ${r.id} merged a pull request, but the issue is still open: close it on GitHub as completed, or retry it to run it again`;
+    }
+    if (r.state === 'cancelled') return `${r.note === 'removed from the line by you' ? `you removed its run ${r.id} from the line` : `its run ${r.id} was cancelled${r.note ? ` (${r.note})` : ''}`}${tail}`;
+    return `its run ${r.id} ended without a merge${r.note ? ` (${r.note})` : ''}${tail}`;
+  }
+  const PJ = require('./projects.js')({ db, sup, ev, held: (t) => held(t) });   // #129: a project's backlog and what is ready
   class TriggerError extends T.TurtleError {}
   const rid = () => 'g-' + crypto.randomBytes(4).toString('hex');
   // Installed extensions as the host reports them, kept a few seconds (the host asks systemd about each worker)
@@ -497,6 +514,37 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     return r ? { number: numOf(r.event_key), run: r.id, state: r.state } : null;
   }
 
+  // #131: a person retries a held issue. It runs again when it is ready and the project's turn comes.
+  function retry(id, number) {
+    const t = s.get.get(id);
+    if (!isProject(t)) throw new TriggerError('No such project trigger.', 404);
+    const n = Number(number);
+    if (!Number.isInteger(n) || n < 1) throw new TriggerError('Say which issue to retry: its number.');
+    if (!held(t).some((h) => h.number === n)) throw new TriggerError(`Issue #${n} isn't held in this project, so there is nothing to retry.`, 409);
+    PJ.retry(t.id, n);
+    const nn = notNow.get(t.id); if (nn) nn.delete(n);
+    waitSaid.delete(t.id);
+    ev('workflow', `Retried issue #${n} of the project ${label(t)}: it runs again when it is ready and nothing else of the project is in line.`, { ref: `trigger:${t.id}` });
+    if (t.enabled) PJ.read(t, true).catch(() => {});
+    return { ok: true };
+  }
+  // #131: a project's run ended (not skipped before it began). Say what happens to its issue; a merge reads the project
+  // again soon, so its dependents start without waiting for the next full read.
+  function projectRunEnded(run, state, merged) {
+    const t = s.get.get(run.trigger_id);
+    if (!isProject(t)) return;
+    const n = numOf(run.event_key);
+    if (merged) {
+      ev('workflow', `Issue #${n} of the project ${label(t)} is merged: Box Turtle closes it as completed, and issues waiting for it can start.`, { ref: `trigger:${t.id}` });
+      if (t.enabled) setTimeout(() => { const f = s.get.get(t.id); if (f && f.enabled) PJ.read(f, true).catch(() => {}); }, 15000);
+      return;
+    }
+    const h = held(t).find((x) => x.number === n);
+    ev('workflow', `Issue #${n} of the project ${label(t)} is held: ${h ? h.why : `its run ended (${state})`}. Nothing waiting for it starts until it is done.`,
+      { level: 'attention', ref: `trigger:${t.id}` });
+  }
+  W.setProjectEnded(projectRunEnded);
+
   function disable(id, reason = null) {
     const t = s.get.get(id);
     if (!t) throw new TriggerError('No such trigger.', 404);
@@ -791,6 +839,6 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
 
   return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, stepsWithout, ofWorkflow, all, get, tick,
     sources, stopSource, svcReachable,
-    docOf, parseDoc, restoreFor, project, PJ, admit, held,
+    docOf, parseDoc, restoreFor, project, PJ, admit, held, retry,
     reject, KINDS, PROJECT, POLL_MS };
 };
