@@ -556,6 +556,17 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #wf-auto .list:empty::after { content: 'None'; color: var(--muted, #888); font-size: 13px; }
 .list .trig-row { display: grid; grid-template-columns: minmax(280px, 2.2fr) minmax(160px, 1fr) auto; gap: 6px 16px; align-items: start; }
 .trig-row .acts { display: flex; gap: 6px; align-items: center; justify-content: flex-end; white-space: nowrap; }
+/* A project's issues (#132): under its trigger, the whole row wide */
+.trig-row .proj-issues { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 6px; }
+.proj-issues h4 { margin: 10px 0 4px; font-size: 14px; }
+.proj-issues details { margin-top: 10px; }
+.proj-issues summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.proj-list { list-style: none; margin: 0; padding: 0; }
+.proj-item { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) minmax(170px, auto) 5.5em; gap: 4px 12px; align-items: start;
+  padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.proj-item:last-child { border-bottom: 0; }
+.proj-item .s { white-space: nowrap; }
+.proj-item .a { text-align: right; }
 .run-report { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; margin: 4px 0 8px; }
 
 /* ---------- model servers and model choice (#44, ADR 0033) ---------- */
