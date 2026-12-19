@@ -199,8 +199,14 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   closed. A failed read keeps the last one. **Starting issues:** a project puts its lowest-numbered ready issue in
   the automatic line, one at a time, after asking GitHub again that it is still ready (and again at the front of the
   line); the line's order, Pause and your own work first apply as for any automatic run. An issue whose run ended
-  without a merge is held and doesn't run again on its own (Retry is still being built). One issue never has two
-  runs, whichever workflows or triggers want it.
+  without a merge (failed, cancelled, rejected, removed from the line) is held and doesn't run again on its own;
+  Activity says so, and so does the issue's state ("held", with the run and what to do). **Retry** frees it: it runs
+  again when it is ready and the project's turn comes (for now through
+  `POST /api/triggers/<id>/retry` with `{"issue": <number>}`; the dashboard button comes with the project view). A
+  merge closes the issue as completed and reads the project again, so what waits for it starts soon after. If the
+  merge happened but the issue couldn't be closed, the issue stays held and says to close it on GitHub; what waits for
+  it doesn't start on the run's word alone. Holds and retries are worked out from the runs and kept in the database,
+  so a restart loses neither. One issue never has two runs, whichever workflows or triggers want it.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist

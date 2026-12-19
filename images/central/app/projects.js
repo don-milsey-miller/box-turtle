@@ -21,10 +21,10 @@ const TRUSTED_AUTHORS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const STATES = ['ready', 'blocked', 'unknown', 'held', 'tracking', 'not_eligible', 'done', 'closed'];
 
 // What each issue of a read is, and the ready ones in order (lowest number first). Pure: the same read gives the same
-// answer. held: numbers of issues a person must retry (#131). complete false: nothing is ready.
+// answer. held: issues a person must retry, as numbers or { number, why, run } (#131). complete false: nothing is ready.
 function readiness(repo, issues, { held = [], complete = true } = {}) {
   const lc = String(repo).toLowerCase();
-  const heldSet = new Set(held);
+  const heldMap = new Map((held || []).map((h) => (typeof h === 'number' ? [h, {}] : [h.number, h])));
   const list = (issues || []).filter((i) => i && Number.isInteger(i.number) && !i.is_pr).sort((a, b) => a.number - b.number);
   const byNum = new Map(list.map((i) => [i.number, i]));
   const sameRepo = (b) => !!b.repo && b.repo.toLowerCase() === lc;
@@ -53,7 +53,11 @@ function readiness(repo, issues, { held = [], complete = true } = {}) {
     if (i.author_type !== 'User') return set('not_eligible', `opened by an app (${i.author || 'unknown'}), not a person`);
     if (!TRUSTED_AUTHORS.includes(i.author_association)) return set('not_eligible', `${i.author || 'its author'} isn't the owner, a member or a collaborator of ${repo}`);
     if (i.sub_issues > 0) return set('tracking', `a tracking issue (${i.sub_issues} sub-issue${i.sub_issues === 1 ? '' : 's'})`);
-    if (heldSet.has(i.number)) return set('held', 'its last run ended without a merge: retry it to run it again');
+    if (heldMap.has(i.number)) {
+      const h = heldMap.get(i.number);
+      if (h.run) it.run = h.run;
+      return set('held', h.why || 'its last run ended without a merge: retry it to run it again');
+    }
     if (!Array.isArray(i.blocked_by)) return set('unknown', `couldn't read what blocks it (${i.blocked_by_error || 'no answer'})`);
     for (const b of i.blocked_by) {
       const ref = sameRepo(b) ? `#${b.number}` : `${b.repo || 'another repository'}#${b.number}`;
@@ -80,6 +84,8 @@ module.exports = function projects({ db, sup, ev = () => {}, held = () => [] }) 
   db.exec(`CREATE TABLE IF NOT EXISTS wf_project_reads (trigger_id TEXT PRIMARY KEY, etags TEXT, issues TEXT, complete INTEGER,
     status TEXT, note TEXT, failures INTEGER DEFAULT 0, next_read INTEGER DEFAULT 0, last_full INTEGER DEFAULT 0, last_ok INTEGER,
     last_change INTEGER, reset_at INTEGER)`);
+  // #131: when a person retried a held issue. A run that ended before this doesn't hold the issue any more.
+  db.exec('CREATE TABLE IF NOT EXISTS wf_project_retries (trigger_id TEXT, number INTEGER, at INTEGER, PRIMARY KEY (trigger_id, number))');
   const s = {
     get: db.prepare('SELECT * FROM wf_project_reads WHERE trigger_id = ?'),
     start: db.prepare("INSERT INTO wf_project_reads (trigger_id, status, next_read) VALUES (?, 'starting', 0) ON CONFLICT (trigger_id) DO NOTHING"),
@@ -88,13 +94,18 @@ module.exports = function projects({ db, sup, ev = () => {}, held = () => [] }) 
     same: db.prepare("UPDATE wf_project_reads SET etags = ?, status = 'ok', note = NULL, failures = 0, next_read = ?, last_ok = ?, reset_at = NULL WHERE trigger_id = ?"),
     fail: db.prepare('UPDATE wf_project_reads SET status = ?, note = ?, failures = ?, next_read = ?, reset_at = ? WHERE trigger_id = ?'),
     del: db.prepare('DELETE FROM wf_project_reads WHERE trigger_id = ?'),
+    retries: db.prepare('SELECT number, at FROM wf_project_retries WHERE trigger_id = ?'),
+    retry: db.prepare('INSERT INTO wf_project_retries (trigger_id, number, at) VALUES (?, ?, ?) ON CONFLICT (trigger_id, number) DO UPDATE SET at = excluded.at'),
+    delRetries: db.prepare('DELETE FROM wf_project_retries WHERE trigger_id = ?'),
   };
   const json = (x, d) => { try { return JSON.parse(x) ?? d; } catch { return d; } };
   const name = (t) => (t.milestone ? `milestone ${t.milestone_title ? `"${t.milestone_title}"` : `#${t.milestone}`}` : `label "${t.label}"`) + ` on ${t.repo}`;
 
   // Turning a project on (or changing its scope) starts from nothing: the first read is a full one
   function reset(id) { s.del.run(id); s.start.run(id); }
-  function forget(id) { s.del.run(id); }
+  function forget(id) { s.del.run(id); s.delRetries.run(id); }
+  const retries = (id) => new Map(s.retries.all(id).map((x) => [x.number, x.at]));
+  function retry(id, number) { const at = Date.now(); s.retry.run(id, number, at); return at; }
 
   // One read of a project, when it is due (or now, with force). Never throws; the outcome is stored.
   const reading = new Set();   // one read of a project at a time (turning it on reads at once, beside the tick)
@@ -154,6 +165,6 @@ module.exports = function projects({ db, sup, ev = () => {}, held = () => [] }) 
       complete: st.issues ? st.complete !== 0 : null, read: !!st.issues, ...(r || { items: [], ready: [], counts: null }) };
   }
 
-  return { readiness, reset, forget, read, status, READ_MS, FULL_MS };
+  return { readiness, reset, forget, retries, retry, read, status, READ_MS, FULL_MS };
 };
 module.exports.readiness = readiness;

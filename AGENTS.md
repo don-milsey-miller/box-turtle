@@ -75,7 +75,9 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
   on #12" in the text: Box Turtle ignores it), and keep roadmap or epic issues as parents with **sub-issues** (an
   issue with sub-issues never runs). Write each issue with its acceptance criteria. Only issues opened by the owner,
   a member or a collaborator run, so create them with the owner's own `gh` login, not through an app. The owner turns
-  the project on; you never do.
+  the project on; you never do. An issue whose run ended without a merge is held: you may improve the issue's text,
+  but retrying it is the owner's decision. Never close an issue as completed to release what waits for it unless its
+  work is really merged.
 - Don't describe turtles as secure or isolated: the microVM design hasn't had an independent security review.
 - Don't describe planned features as available. Check the status table in [README.md](README.md).
 - Linux only (Rocky Linux 10 reference). Don't add Windows or macOS instructions.
