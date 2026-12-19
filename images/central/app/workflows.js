@@ -941,7 +941,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
         if (r.kept.length) words.push(`kept ${r.kept.map((x) => `${x.branch} (${x.why})`).join(', ')}`);
       } catch (e) { words.push(`branches kept (${e.message || e})`); }
     }
-    return words.length ? `. ${words.join('; ')}` : '';
+    const said = words.join('; ');
+    return said ? `. ${said[0].toUpperCase()}${said.slice(1)}` : '';
   }
   // Send back: to a turtle step before the gate, with your note; no round counted. At a step, by default the step whose
   // code (else hand-off) it is; at the end, the step that handed off the code (choose one when there are several).
