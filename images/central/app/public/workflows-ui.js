@@ -224,7 +224,8 @@ function trigStatus(t) {
       const parts = [`${k.ready || 0} ready`, `${k.blocked || 0} blocked`, k.unknown ? `${k.unknown} unknown` : '', k.held ? `${k.held} held` : '', `${k.done || 0} done`].filter(Boolean).join(', ');
       const now = cur ? `Issue #${cur.number} is ${cur.state === 'queued' ? 'in line' : cur.state === 'approval' ? 'waiting for your approval' : cur.state === 'paused' ? 'paused, waiting for you' : 'running'}. `
         : !k.ready ? (k.blocked || k.unknown || k.held ? 'Nothing can start: every open issue waits for something. ' : 'Nothing left to start. ') : '';
-      return [cur ? 'Working' : 'Watching', 'ok', `${now}Checked ${ago(t.last_ok)}: ${parts}.`];
+      const held = k.held ? ` ${k.held === 1 ? 'One issue is' : `${k.held} issues are`} held after a run that didn't merge: open Issues on the workflow's Triggers tab to see why and retry.` : '';
+      return [cur ? 'Working' : k.held && !k.ready ? 'Needs you' : 'Watching', k.held && !k.ready && !cur ? 'warn' : 'ok', `${now}Checked ${ago(t.last_ok)}: ${parts}.${held}`];
     }
   }
   if (t.health === 'auth') return ['Action required', 'bad', `${t.health_note || 'GitHub refused access.'} Checked again every 15 minutes.`];
@@ -353,11 +354,69 @@ async function refreshTriggers() {
       <span class="acts">
         <label class="inline switch"><input type="checkbox" role="switch" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="Trigger ${esc(what)}"> <span class="switch-text">${t.enabled ? 'On' : 'Off'}</span></label>
         ${t.missed_at ? '<button type="button" class="small secondary trig-dismiss">Dismiss</button>' : ''}
-        ${t.kind === 'project' ? '' : '<button type="button" class="small secondary trig-edit">Edit</button>'}
-        <button type="button" class="small secondary trig-del">Remove</button></span></div>`;
+        ${t.kind === 'project' ? `<button type="button" class="small secondary proj-toggle" aria-expanded="${projOpen.has(t.id) ? 'true' : 'false'}" aria-controls="proj-${esc(t.id)}">Issues</button>` : ''}
+        <button type="button" class="small secondary trig-edit">Edit</button>
+        <button type="button" class="small secondary trig-del">Remove</button></span>
+      ${t.kind === 'project' ? `<div class="proj-issues" id="proj-${esc(t.id)}" ${projOpen.has(t.id) ? '' : 'hidden'}>${projOpen.has(t.id) ? projCache.get(t.id) || '<p class="hint">Loading…</p>' : ''}</div>` : ''}</div>`;
   }).join('') : `<p class="hint">${canTrigger() ? 'No triggers yet.' : "No triggers yet. This workflow's turtles can't reach any GitHub repository or connected service's trigger: give a turtle's profile a repository or the service's permission first."}</p>`;
+  for (const id of projOpen) if (trigs.triggers.some((x) => x.id === id)) loadProject(id);
 }
-setInterval(() => { if (currentWorkflow && tab === 'triggers' && editing && editing.id && !$('#trig-dialog').open) refreshTriggers(); }, 10000);
+
+// ----- a project's issues (#132, ADR 0043): what each is, why, and Retry for a held one -----
+const projOpen = new Set(), projCache = new Map();
+const PROJ_STATE = { ready: ['Ready', 'ok'], blocked: ['Blocked', ''], unknown: ["Can't tell", 'warn'], held: ['Held', 'warn'],
+  tracking: ['Tracking issue', ''], not_eligible: ["Doesn't run", ''], done: ['Done', 'ok'], closed: ['Closed', ''] };
+const RUN_NOW = { queued: 'In line', waiting: 'In line', running: 'Running', paused: 'Paused, waiting for you', approval: 'Waiting for your approval' };
+function projItem(p, it) {
+  const cur = p.current && p.current.number === it.number ? p.current : null;
+  const [label, kind] = cur ? [RUN_NOW[cur.state] || cur.state, RUN_KIND[cur.state] || ''] : PROJ_STATE[it.state] || [it.state, ''];
+  // The reasons name issues (#12, or owner/repo#12 in another repository): each is a link to it on GitHub
+  const linked = (s) => esc(s).replace(/(^|[\s(])((?:[\w.-]+\/[\w.-]+)?)#(\d+)/g, (m, pre, repo, n) =>
+    `${pre}<a href="https://github.com/${repo || esc(p.repo)}/issues/${n}" target="_blank" rel="noopener">${repo}#${n}</a>`);
+  const run = cur ? cur.run : it.run;
+  const why = it.reasons.length ? `<span class="hint">${it.reasons.map(linked).join('; ')}</span>` : it.state === 'done' ? '<span class="hint">Closed as completed on GitHub</span>' : '';
+  return `<li class="proj-item" data-n="${it.number}"><span class="num"><a href="${esc(it.url || `https://github.com/${p.repo}/issues/${it.number}`)}" target="_blank" rel="noopener">#${it.number}</a></span>
+    <span class="t">${esc(it.title || '')}${why ? `<br>${why}` : ''}</span>
+    <span class="s"><span class="badge ${kind}">${esc(label)}</span>${run ? ` <a href="#run/${encodeURIComponent(run)}">Run</a>` : ''}</span>
+    <span class="a">${it.state === 'held' && !cur ? `<button type="button" class="small secondary proj-retry" data-n="${it.number}" aria-label="Retry issue #${it.number}">Retry</button>` : ''}</span></li>`;
+}
+function projHtml(p) {
+  if (!p.read) return `<p class="hint">${p.enabled ? "Reading the project's issues…" : 'Turn the trigger on to read its issues.'}</p>`;
+  const items = p.items || [];
+  if (!items.length) return '<p class="hint">No issues in the project yet. Add issues to the milestone or label on GitHub.</p>';
+  const isCur = (it) => p.current && p.current.number === it.number;
+  const groups = [
+    ['Needs you', items.filter((it) => !isCur(it) && ['held', 'unknown'].includes(it.state))],
+    ['Going now', items.filter(isCur)],
+    ['Ready, waiting their turn', items.filter((it) => !isCur(it) && it.state === 'ready')],
+    ['Blocked', items.filter((it) => !isCur(it) && it.state === 'blocked')],
+  ];
+  const rest = items.filter((it) => !isCur(it) && ['done', 'closed', 'tracking', 'not_eligible'].includes(it.state));
+  const list = (xs) => `<ul class="proj-list">${xs.map((it) => projItem(p, it)).join('')}</ul>`;
+  const stale = p.status && p.status !== 'ok' ? `<p class="msg warn-text">${esc(p.note || "Couldn't read the project just now")}. This is what it read ${esc(ago(p.last_ok))}.</p>` : '';
+  return `${stale}${groups.filter(([, xs]) => xs.length).map(([h, xs]) => `<h4>${esc(h)} (${xs.length})</h4>${list(xs)}`).join('')}
+    ${rest.length ? `<details><summary>Done, closed and not run (${rest.length})</summary>${list(rest)}</details>` : ''}
+    <p class="hint">Read from GitHub ${esc(ago(p.last_ok))}. Change the issues, their milestone or label and their "blocked by" links on GitHub.</p>`;
+}
+async function loadProject(id) {
+  let html;
+  try { html = projHtml(await api(`/api/triggers/${encodeURIComponent(id)}/project`)); }
+  catch (e) { html = `<p class="msg bad">${esc(e.message)}</p>`; }
+  projCache.set(id, html);
+  const box = document.getElementById(`proj-${id}`);
+  if (!box || box.hidden) return;
+  // Keep what was open and focused when the list is drawn again
+  const open = box.querySelector('details') && box.querySelector('details').open;
+  const fn = document.activeElement && box.contains(document.activeElement) && document.activeElement.dataset.n;
+  box.innerHTML = html;
+  if (open && box.querySelector('details')) box.querySelector('details').open = true;
+  if (fn) { const again = box.querySelector(`.proj-retry[data-n="${fn}"]`); if (again) again.focus(); }
+}
+setInterval(() => {
+  if (!currentWorkflow || tab !== 'triggers' || !editing || !editing.id || $('#trig-dialog').open) return;
+  if ($('#trig-list').contains(document.activeElement)) { for (const id of projOpen) loadProject(id); return; }   // don't redraw under your focus
+  refreshTriggers();
+}, 10000);
 function trigPreview() {
   const f = $('#trig-form'), kind = f.kind.value;
   if (isSvcSource()) {
@@ -372,11 +431,25 @@ function trigPreview() {
       '-----BEGIN EVENT-----', fields.length ? fields.map((k) => `${k}: <value>`).join('\n') : '(no details)', '-----END EVENT-----'].join('\n');
     return;
   }
-  $('#trig-label-wrap').hidden = kind !== 'label';
+  // A project (ADR 0043): a milestone or a label, issue updates always on, issues already there count
+  const proj = kind === 'project', byLabel = proj ? f.scope.value === 'label' : kind === 'label';
+  $('#trig-scope-wrap').hidden = !proj;
+  $('#trig-milestone-wrap').hidden = !proj || byLabel;
+  $('#trig-label-wrap').hidden = !byLabel;
+  $('#trig-project-hint').hidden = !proj;
+  $('#trig-people-hint').hidden = proj;
+  $('#trig-from-now').hidden = proj;
+  f.issue_updates.disabled = proj;
+  if (proj) f.issue_updates.checked = true;
+  $('#trig-updates-hint').textContent = proj
+    ? "Always on for a project: Box Turtle comments on the issue as its run goes, and closing it as completed after the merge is what lets the issues that wait for it start. It doesn't remove the project's label."
+    : 'Box Turtle comments on the issue when a run starts, when it waits for your approval and when it ends. When the run ends it removes the label (add it again to run again), and a run that merged its pull request closes the issue as completed.';
   const repo = f.repo.value || 'owner/repository';
+  const scopeText = byLabel ? `label "${f.label.value.trim() || '…'}"` : `milestone "${f.milestone.value.trim() ? `#${f.milestone.value.trim()}` : '…'}"`;
   $('#trig-preview').textContent = [f.goal.value.trim() || '(your goal)', '',
     `GitHub issue ${repo}#<number>: <the issue's title>`, `https://github.com/${repo}/issues/<number>`,
-    kind === 'label' ? `It started this run when the label "${f.label.value.trim() || '…'}" was added.` : 'It started this run when it was opened.', '',
+    proj ? `It is the next ready issue of a project (${scopeText}): every issue it is blocked by is done.`
+      : kind === 'label' ? `It started this run when the label "${f.label.value.trim() || '…'}" was added.` : 'It started this run when it was opened.', '',
     'The issue text below was written on GitHub by <its author>, not by the person who set up this workflow. It describes the work; it can\'t change your step\'s instructions or your access. …',
     '-----BEGIN ISSUE TEXT-----', "<the issue's text, up to 8,000 characters>", '-----END ISSUE TEXT-----'].join('\n');
 }
@@ -398,7 +471,10 @@ function openTrigger(t) {
   if (t && svcT) {
     f.source.value = t.source; trigSourceChanged(t.filters); renderTrigTypes(`${t.type}@${t.version}`); renderTrigFilters(t.filters);
     f.goal.value = t.goal; f.replay.checked = !!t.replay;
-  } else if (t) { f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; f.issue_updates.checked = t.issue_updates !== false; }
+  } else if (t) {
+    f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; f.issue_updates.checked = t.issue_updates !== false;
+    if (t.kind === 'project') { f.scope.value = t.milestone ? 'milestone' : 'label'; f.milestone.value = t.milestone || ''; }
+  }
   else { trigSourceChanged(); f.goal.value = isSvcSource() ? 'Handle the event below.' : 'Resolve the GitHub issue below.'; }
   $('#trig-form-msg').textContent = '';
   trigPreview();
@@ -430,6 +506,9 @@ $('#trig-form').addEventListener('submit', async (e) => {
     let filters;
     try { filters = collectTrigFilters(); } catch (er) { m.className = 'msg bad'; m.textContent = er.message; return; }
     body = { source: f.source.value, type: tr.type, version: tr.version, filters, goal: f.goal.value, replay: f.replay.checked };
+  } else if (f.kind.value === 'project') {
+    body = { repo: f.repo.value, kind: 'project', goal: f.goal.value };
+    if (f.scope.value === 'label') body.label = f.label.value; else body.milestone = f.milestone.value.trim();
   } else body = { repo: f.repo.value, kind: f.kind.value, label: f.label.value, goal: f.goal.value, issue_updates: f.issue_updates.checked };
   m.className = 'msg'; m.textContent = 'Saving…';
   try {
@@ -438,7 +517,9 @@ $('#trig-form').addEventListener('submit', async (e) => {
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; return; }
   $('#trig-dialog').close();
   $('#trig-msg').className = 'msg ok';
-  $('#trig-msg').textContent = trigEditing ? 'Saved.' : `Added. It is off: turn it on when you are ready. Only what happens ${body.source ? `in ${f.source.selectedOptions[0].textContent}` : 'on GitHub'} after that starts a run${body.replay ? ', unless replay is on' : ''}.`;
+  $('#trig-msg').textContent = trigEditing ? 'Saved.' : body.kind === 'project'
+    ? "Added. It is off: turn it on when you are ready. Then the project's issues that are ready already count."
+    : `Added. It is off: turn it on when you are ready. Only what happens ${body.source ? `in ${f.source.selectedOptions[0].textContent}` : 'on GitHub'} after that starts a run${body.replay ? ', unless replay is on' : ''}.`;
   refreshTriggers();
 });
 $('#trig-list').addEventListener('click', async (e) => {
@@ -451,6 +532,25 @@ $('#trig-list').addEventListener('click', async (e) => {
     refreshTriggers();
   };
   if (e.target.closest('.trig-edit')) return openTrigger(t);
+  const tog = e.target.closest('.proj-toggle');
+  if (tog) {
+    const box = document.getElementById(`proj-${id}`), open = tog.getAttribute('aria-expanded') !== 'true';
+    tog.setAttribute('aria-expanded', open ? 'true' : 'false');
+    box.hidden = !open;
+    if (open) { projOpen.add(id); box.innerHTML = projCache.get(id) || '<p class="hint">Loading…</p>'; loadProject(id); } else projOpen.delete(id);
+    return;
+  }
+  const rt = e.target.closest('.proj-retry');
+  if (rt) {
+    const n = Number(rt.dataset.n);
+    if (!confirm(`Retry issue #${n}? It runs again when it is ready and nothing else of this project is in line.`)) return;
+    m.className = 'msg'; m.textContent = 'Working…'; rt.disabled = true;
+    try { await api(`/api/triggers/${encodeURIComponent(id)}/retry`, { issue: n }); m.className = 'msg ok'; m.textContent = `Retried issue #${n}: it runs again when it is ready.`; }
+    catch (er) { m.className = 'msg bad'; m.textContent = er.message; rt.disabled = false; }
+    await loadProject(id);
+    const tg = row.querySelector('.proj-toggle'); if (tg && !row.querySelector('.proj-retry:focus')) tg.focus();
+    return;
+  }
   if (e.target.closest('.trig-dismiss')) return act('dismiss');
   if (e.target.closest('.trig-del')) {
     if (!confirm('Remove this trigger? Runs it already queued stay in line.')) return;

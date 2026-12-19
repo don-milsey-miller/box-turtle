@@ -483,12 +483,22 @@
         <span class="hint">Only repositories this workflow's turtles can already reach. A trigger never adds access.</span></label>
       <fieldset class="wide"><legend>What starts a run</legend>
         <label class="inline"><input type="radio" name="kind" value="label" checked> A label is added to an issue</label>
-        <label class="inline"><input type="radio" name="kind" value="issue"> A new issue is opened</label></fieldset>
+        <label class="inline"><input type="radio" name="kind" value="issue"> A new issue is opened</label>
+        <label class="inline"><input type="radio" name="kind" value="project"> A project: a milestone's or a label's issues, one at a time, in the order GitHub's "blocked by" links set</label></fieldset>
+      <fieldset class="wide" id="trig-scope-wrap" hidden><legend>The project's issues</legend>
+        <label class="inline"><input type="radio" name="scope" value="milestone" checked> In a milestone</label>
+        <label class="inline"><input type="radio" name="scope" value="label"> With a label</label>
+        <label id="trig-milestone-wrap">Milestone number <input name="milestone" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 3">
+          <span class="hint">From the milestone's address on GitHub: …/milestone/3.</span></label></fieldset>
       <label class="wide" id="trig-label-wrap">Label <input name="label" maxlength="50" placeholder="e.g. box-turtle"></label>
-      <p class="wide hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
+      <p class="wide hint" id="trig-people-hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
         a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.</p>
+      <p class="wide hint" id="trig-project-hint" hidden>An issue runs when every issue it is blocked by is closed as
+        completed, lowest number first, one at a time. Only issues opened by the owner, a member or a collaborator run;
+        issues with sub-issues (tracking issues) never do. An issue whose run doesn't merge is held until you retry it.
+        Issues already in the project count when you turn it on.</p>
       <label class="wide inline"><input type="checkbox" name="issue_updates" checked> Keep the issue up to date</label>
-      <p class="wide hint">Box Turtle comments on the issue when a run starts, when it waits for your approval and when it
+      <p class="wide hint" id="trig-updates-hint">Box Turtle comments on the issue when a run starts, when it waits for your approval and when it
         ends. When the run ends it removes the label (add it again to run again), and a run that merged its pull request
         closes the issue as completed.</p>
       </div>
@@ -502,7 +512,7 @@
       <label class="wide">Goal <textarea name="goal" rows="4" maxlength="4000" required></textarea>
         <span class="hint">The issue or event is added after it. Each step's instructions still set its job and limits.</span></label>
       <div class="wide"><b>What the turtles get</b><pre id="trig-preview" class="preview" tabindex="0" aria-label="What the turtles get"></pre></div>
-      <p class="wide hint">Turning a trigger on starts from that moment: nothing that already happened starts a run.</p>
+      <p class="wide hint" id="trig-from-now">Turning a trigger on starts from that moment: nothing that already happened starts a run.</p>
       <div class="wide dialog-actions">
         <button type="submit">Save trigger</button>
         <button type="button" id="trig-cancel" class="secondary">Close</button>

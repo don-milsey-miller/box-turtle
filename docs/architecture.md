@@ -193,7 +193,7 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   record: an issue is done when it is closed as completed. Turning one on approves the whole scope (issues already in
   it count), but only issues opened by the owner, a member or a collaborator run, never tracking issues (those with
   sub-issues) or issues opened by apps. One project per repository; it always keeps its issues up to date. **Done so
-  far:** configuration (add through the API, turn on and off, checks, backup) and **reading the backlog**: a project
+  far:** configuration (add and edit on a workflow's Triggers tab, turn on and off, checks, backup) and **reading the backlog**: a project
   that is on is read every minute (in full every 15 minutes) and each issue is ready, blocked (with why: waiting for
   #12, closed as not planned, in another repository, can't be read, a cycle), a tracking issue, not eligible, done or
   closed. A failed read keeps the last one. **Starting issues:** a project puts its lowest-numbered ready issue in
@@ -201,8 +201,8 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   line); the line's order, Pause and your own work first apply as for any automatic run. An issue whose run ended
   without a merge (failed, cancelled, rejected, removed from the line) is held and doesn't run again on its own;
   Activity says so, and so does the issue's state ("held", with the run and what to do). **Retry** frees it: it runs
-  again when it is ready and the project's turn comes (for now through
-  `POST /api/triggers/<id>/retry` with `{"issue": <number>}`; the dashboard button comes with the project view). A
+  again when it is ready and the project's turn comes (**Retry** in the project's
+  **Issues** list, or `POST /api/triggers/<id>/retry` with `{"issue": <number>}`). A
   merge closes the issue as completed and reads the project again, so what waits for it starts soon after. If the
   merge happened but the issue couldn't be closed, the issue stays held and says to close it on GitHub; what waits for
   it doesn't start on the run's word alone. Holds and retries are worked out from the runs and kept in the database,

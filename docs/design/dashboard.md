@@ -233,13 +233,28 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   date** (on by default): Box Turtle comments on the issue when the run starts, needs you (an approval, or a step that
   has waited 3 minutes for an answer) and ends, closes the issue when the run merges its code, and removes the
   trigger's label when the run ends.
-- **Project triggers** (#127, ADR 0043; configuration, reading and starting issues so far): in the list a project reads "Project: issues in
-  milestone **Download queue v2** on owner/app, in dependency order" (or "in label **…**"), with the On/Off switch and
-  **Remove** but no **Edit**: until the dashboard part (#132) it is added and changed through the API. While on it
+- **Project triggers** (#127, ADR 0043): in the list a project reads "Project: issues in
+  milestone **Download queue v2** on owner/app, in dependency order" (or "in label **…**"), with the On/Off switch,
+  **Issues**, **Edit** and **Remove**. The trigger dialog's **What starts a run** has a third choice, **A project**:
+  then **The project's issues** asks for a milestone (its number, from …/milestone/3) or a label, a note says how
+  issues are ordered and who can start work, **Keep the issue up to date** is on and can't be turned off (it says
+  why), "Turning a trigger on starts from that moment" is hidden (issues already in a project count), and the preview
+  says "It is the next ready issue of a project". Bad settings are refused in the dialog with what to do (neither a
+  milestone nor a label, a milestone number that isn't one, a second project on a repository). **Issues** (a
+  disclosure button, `aria-expanded`) opens the project's issues under its row, read from Box Turtle's last read:
+  **Needs you** (held, with why and **Retry**; can't tell, with why), **Going now** (in line, running, waiting for
+  your approval, paused, with a link to the run), **Ready, waiting their turn**, **Blocked** (why, each issue it waits
+  for linked to GitHub), then folded away **Done, closed and not run** (done says "Closed as completed on GitHub";
+  closed as not planned, tracking issues, issues opened by apps or by people outside the repository). Each issue
+  number links to GitHub. **Retry** asks first, says what it does, and keeps focus on **Issues**. An empty project
+  says to add issues on GitHub; a failed read shows what was read last and when. The list refreshes every 10 seconds
+  without redrawing under your keyboard focus. While on it
   says **Working**, "Issue #2 is in line. Checked 1 min ago: 1 ready, 1 blocked, 1 done." (or running, waiting for
   your approval, paused), **Watching** with "Nothing can start: every open issue waits for something." or "Nothing
   left to start.", **Reading** before the first read, **Too many issues** past 1,000, and read failures as other
-  triggers (**Action required**, **Retrying**, **Waiting for GitHub**). A project's run says on the run page that it
+  triggers (**Action required**, **Retrying**, **Waiting for GitHub**). With held issues and nothing ready it says
+  **Needs you** and "One issue is held after a run that didn't merge: open Issues on the workflow's Triggers tab to see
+  why and retry." A project's run says on the run page that it
   was started by "issue #2, the next ready issue of the project in milestone …", and that the front of the line
   skips it if it was closed, left the project or is no longer ready. Turning it on says that issues already in the
   project count. After any trigger's switch, keyboard focus stays on that switch.
