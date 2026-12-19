@@ -2353,6 +2353,9 @@ class Supervisor:
             elif op == "github_project_check":   # before a project trigger turns on (ADR 0043); read only
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.project_check, req.get("repo"), req.get("milestone"),
                                                                req.get("label")))}
+            elif op == "github_project_read":   # a project trigger's issues and their blockers (ADR 0043, #129); read only
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.project_read, req.get("repo"), req.get("milestone"),
+                                                               req.get("label"), req.get("etags"), req.get("full") is True))}
             elif op == "github_issue_update":   # notes on the issue that started a run (#113): comment, label, close
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.issue_update, req.get("repo"), req.get("number"),
                                                                req.get("comment"), req.get("close", False), req.get("remove_label")))}

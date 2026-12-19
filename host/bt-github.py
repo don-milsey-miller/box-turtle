@@ -754,6 +754,99 @@ def project_check(repo, milestone=None, label=None):
     return out
 
 
+PROJECT_PAGES = 10       # 1,000 issues in one project at most per read; past it the read is incomplete
+_REPO_URL_RE = re.compile(r"/repos/([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})$")
+
+
+def _repo_of(url):
+    m = _REPO_URL_RE.search(url or "")
+    return m.group(1) if m else None
+
+
+def project_read(repo, milestone=None, label=None, etags=None, full=False):
+    """The issues of a project trigger's scope and what blocks each open one (ADR 0043, #129). Read only, facts only:
+    central command decides what is ready. The list is read page by page with the ETags of the last read; when every
+    page is unchanged (304, free) and full is False the answer is "unchanged" and nothing else is read. Otherwise each
+    open issue that has blockers (total_blocked_by > 0) gets its blocked_by list, with each blocker's repository, state
+    and state reason (GitHub's own blocked_by count treats a blocker closed as not planned as done: never used).
+    Returns {status: ok|unchanged|auth|rate|error, etags, issues, complete, error, reset_at}. An issue: number, title,
+    url, state, state_reason, author, author_type, author_association, is_pr, sub_issues, blocked_by_total and
+    blocked_by (list of {repo, number, state, state_reason}) or blocked_by_error. Never issue bodies, never tokens."""
+    if (milestone is None) == (label is None):
+        return {"status": "error", "error": "give a milestone or a label"}
+    if milestone is not None and (not isinstance(milestone, int) or isinstance(milestone, bool) or not 1 <= milestone <= 1000000):
+        return {"status": "error", "error": "bad milestone number"}
+    if label is not None and (not isinstance(label, str) or not 1 <= len(label) <= 50 or "," in label):
+        return {"status": "error", "error": "bad label"}
+    etags = etags or []
+    if not isinstance(etags, list) or len(etags) > PROJECT_PAGES or not all(e is None or (isinstance(e, str) and len(e) < 200) for e in etags):
+        return {"status": "error", "error": "bad etags"}
+    try:
+        tok = _poll_token(repo)
+    except GitHubError as e:
+        return _token_failure(e)
+    scope = f"milestone={milestone}" if milestone is not None else "labels=" + urllib.parse.quote(label, safe="")
+    base = f"/repos/{repo}/issues?{scope}&state=all&sort=created&direction=asc&per_page=100"
+    pages, new_etags, changed, complete = {}, [], bool(full), False
+    try:
+        for page in range(1, PROJECT_PAGES + 1):
+            old = etags[page - 1] if page - 1 < len(etags) and not full else None
+            code, data, h = _get(f"{base}&page={page}", tok, old)
+            if code == 304:
+                pages[page] = None
+                new_etags.append(old)
+                if page == len(etags):   # the last page last time was unchanged, so it was short then and still is
+                    complete = True
+                    break
+                continue
+            if code != 200 or not isinstance(data, list):
+                return _failure(code, data, h)
+            changed = True
+            pages[page] = data
+            new_etags.append(h.get("etag"))
+            if len(data) < 100:
+                complete = True
+                break
+        if len(new_etags) != len(etags):
+            changed = True
+        if not changed:
+            return {"status": "unchanged", "etags": new_etags}
+        for page, data in list(pages.items()):   # something changed: the pages that were unchanged are read again
+            if data is None:
+                code, data, h = _get(f"{base}&page={page}", tok)
+                if code != 200 or not isinstance(data, list):
+                    return _failure(code, data, h)
+                pages[page] = data
+                new_etags[page - 1] = h.get("etag")
+        issues = []
+        for page in sorted(pages):
+            for x in pages[page]:
+                if not isinstance(x, dict) or not isinstance(x.get("number"), int):
+                    continue
+                deps = x.get("issue_dependencies_summary") or {}
+                i = {"number": x["number"], "title": (x.get("title") or "")[:300], "url": x.get("html_url"),
+                     "state": x.get("state"), "state_reason": x.get("state_reason"),
+                     "author": (x.get("user") or {}).get("login"), "author_type": (x.get("user") or {}).get("type"),
+                     "author_association": x.get("author_association"), "is_pr": "pull_request" in x,
+                     "sub_issues": int((x.get("sub_issues_summary") or {}).get("total") or 0),
+                     "blocked_by_total": int(deps.get("total_blocked_by") or 0), "blocked_by": []}
+                if i["state"] == "open" and not i["is_pr"] and i["blocked_by_total"] > 0:
+                    code, data, h = _get(f"/repos/{repo}/issues/{i['number']}/dependencies/blocked_by?per_page=100", tok)
+                    if code == 200 and isinstance(data, list):
+                        i["blocked_by"] = [{"repo": _repo_of(b.get("repository_url")), "number": b.get("number"),
+                                            "state": b.get("state"), "state_reason": b.get("state_reason")}
+                                           for b in data if isinstance(b, dict) and isinstance(b.get("number"), int)]
+                    else:
+                        f = _failure(code, data, h)
+                        if f["status"] == "rate":
+                            return f
+                        i["blocked_by"], i["blocked_by_error"] = None, f["error"]
+                issues.append(i)
+    except GitHubError as e:
+        return _token_failure(e)
+    return {"status": "ok", "etags": new_etags, "issues": issues, "complete": complete}
+
+
 ISSUE_NOTE_MAX = 6000
 
 

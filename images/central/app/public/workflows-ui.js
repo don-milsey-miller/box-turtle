@@ -214,8 +214,17 @@ function trigStatus(t) {
   if (t.missed_at) return ['May have missed events', 'warn', t.source && t.source !== 'github'
     ? `On ${when(t.missed_at)} ${t.source_title || t.source} dropped events before Box Turtle read them.`
     : `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
-  // Reading the backlog and starting its issues come with project discovery and admission (#129, #130)
-  if (t.health === 'project') return ['On', 'ok', "Project triggers don't start runs yet in this version."];
+  // A project's backlog is read (#129); starting its issues comes with admission (#130)
+  if (t.kind === 'project') {
+    const notYet = "Project triggers don't start runs yet in this version.";
+    if (t.health === 'starting' || !(t.project && t.project.read) && t.health === 'ok') return ['Reading', 'ok', `Reading the project's issues for the first time. ${notYet}`];
+    if (t.health === 'incomplete') return ['Too many issues', 'warn', 'The project has more than 1,000 issues, more than one read covers, so none of them starts. Narrow it to a smaller milestone or label.'];
+    if (t.health === 'ok') {
+      const k = t.project.counts || {};
+      const parts = [`${k.ready || 0} ready`, `${k.blocked || 0} blocked`, k.unknown ? `${k.unknown} unknown` : '', `${k.done || 0} done`].filter(Boolean).join(', ');
+      return ['Reading', 'ok', `Checked ${ago(t.last_ok)}: ${parts}. ${notYet}`];
+    }
+  }
   if (t.health === 'auth') return ['Action required', 'bad', `${t.health_note || 'GitHub refused access.'} Checked again every 15 minutes.`];
   if (t.health === 'rate') return ['Waiting for GitHub', 'warn', "GitHub's rate limit was reached; checking resumes after its reset."];
   if (t.health === 'error') return ['Retrying', 'warn', t.health_note || ''];

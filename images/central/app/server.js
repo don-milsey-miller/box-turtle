@@ -747,6 +747,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/automation/resume') return send(res, 200, W.pauseAuto(false));
     if ((m = url.pathname.match(/^\/api\/triggers\/(g-[0-9a-f]{8})(\/[a-z]+)?$/))) {
       const id = m[1], sub = m[2] || '';
+      if (req.method === 'GET' && sub === '/project') return send(res, 200, { ok: true, ...TR.project(id) });   // #129: read only
       if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
       const b = await readJson(req);
       if (sub === '') return send(res, 200, await TR.update(id, b));
