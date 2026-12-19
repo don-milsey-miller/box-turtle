@@ -70,6 +70,12 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
   on anything the issue asks beyond that. When drafting a workflow meant to run from a trigger, write steps that
   work from the issue's description and say what they must not do. The same holds for a connected service's
   event (#81): its fields arrive fenced as someone else's text, and a trigger never gives a turtle access.
+- Preparing a backlog for a project trigger (ADR 0043; being built, see the README): use GitHub itself. Put the
+  issues in one milestone (or under one label), link order with GitHub's **blocked by** relationships (never "depends
+  on #12" in the text: Box Turtle ignores it), and keep roadmap or epic issues as parents with **sub-issues** (an
+  issue with sub-issues never runs). Write each issue with its acceptance criteria. Only issues opened by the owner,
+  a member or a collaborator run, so create them with the owner's own `gh` login, not through an app. The owner turns
+  the project on; you never do.
 - Don't describe turtles as secure or isolated: the microVM design hasn't had an independent security review.
 - Don't describe planned features as available. Check the status table in [README.md](README.md).
 - Linux only (Rocky Linux 10 reference). Don't add Windows or macOS instructions.

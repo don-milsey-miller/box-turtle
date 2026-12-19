@@ -11,6 +11,9 @@
 //   the extension (source), one of its declared trigger types and filter values. The host reads the service's outbox
 //   (ext_events); central keeps the cursor per source and acknowledges what it has stored. Subscribing needs the
 //   trigger's permission in one of the workflow's turtles; a trigger never grants anything. GitHub's code is unchanged.
+// - Project triggers (#127, dev ADR 0043) run a backlog: a repository's milestone or label, issues in dependency order.
+//   #128 is their configuration: one per repository, issue updates always on, no baseline (turning one on approves the
+//   scope). Until discovery (#129) and admission (#130) are built, one that is on reads nothing and starts nothing.
 'use strict';
 const crypto = require('node:crypto');
 
@@ -22,6 +25,9 @@ const MAX_PER_WORKFLOW = 5;
 const MAX_TRIGGERS = 20;
 const GOAL_MAX = 4000;
 const KINDS = { label: 'labels', issue: 'issues' };   // trigger kind -> what the host polls
+const PROJECT = 'project';                       // a backlog in dependency order (ADR 0043); not polled as events
+const MILESTONE_MAX = 1000000;
+const isProject = (t) => !!t && !isSvc(t) && t.kind === PROJECT;
 const TRUSTED_AUTHORS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const EXT_RE = /^[a-z][a-z0-9-]{1,30}$/;
@@ -45,7 +51,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const trigCols = db.prepare('PRAGMA table_info(wf_triggers)').all().map((c) => c.name);
   // #113: issue_updates (keep the issue that started a run up to date); #102: label_missing (last check: no such label)
   for (const col of ["source TEXT DEFAULT 'github'", 'type TEXT', 'version INTEGER', 'filters TEXT', 'replay INTEGER DEFAULT 0',
-    'issue_updates INTEGER DEFAULT 1', 'label_missing INTEGER DEFAULT 0', 'label_checked INTEGER']) {
+    'issue_updates INTEGER DEFAULT 1', 'label_missing INTEGER DEFAULT 0', 'label_checked INTEGER',
+    'milestone INTEGER', 'milestone_title TEXT']) {   // ADR 0043: a project trigger's scope is a milestone or a label
     if (!trigCols.includes(col.split(' ')[0])) db.exec(`ALTER TABLE wf_triggers ADD COLUMN ${col}`);
   }
   if (!db.prepare('PRAGMA table_info(wf_trigger_polls)').all().some((c) => c.name === 'source')) {
@@ -60,6 +67,9 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`),
     update: db.prepare('UPDATE wf_triggers SET repo = ?, kind = ?, label = ?, goal = ?, updated = ? WHERE id = ?'),
     setUpdates: db.prepare('UPDATE wf_triggers SET issue_updates = ? WHERE id = ?'),
+    setMilestone: db.prepare('UPDATE wf_triggers SET milestone = ?, milestone_title = ? WHERE id = ?'),
+    projectOf: db.prepare("SELECT * FROM wf_triggers WHERE kind = 'project' AND (source IS NULL OR source = 'github') AND lower(repo) = lower(?)"),
+    labelsOn: db.prepare("SELECT * FROM wf_triggers WHERE kind IN ('label', 'project') AND (source IS NULL OR source = 'github') AND lower(repo) = lower(?) AND label IS NOT NULL"),
     setLabelMissing: db.prepare('UPDATE wf_triggers SET label_missing = ?, label_checked = ? WHERE id = ?'),
     on: db.prepare('UPDATE wf_triggers SET enabled = 1, baseline = ?, enabled_at = ?, missed_at = NULL, off_reason = NULL WHERE id = ?'),
     off: db.prepare('UPDATE wf_triggers SET enabled = 0, off_reason = ? WHERE id = ?'),
@@ -98,8 +108,10 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   }
   const extTitle = (eid) => ((extCache || []).find((e) => e.id === eid) || {}).title || eid;
   const pollKey = (t) => (isSvc(t) ? `${t.repo} events` : `${t.repo} ${KINDS[t.kind]}`);
+  const scopeText = (t) => (t.milestone ? `milestone ${t.milestone_title ? `"${t.milestone_title}"` : `#${t.milestone}`}` : `label "${t.label}"`);
   const label = (t) => (isSvc(t) ? `"${t.label || t.type}" from ${extTitle(t.source || t.repo)}`
-    : t.kind === 'label' ? `label "${t.label}" on ${t.repo}` : `new issue on ${t.repo}`);
+    : t.kind === PROJECT ? `project: ${scopeText(t)} on ${t.repo}`
+      : t.kind === 'label' ? `label "${t.label}" on ${t.repo}` : `new issue on ${t.repo}`);
   const filtersOf = (t) => { try { return JSON.parse(t.filters || '{}') || {}; } catch { return {}; } };
   const wfName = (id) => { try { return W.get(id).name; } catch { return 'a deleted workflow'; } };
 
@@ -228,29 +240,57 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
         : "This workflow's turtles can't reach any GitHub repository. Give a turtle's profile a repository first.");
     }
     const kind = String(b.kind || '');
-    if (!KINDS[kind]) throw new TriggerError('Choose what starts the run: a label added to an issue, or a new issue.');
-    let lab = null;
-    if (kind === 'label') {
-      lab = String(b.label || '').trim();
-      if (!lab || lab.length > 50 || /[\r\n,]/.test(lab)) throw new TriggerError('Label: 1 to 50 characters, no commas.');
+    if (!KINDS[kind] && kind !== PROJECT) throw new TriggerError('Choose what starts the run: a label added to an issue, a new issue, or a project.');
+    let lab = null, milestone = null;
+    const labelOf = () => {
+      const l = String(b.label || '').trim();
+      if (!l || l.length > 50 || /[\r\n,]/.test(l)) throw new TriggerError('Label: 1 to 50 characters, no commas.');
+      return l;
+    };
+    if (kind === 'label') lab = labelOf();
+    if (kind === PROJECT) {
+      // The scope: exactly one of a milestone (its number, as in the milestone's address on GitHub) or a label
+      const hasM = b.milestone != null && b.milestone !== '', hasL = b.label != null && String(b.label).trim() !== '';
+      if (hasM === hasL) throw new TriggerError('Project: choose its issues by a milestone or by a label (one of them).');
+      if (hasM) {
+        milestone = Number(b.milestone);
+        if (!Number.isInteger(milestone) || milestone < 1 || milestone > MILESTONE_MAX) throw new TriggerError("Milestone: its number, as in the milestone's address on GitHub (…/milestone/3).");
+      } else lab = labelOf();
+      // ADR 0043: the closing note is how dependents learn an issue is done
+      if (b.issue_updates === false || b.issue_updates === 0) throw new TriggerError("A project trigger keeps its issues up to date: closing an issue when its merge is done is how the issues that wait for it can start. It can't be turned off.");
     }
     const goal = String(b.goal || '').trim();
     if (!goal || goal.length > GOAL_MAX) throw new TriggerError(`Goal: 1 to ${GOAL_MAX.toLocaleString('en')} characters. The issue is added to it.`);
-    const updates = b.issue_updates === undefined || b.issue_updates === null ? true : b.issue_updates === true || b.issue_updates === 1;
-    return { repo, kind, label: lab, goal, updates };
+    const updates = kind === PROJECT ? true : b.issue_updates === undefined || b.issue_updates === null ? true : b.issue_updates === true || b.issue_updates === 1;
+    return { repo, kind, label: lab, milestone, goal, updates };
+  }
+  // ADR 0043: one project per repository, and a label means one thing on a repository (a project's or a label trigger's)
+  function conflicts(c, selfId = null) {
+    if (c.kind === PROJECT) {
+      const other = s.projectOf.all(c.repo).find((x) => x.id !== selfId);
+      if (other) throw new TriggerError(`${c.repo} already has a project trigger, on ${wfName(other.workflow_id)}. A repository has one project, so no issue is claimed twice.`, 409);
+    }
+    if (c.label && (c.kind === PROJECT || c.kind === 'label')) {
+      const other = s.labelsOn.all(c.repo).find((x) => x.id !== selfId && x.kind !== c.kind && x.label.toLowerCase() === c.label.toLowerCase());
+      if (other) {
+        throw new TriggerError(c.kind === PROJECT
+          ? `The label "${c.label}" already starts ${wfName(other.workflow_id)} on ${c.repo}. Choose another label for the project, so one label means one thing.`
+          : `The label "${c.label}" marks the issues of a project on ${c.repo} (${wfName(other.workflow_id)}). Choose another label.`, 409);
+      }
+    }
   }
   // #102: a label trigger on a label the repository doesn't have would wait forever. Checked when it is saved, turned
   // on, and every 5 minutes while it is missing; when the host can't say, the last answer stands.
   const LABEL_RECHECK_MS = 5 * 60 * 1000;
   async function labelCheck(id) {
     const t = s.get.get(id);
-    if (!t || isSvc(t) || t.kind !== 'label' || !t.label) { if (t && t.label_missing) s.setLabelMissing.run(0, Date.now(), id); return; }
+    if (!t || isSvc(t) || (t.kind !== 'label' && t.kind !== PROJECT) || !t.label) { if (t && t.label_missing) s.setLabelMissing.run(0, Date.now(), id); return; }
     let r;
     try { r = await sup({ op: 'github_label', repo: t.repo, label: t.label }, 30000); } catch { return; }
     if (!r || !r.ok || r.status !== 'ok') return;
     s.setLabelMissing.run(r.exists ? 0 : 1, Date.now(), id);
     if (!r.exists && !t.label_missing) {
-      ev('workflow', `The trigger ${label(t)} for ${wfName(t.workflow_id)} waits for the label "${t.label}", which ${t.repo} doesn't have yet: create it on GitHub`,
+      ev('workflow', `The trigger ${label(t)} for ${wfName(t.workflow_id)} ${t.kind === PROJECT ? 'finds its issues by' : 'waits for'} the label "${t.label}", which ${t.repo} doesn't have yet: create it on GitHub`,
         { level: 'attention', ref: `trigger:${id}`, url: `https://github.com/${t.repo}/labels` });
     }
   }
@@ -260,10 +300,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   function create(workflowId, b) {
     if (wantsSvc(b)) return createSvc(workflowId, b);
     const c = check(b, workflowId);
+    conflicts(c);
     room(workflowId);
     const id = rid(), now = Date.now();
     s.insert.run(id, workflowId, c.repo, c.kind, c.label, c.goal, now, now);
     s.setUpdates.run(c.updates ? 1 : 0, id);
+    if (c.milestone) s.setMilestone.run(c.milestone, null, id);
     ev('workflow', `Added a trigger to ${wfName(workflowId)}: ${label(c)} (off until you turn it on)`);
     labelCheck(id).catch(() => {});   // in the background: saving never waits for GitHub
     return id;
@@ -296,9 +338,11 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       return { ok: true };
     }
     const c = check(b, t.workflow_id);
-    const watchChanged = c.repo !== t.repo || c.kind !== t.kind || c.label !== t.label;
+    conflicts(c, id);
+    const watchChanged = c.repo !== t.repo || c.kind !== t.kind || c.label !== t.label || (c.milestone || null) !== (t.milestone || null);
     s.update.run(c.repo, c.kind, c.label, c.goal, Date.now(), id);
     s.setUpdates.run(c.updates ? 1 : 0, id);
+    if ((c.milestone || null) !== (t.milestone || null)) s.setMilestone.run(c.milestone, null, id);
     if (watchChanged) s.setLabelMissing.run(0, null, id);
     await labelCheck(id);
     ev('workflow', `Changed a trigger of ${wfName(t.workflow_id)}: ${label(c)}`);
@@ -329,6 +373,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       }
       return { ok: true };
     }
+    if (isProject(t)) return enableProject(t, quiet);
     check(t, t.workflow_id);   // still allowed?
     const what = KINDS[t.kind];
     const r = await sup({ op: 'github_poll', repo: t.repo, what }, 60000);
@@ -341,6 +386,37 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     s.pollInsert.run(t.repo, what, r.top || 0, r.top_time || Math.floor(now / 1000), now + POLL_MS, now);
     if (!quiet) ev('workflow', `Turned on the trigger ${label(t)} for ${wfName(t.workflow_id)}. Only what happens from now on starts a run.`);
     await labelCheck(id);
+    return { ok: true };
+  }
+
+  // ADR 0043: no baseline (turning it on approves the scope, issues already in it count). Checks the repository can be
+  // read, the scope exists, and Box Turtle can update the issues; each failure says what to fix.
+  async function enableProject(t, quiet) {
+    const c = check(t, t.workflow_id);
+    conflicts(c, t.id);
+    let r;
+    try { r = await sup({ op: 'github_project_check', repo: t.repo, ...(t.milestone ? { milestone: t.milestone } : { label: t.label }) }, 60000); }
+    catch (e) { r = { ok: false, error: String(e.message || e) }; }
+    if (!r.ok || r.status !== 'ok') {
+      throw new TriggerError(`Couldn't read ${t.repo} on GitHub: ${r.error || r.status}${r.status === 'auth' ? '' : '. Try again in a minute.'}`, 502);
+    }
+    if (t.milestone) {
+      const m = r.milestone || {};
+      if (!m.exists) throw new TriggerError(`${t.repo} has no milestone #${t.milestone}. Check its number in the milestone's address on GitHub.`);
+      if (m.state !== 'open') throw new TriggerError(`The milestone "${m.title}" on ${t.repo} is closed. Reopen it on GitHub, or choose an open one.`);
+      s.setMilestone.run(t.milestone, m.title, t.id);
+    } else if (!r.label_exists) {
+      s.setLabelMissing.run(1, Date.now(), t.id);
+      throw new TriggerError(`${t.repo} has no label "${t.label}". Create it on GitHub, then turn the project on.`);
+    } else s.setLabelMissing.run(0, Date.now(), t.id);
+    if (!r.can_update_issues) {
+      throw new TriggerError(`Box Turtle can't update issues on ${t.repo} (${String(r.update_error || 'refused').replace(/[.?!]+$/, '')}). A project needs it: closing an issue is how the issues that wait for it can start. Accept the GitHub App's issue permission on GitHub, then try again.`);
+    }
+    s.seenDelTrigger.run(t.id);
+    s.on.run(0, Date.now(), t.id);
+    if (!quiet) {
+      ev('workflow', `Turned on the project trigger ${label(s.get.get(t.id))} for ${wfName(t.workflow_id)}. Issues already in it count; tracking issues and issues opened by apps never run.`);
+    }
     return { ok: true };
   }
 
@@ -443,6 +519,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
         let ok = false;
         try { ok = allowedRepos(t.workflow_id).includes(t.repo); } catch { ok = false; }
         if (!ok) { disable(t.id, `the workflow's turtles can no longer reach ${t.repo}`); continue; }
+        if (isProject(t)) continue;   // its backlog is read by project discovery (#129), not as events
         const k = `${t.repo} ${KINDS[t.kind]}`;
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k).push(t);
@@ -551,7 +628,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   // A service trigger keeps its source, type, version, filters and goal; never its cursor, events or the replay choice
   const docOf = (workflowId) => s.ofWf.all(workflowId).map((t) => (isSvc(t)
     ? { id: t.id, source: t.source, type: t.type, version: t.version, filters: filtersOf(t), label: t.label, goal: t.goal }
-    : { id: t.id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal }));
+    : { id: t.id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, ...(t.milestone ? { milestone: t.milestone } : {}) }));
   // The shape of a backup's trigger list, checked before anything is applied (null: an older backup without triggers)
   function parseDoc(list, where) {
     if (list === undefined) return null;
@@ -563,9 +640,10 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
           || !x.filters || typeof x.filters !== 'object' || Array.isArray(x.filters)) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
         return { id: x.id, source: x.source, type: x.type, version: x.version, filters: x.filters, label: x.label == null ? null : x.label, goal: x.goal };
       }
-      if (!x || typeof x !== 'object' || !/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !KINDS[x.kind] || !REPO_RE.test(String(x.repo || ''))
-        || typeof x.goal !== 'string' || (x.label != null && typeof x.label !== 'string')) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
-      return { id: x.id, repo: x.repo, kind: x.kind, label: x.label == null ? null : x.label, goal: x.goal };
+      if (!x || typeof x !== 'object' || !/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !(KINDS[x.kind] || x.kind === PROJECT) || !REPO_RE.test(String(x.repo || ''))
+        || typeof x.goal !== 'string' || (x.label != null && typeof x.label !== 'string')
+        || (x.milestone != null && (!Number.isInteger(x.milestone) || x.milestone < 1 || x.milestone > MILESTONE_MAX))) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
+      return { id: x.id, repo: x.repo, kind: x.kind, label: x.label == null ? null : x.label, goal: x.goal, ...(x.milestone != null ? { milestone: x.milestone } : {}) };
     });
   }
   // Replace a workflow's triggers with a backup's (the caller holds the transaction). Same as here: left as it is.
@@ -588,9 +666,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       let id = x.id, local = s.get.get(id);
       if (local && local.workflow_id !== workflowId) { id = rid(); local = null; }   // that id belongs to another workflow here
       keep.add(id);
-      if (local && local.repo === c.repo && local.kind === c.kind && (local.label || null) === c.label && local.goal === c.goal) continue;
+      if (local && local.repo === c.repo && local.kind === c.kind && (local.label || null) === c.label && (local.milestone || null) === (c.milestone || null) && local.goal === c.goal) continue;
+      conflicts(c, local ? id : null);   // ADR 0043: one project per repository, one meaning per label
       if (local) { s.update.run(c.repo, c.kind, c.label, c.goal, Date.now(), id); s.off.run(null, id); s.seenDelTrigger.run(id); out.changed++; }
       else { s.insert.run(id, workflowId, c.repo, c.kind, c.label, c.goal, Date.now(), Date.now()); out.added++; }
+      s.setMilestone.run(c.milestone, null, id);
+      if (c.kind === PROJECT) s.setUpdates.run(1, id);
     }
     for (const t of s.ofWf.all(workflowId)) if (!keep.has(t.id)) { s.del.run(t.id); s.seenDelTrigger.run(t.id); out.removed++; }
     if (s.all.all().length > MAX_TRIGGERS) throw new TriggerError(`Box Turtle has at most ${MAX_TRIGGERS} triggers.`);
@@ -600,14 +681,15 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
 
   // ---------- views ----------
   function view(t) {
-    const p = t.enabled ? s.pollGet.get(t.repo, isSvc(t) ? 'events' : KINDS[t.kind]) : null;
+    const p = t.enabled && !isProject(t) ? s.pollGet.get(t.repo, isSvc(t) ? 'events' : KINDS[t.kind]) : null;
     const svc = isSvc(t) ? { source: t.source, source_title: extTitle(t.source), type: t.type, version: t.version, filters: filtersOf(t), replay: !!t.replay }
       : { source: 'github' };
     return { ...svc, id: t.id, workflow_id: t.workflow_id, repo: t.repo, kind: t.kind, label: t.label, goal: t.goal, enabled: !!t.enabled,
       enabled_at: t.enabled_at, missed_at: t.missed_at, off_reason: t.off_reason,
-      issue_updates: isSvc(t) ? false : t.issue_updates !== 0, label_missing: !isSvc(t) && t.kind === 'label' && !!t.label_missing,
+      issue_updates: isSvc(t) ? false : t.issue_updates !== 0, label_missing: !isSvc(t) && (t.kind === 'label' || t.kind === PROJECT) && !!t.label_missing,
+      ...(isProject(t) ? { milestone: t.milestone || null, milestone_title: t.milestone_title || null } : {}),
       steps_without_repo: isSvc(t) ? [] : stepsWithout(t.workflow_id, t.repo),
-      health: !t.enabled ? 'off' : !p ? 'starting' : p.status || 'ok', health_note: p ? p.note : null,
+      health: !t.enabled ? 'off' : isProject(t) ? 'project' : !p ? 'starting' : p.status || 'ok', health_note: p ? p.note : null,
       last_ok: p ? p.last_ok : null, next_poll: p ? p.next_poll : null };
   }
   const ofWorkflow = (workflowId) => s.ofWf.all(workflowId).map(view);
@@ -617,5 +699,5 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   return { TriggerError, create, update, enable, disable, remove, removeOfWorkflow, dismissMissed, allowedRepos, stepsWithout, ofWorkflow, all, get, tick,
     sources, stopSource, svcReachable,
     docOf, parseDoc, restoreFor,
-    reject, KINDS, POLL_MS };
+    reject, KINDS, PROJECT, POLL_MS };
 };

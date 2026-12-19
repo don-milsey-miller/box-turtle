@@ -188,6 +188,13 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   that the trigger turns itself off and asks you. **Pause automatic runs** holds the line (triggers still queue).
   Problems reading GitHub show on the trigger (**Action required**, retried every 15 minutes; **Retrying**; **Waiting
   for GitHub** at a rate limit; **May have missed events** if more happened than one check reads). Current.
+- **Project triggers** (#127, ADR 0043; being built): a workflow runs a prepared backlog, the issues of one
+  repository's milestone or label, one issue at a time in the order GitHub's "blocked by" links set. GitHub stays the
+  record: an issue is done when it is closed as completed. Turning one on approves the whole scope (issues already in
+  it count), but only issues opened by the owner, a member or a collaborator run, never tracking issues (those with
+  sub-issues) or issues opened by apps. One project per repository; it always keeps its issues up to date. **Done so
+  far: configuration only** (add through the API, turn on and off, checks, backup). A project trigger that is on
+  doesn't read its backlog or start runs yet.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist

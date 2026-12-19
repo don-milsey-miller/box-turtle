@@ -203,14 +203,19 @@ function trigWhat(t) {
     const f = filterText(t.filters);
     return `<b>${esc(t.label || t.type)}</b> from ${esc(t.source_title || t.source)}${f ? ` (${f})` : ''}${t.replay ? ' · replay on' : ''}`;
   }
+  if (t.kind === 'project') return `Project: issues in ${projScope(t)} on ${esc(t.repo)}, in dependency order`;
   return t.kind === 'label' ? `Label <b>${esc(t.label)}</b> added to an issue on ${esc(t.repo)}` : `New issue on ${esc(t.repo)}`;
 }
+// A project trigger's scope (ADR 0043): a milestone (its title once turned on) or a label
+const projScope = (t) => (t.milestone ? `milestone <b>${esc(t.milestone_title || `#${t.milestone}`)}</b>` : `label <b>${esc(t.label)}</b>`);
 function trigStatus(t) {
   // Off is said once, by the switch (#101); a reason it turned itself off is still shown here
   if (!t.enabled) return [t.off_reason ? 'Turned itself off' : '', t.off_reason ? 'warn' : '', t.off_reason ? `${t.off_reason}. Turn it on again when that's fixed.` : ''];
   if (t.missed_at) return ['May have missed events', 'warn', t.source && t.source !== 'github'
     ? `On ${when(t.missed_at)} ${t.source_title || t.source} dropped events before Box Turtle read them.`
     : `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
+  // Reading the backlog and starting its issues come with project discovery and admission (#129, #130)
+  if (t.health === 'project') return ['On', 'ok', "Project triggers don't start runs yet in this version."];
   if (t.health === 'auth') return ['Action required', 'bad', `${t.health_note || 'GitHub refused access.'} Checked again every 15 minutes.`];
   if (t.health === 'rate') return ['Waiting for GitHub', 'warn', "GitHub's rate limit was reached; checking resumes after its reset."];
   if (t.health === 'error') return ['Retrying', 'warn', t.health_note || ''];
@@ -325,7 +330,8 @@ async function refreshTriggers() {
   $('#trig-add').disabled = false;
   $('#trig-list').innerHTML = trigs.triggers.length ? trigs.triggers.map((t) => {
     const [label, kind, note] = trigStatus(t);
-    const what = t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}` : `${t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`;
+    const what = t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}`
+      : `${t.kind === 'project' ? `project ${t.milestone ? `milestone ${t.milestone_title || '#' + t.milestone}` : `label ${t.label}`}` : t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`;
     // #102: a label the repository doesn't have can't be added, so the trigger would wait forever
     const missing = t.label_missing ? `<br><span class="msg bad">${esc(t.repo)} has no label "${esc(t.label)}" yet, so nothing can start this. <a href="https://github.com/${esc(t.repo)}/labels" target="_blank" rel="noopener">Create it on GitHub</a>; Box Turtle checks again every 5 minutes.</span>` : '';
     // #117: a step whose turtle can't read the repository would stop every run to ask for access
@@ -336,7 +342,7 @@ async function refreshTriggers() {
       <span class="acts">
         <label class="inline switch"><input type="checkbox" role="switch" class="trig-on" ${t.enabled ? 'checked' : ''} aria-label="Trigger ${esc(what)}"> <span class="switch-text">${t.enabled ? 'On' : 'Off'}</span></label>
         ${t.missed_at ? '<button type="button" class="small secondary trig-dismiss">Dismiss</button>' : ''}
-        <button type="button" class="small secondary trig-edit">Edit</button>
+        ${t.kind === 'project' ? '' : '<button type="button" class="small secondary trig-edit">Edit</button>'}
         <button type="button" class="small secondary trig-del">Remove</button></span></div>`;
   }).join('') : `<p class="hint">${canTrigger() ? 'No triggers yet.' : "No triggers yet. This workflow's turtles can't reach any GitHub repository or connected service's trigger: give a turtle's profile a repository or the service's permission first."}</p>`;
 }
@@ -449,9 +455,13 @@ $('#trig-list').addEventListener('change', async (e) => {
   try {
     await api(`/api/triggers/${encodeURIComponent(id)}/${box.checked ? 'enable' : 'disable'}`, {});
     m.className = 'msg ok'; m.textContent = box.checked ? (svc && tt.replay ? `On. Events ${tt.source_title || tt.source} still holds count too (replay is on).`
-      : `On. Only what happens ${svc ? `in ${tt.source_title || tt.source}` : 'on GitHub'} from now on starts a run.`) : 'Off. Runs it already queued stay in line.';
+      : tt.kind === 'project' ? 'On. Issues already in the project count; tracking issues and issues opened by apps never run.'
+        : `On. Only what happens ${svc ? `in ${tt.source_title || tt.source}` : 'on GitHub'} from now on starts a run.`) : 'Off. Runs it already queued stay in line.';
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
-  refreshTriggers();
+  await refreshTriggers();
+  // The list is drawn again: keep keyboard focus on this trigger's switch
+  const again = document.querySelector(`#trig-list .trig-row[data-id="${CSS.escape(id)}"] .trig-on`);
+  if (again) again.focus();
 });
 let wfTemplates = null;
 $('#wf-new').addEventListener('click', async () => {
