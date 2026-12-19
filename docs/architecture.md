@@ -196,7 +196,11 @@ Box Turtle runs on one Linux computer (the **host**) for one person. Three parts
   far:** configuration (add through the API, turn on and off, checks, backup) and **reading the backlog**: a project
   that is on is read every minute (in full every 15 minutes) and each issue is ready, blocked (with why: waiting for
   #12, closed as not planned, in another repository, can't be read, a cycle), a tracking issue, not eligible, done or
-  closed. A failed read keeps the last one. It doesn't start runs yet.
+  closed. A failed read keeps the last one. **Starting issues:** a project puts its lowest-numbered ready issue in
+  the automatic line, one at a time, after asking GitHub again that it is still ready (and again at the front of the
+  line); the line's order, Pause and your own work first apply as for any automatic run. An issue whose run ended
+  without a merge is held and doesn't run again on its own (Retry is still being built). One issue never has two
+  runs, whichever workflows or triggers want it.
 
 ## Overview, activity and notifications
 - **Overview**: items that need you (in the turtle's own words, or a connection problem), a Get started checklist
