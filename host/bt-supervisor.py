@@ -744,6 +744,7 @@ class Supervisor:
         self.limits = clamp_limits(self.load_limits_file(), host_memory()["mem_total_mb"])
         self.capacity = self.load_capacity()
         self.inst_lock = asyncio.Lock()
+        self.disk_pending = set()   # workspaces whose turtle is starting: they count as running for disk (#123)
         self.gh_states = {}         # single-use GitHub manifest states -> (expiry, "turtle" | "merger")
         self.task_events = []       # task reports from turtles (bt-task), drained by central command
         self.cap_events = []        # capability calls (ADR 0034), drained by central command for Activity; never args
@@ -881,14 +882,10 @@ class Supervisor:
         if not isinstance(group, str) or not ID_RE.match(group) or group.startswith("job-"):
             return {"ok": False, "error": "bad group"}
         async with self.inst_lock:
-            insts = inst_all()
-            alloc = sum(m["size_gb"] for m in insts) * GB
-            used = sum(disk_used(os.path.join(inst_dir(m["id"]), "work.ext4")) for m in insts) + disk_used(ARTIFACTS)
-            headroom = disk_free() + used - alloc - self.limits["artifact_total_mb"] * MB - size * GB
+            headroom, why = self.disk_room(size * GB)
             if headroom < MIN_FREE_DISK_RESERVE:
                 self.cap_refused("disk")
-                return {"ok": False, "reason": "disk", "error": f"not enough disk for a {size} GB workspace "
-                        f"(all workspaces and the shared file quota must leave 5 GB free)"}
+                return {"ok": False, "reason": "disk", "error": f"not enough disk for a {size} GB workspace: {why}"}
             iid = "i-" + secrets.token_hex(4)
             d = inst_dir(iid)
             os.makedirs(d, mode=0o700)
@@ -905,6 +902,30 @@ class Supervisor:
                 return {"ok": False, "error": f"could not create the workspace: {e}"}
         log(f"instance {iid} created ({size} GB, group {group})")
         return {"ok": True, "instance": meta}
+
+    def disk_room(self, need):
+        """(bytes left after `need`, and what holds the disk in words) (#123). A running workspace (or one whose turtle
+        is starting) may still grow to its full size, so its unwritten part is reserved; a stopped one can't grow and
+        counts only what it holds, which disk_free already leaves out. Shared files keep room up to their quota."""
+        growth = kept = 0
+        runs = {}
+        for m in inst_all():
+            used = disk_used(os.path.join(inst_dir(m["id"]), "work.ext4"))
+            if self.instance_busy(m["id"]) or m["id"] in self.disk_pending:
+                growth += max(0, m["size_gb"] * GB - used)
+            else:
+                kept += used
+                if str(m.get("group") or "").startswith("r-"):
+                    runs[m["group"]] = runs.get(m["group"], 0) + used
+        art = max(0, self.limits["artifact_total_mb"] * MB - disk_used(ARTIFACTS))
+        free = disk_free()
+        left = free - growth - art - need
+        gb = lambda b: f"{b / GB:.0f} GB" if b >= GB else f"{b / MB:.0f} MB"
+        why = (f"{gb(free)} free; running turtles may still write {gb(growth)} and shared files {gb(art)}, and 5 GB must stay "
+               f"free. Stopped turtles' workspaces hold {gb(kept)}"
+               + (f", {gb(sum(runs.values()))} of it from {len(runs)} workflow run{'s' if len(runs) != 1 else ''}" if runs else "")
+               + ": delete finished runs (Workflows, a run, Delete run) or free disk")
+        return left, why
 
     def instance_busy(self, iid):
         return any(t.instance == iid and t.ended is None for t in self.turtles.values())
@@ -936,6 +957,8 @@ class Supervisor:
         except Refused as e:
             self.cap_refused(e.reason)
             return {"ok": False, "reason": e.reason, "error": str(e)}
+        finally:
+            self.disk_pending.discard(req.get("instance"))
 
     async def _launch(self, req, netcheck):
         turtle = req.get("turtle") or "pi-base"
@@ -962,6 +985,13 @@ class Supervisor:
             for t in self.turtles.values():
                 if t.instance == iid and t.ended is None:
                     return {"ok": False, "reason": "instance_busy", "error": "this turtle is already running", "running_id": t.id}
+            # A stopped workspace starting again may grow back to its full size (#123): that growth needs room
+            async with self.inst_lock:
+                grow = max(0, inst["size_gb"] * GB - disk_used(os.path.join(inst_dir(iid), "work.ext4")))
+                headroom, why = self.disk_room(grow)
+                if headroom < MIN_FREE_DISK_RESERVE:
+                    raise Refused("disk", f"not enough disk to start this turtle (its {inst['size_gb']} GB workspace may grow): {why}")
+                self.disk_pending.add(iid)
         decoded = []
         if profile is not None:
             if mode != "interactive" or not isinstance(profile, dict):

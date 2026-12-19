@@ -121,7 +121,8 @@ The whole import is one transaction: it all happens or none of it does. The file
   independent reviews. Have the steps that push code each use their own branch, and add a step after them that
   combines the results when the goal needs one pull request. Say so in their instructions ("push your branch and hand
   it off; don't open a pull request"): a code step opens a pull request only when its instructions say to, or say
-  nothing about it.
+  nothing about it. A step's hand-off instructions come before its profile's general ones, so a profile that says
+  "open a pull request" doesn't stop a side-by-side step that says not to.
 - Least access: list only the repositories each profile needs, and prefer read access. Narrow further per step with
   `repos`, `read_only` and `tools`. A step that plans, reviews or tests work on a repository needs read access to it
   (or it stops to ask): give its profile read access; steps that change code need write access.
