@@ -293,8 +293,9 @@ async function readFiles(input) {
 }
 $('#launch').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const f = e.target, msg = $('#launch-msg');
-  msg.className = 'msg'; msg.textContent = 'Launching…';
+  const f = e.target, msg = $('#launch-msg'), sub = f.querySelector('button[type=submit]');
+  if (sub.disabled) return;   // already starting
+  msg.className = 'msg'; msg.textContent = 'Starting…'; sub.disabled = true; sub.textContent = 'Starting…';
   try {
     const mode = f.mode.value;
     const body = { turtle: f.turtle.value, mode, mem_mb: Number(f.mem_mb.value) };
@@ -307,6 +308,7 @@ $('#launch').addEventListener('submit', async (e) => {
     if (mode !== 'job') attach(r.id, body.turtle); else { f.task.value = ''; f.files.value = ''; }
     refreshStatus(); refreshRuns();
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  finally { sub.disabled = false; sub.textContent = 'Start'; }
 });
 
 // ---------- sign-in ----------
@@ -671,7 +673,7 @@ document.addEventListener('click', async (e) => {
     if (to && !document.activeElement?.closest?.('#td-attention, #run-attention')) to.focus();
     return;
   }
-  if (b.classList.contains('turtle-start')) { b.disabled = true; await startTurtle(b.dataset.tid); }
+  if (b.classList.contains('turtle-start')) { b.disabled = true; b.textContent = 'Starting…'; b.classList.add('pending'); await startTurtle(b.dataset.tid); }
   if (b.classList.contains('turtle-stop')) { b.disabled = true; await stopTurtle(b.dataset.tid); refreshTurtleDetail(); }
   if (b.id === 'td-assign') { $('#assign-form').hidden = false; $('#assign-form').message.focus(); }
   if (b.classList.contains('task-cancel')) {
