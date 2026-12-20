@@ -111,19 +111,28 @@ clicks and sees nothing.
    the colour for its meaning.
 3. **If it fails:** the busy state ends, the status says what failed and what to do, and focus stays on or near the
    control so the person can try again.
-4. **Meaningful activity** while it runs: the step or action the turtle reported ("Running tests", "Building the
-   web page"), never a bare spinner for longer than a moment.
+4. **Meaningful activity** while it runs: the step or steps working now, by name ("Now: Test the pull request"),
+   and how far it is when the total is known ("2 of 4 steps done"), never a bare spinner for longer than a moment.
 
-Example, starting a run:
+A run is **Starting…** until the host confirms that a turtle of the step it is on has launched; only then is it
+**Running**. A pending launch is never shown as Running: on the run page, in the Runs lists and on the workflow's card.
 
-| Moment | Button | Status | Colour |
-|---|---|---|---|
-| Before | **Start run** | (none) | — |
-| Click | **Starting…** (disabled, busy) | Starting… | Working (blue) |
-| Runner confirms | (gone; **Pause** and **Cancel** appear) | Running · Plan | Working (blue) |
-| Step reports | | Running tests · 2 of 4 steps done | Working (blue) |
-| Finished | | Done · Merged | Complete (green) |
-| Or it fails | **Retry** | Failed: the tests didn't pass | Failed (red) |
+Example, starting a run (the badge, then the run's details line):
+
+| Moment | Button | Status | Details | Colour |
+|---|---|---|---|---|
+| Before | **Start the run** | (none) | | — |
+| Click | **Starting…** (disabled; a second press does nothing) | | | — |
+| Elsewhere meanwhile | | Starting… | Starting: Plan · 0 of 2 steps done | Working (blue) |
+| Host confirms | (the run page opens; **Pause** and **Cancel run**) | Running | Now: Plan · 0 of 2 steps done | Working (blue) |
+| The next step launches | | Starting… | Starting: Build · 1 of 2 steps done | Working (blue) |
+| Finished | **Delete run** | Done | (no count once every step is done) | Complete (green) |
+| An action is refused | the button comes back | the state before | the reason, in words | as before |
+
+**Pause**, **Continue**, **Cancel run**, **Remove from the line** and **Delete run** work the same way: the button
+and the badge say "Pausing…", "Continuing…", "Cancelling…" at once, the other buttons are off, the page's own refresh
+doesn't draw over it, and the confirmed state replaces it. **Start** on a turtle and **Retry** on a project issue say
+"Starting…" and "Retrying…".
 
 Example, an approval:
 

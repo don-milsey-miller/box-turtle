@@ -5,6 +5,8 @@
 // ---------- workflows (#10, #11) ----------
 const RUN_LABEL = { queued: 'In line (automatic)', waiting: 'Waiting in line', running: 'Running', paused: 'Paused for you', approval: 'Waiting for your approval',
   done: 'Done', cancelled: 'Cancelled' };
+// A run's word and colour. A running run whose turtles haven't reported working yet is "Starting…", never Running (#137).
+const runWord = (x) => x.state === 'running' && x.starting ? ['Starting…', 'run'] : [RUN_LABEL[x.state] || x.state, RUN_KIND[x.state] || ''];
 const RUN_KIND = { queued: '', waiting: '', running: 'run', paused: 'warn', approval: 'warn', done: 'ok', cancelled: '' };
 // An issue that started an automatic run (#25): a link only to a GitHub address
 const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]{1,9}$/;
@@ -39,6 +41,7 @@ let wfFilter = '';
 const wfRoute = () => (currentWorkflow ? String(currentWorkflow).split('/')[0] : null);
 function liveBadge(x) {
   if (x.needs_you) return '<span class="badge warn">Needs you</span>';
+  if (x.active_run && x.active_starting) return '<span class="badge run">Starting…</span>';
   return x.active_run ? `<span class="badge ${RUN_KIND[x.active_state] ?? 'run'}">${esc(RUN_LABEL[x.active_state] || 'Running')}</span>` : '';
 }
 // A small picture of a workflow, drawn from its steps: boxes, arrows, dashed send-back lines
@@ -109,7 +112,7 @@ function runRow(x, withName) {
   return `<tr>${withName ? `<td><a href="#run/${enc(x.id)}"><b>${esc(x.name)}</b></a></td>` : ''}
       <td>${esc(x.goal.split('\n')[0].slice(0, 120))}</td>
       <td>${runThumb(x.picture)}</td>
-      <td><span class="badge ${RUN_KIND[x.state] || ''}">${esc(RUN_LABEL[x.state] || x.state)}</span>${x.needs_you && x.state === 'running' ? ' <span class="badge warn">Needs you</span>' : ''}${['waiting', 'queued'].includes(x.state) && x.note ? `<br><span class="hint">${esc(x.note)}</span>` : ''}</td>
+      <td><span class="badge ${runWord(x)[1]}">${esc(runWord(x)[0])}</span>${x.needs_you && x.state === 'running' ? ' <span class="badge warn">Needs you</span>' : ''}${['waiting', 'queued'].includes(x.state) && x.note ? `<br><span class="hint">${esc(x.note)}</span>` : ''}</td>
       <td>${esc(when(x.started || x.created))}</td><td><a class="small-link" href="#run/${enc(x.id)}">Open</a></td></tr>`;
 }
 function renderRunsTab() {
@@ -237,7 +240,7 @@ function trigStatus(t) {
 function autoRunRow(x, remove) {
   return `<div class="row"><span><a href="#run/${encodeURIComponent(x.id)}"><b>${esc(x.name)}</b></a> · ${issueLink(x.issue)}
       ${x.issue && !x.issue.source ? `<span class="hint">${esc(x.issue.title)}</span>` : ''}
-      <span class="badge ${RUN_KIND[x.state] || ''}">${esc(x.state === 'cancelled' && /^Skipped: /.test(x.note || '') ? 'Skipped' : RUN_LABEL[x.state] || x.state)}</span>
+      <span class="badge ${runWord(x)[1]}">${esc(x.state === 'cancelled' && /^Skipped: /.test(x.note || '') ? 'Skipped' : runWord(x)[0])}</span>
       ${x.note ? `<br><span class="hint">${esc(x.note)}</span>` : ''}</span>
     ${remove ? `<button type="button" class="small secondary auto-remove" data-id="${esc(x.id)}">Remove</button>` : ''}</div>`;
 }
@@ -544,9 +547,9 @@ $('#trig-list').addEventListener('click', async (e) => {
   if (rt) {
     const n = Number(rt.dataset.n);
     if (!confirm(`Retry issue #${n}? It runs again when it is ready and nothing else of this project is in line.`)) return;
-    m.className = 'msg'; m.textContent = 'Working…'; rt.disabled = true;
+    m.className = 'msg'; m.textContent = `Retrying issue #${n}…`; rt.disabled = true; rt.textContent = 'Retrying…';
     try { await api(`/api/triggers/${encodeURIComponent(id)}/retry`, { issue: n }); m.className = 'msg ok'; m.textContent = `Retried issue #${n}: it runs again when it is ready.`; }
-    catch (er) { m.className = 'msg bad'; m.textContent = er.message; rt.disabled = false; }
+    catch (er) { m.className = 'msg bad'; m.textContent = er.message; rt.disabled = false; rt.textContent = 'Retry'; }
     await loadProject(id);
     const tg = row.querySelector('.proj-toggle'); if (tg && !row.querySelector('.proj-retry:focus')) tg.focus();
     return;
@@ -804,15 +807,17 @@ document.addEventListener('click', async (e) => {
 $('#run-dialog-cancel').addEventListener('click', () => rdialog.close());
 $('#run-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const f = e.target, m = $('#run-form-msg');
+  const f = e.target, m = $('#run-form-msg'), sub = f.querySelector('button[type=submit]');
+  if (sub.disabled) return;   // already starting: a second press doesn't start a second run
   m.className = 'msg'; m.textContent = '';
   if (!f.goal.value.trim()) { m.className = 'msg bad'; m.textContent = 'Give the run a goal first.'; f.goal.focus(); return; }
   try {
-    m.textContent = 'Starting…';
+    sub.disabled = true; sub.textContent = 'Starting…'; m.textContent = 'Starting the run…';
     const r = await api(`/api/workflows/${enc(runWorkflow)}/run`, { goal: f.goal.value });
     rdialog.close();
     location.hash = `#run/${enc(r.run)}`;
   } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
+  finally { sub.disabled = false; sub.textContent = 'Start the run'; }
 });
 
 // ----- editor: the canvas on the left, the selected step on the right (ADR 0031) -----
@@ -1525,10 +1530,13 @@ async function refreshRun() {
   const gHtml = runGoalHtml(r);
   if ($('#run-goal').dataset.sig !== gHtml) { $('#run-goal').innerHTML = gHtml; $('#run-goal').dataset.sig = gHtml; }   // keeps a fold open
   $('#run-source').innerHTML = r.issue ? `Automatic run, started by ${startedBy(r.issue)}.` : '';
-  setBadge($('#run-state'), RUN_LABEL[r.state] || r.state, RUN_KIND[r.state] || '');
+  setBadge($('#run-state'), ...runWord(r));
   const working = r.steps.filter((st) => st.state === 'active').length;
+  // What it is doing now and how far it is (#137): the steps whose turtles are working, and the steps done of all
+  const doing = r.state === 'running' ? (r.now && r.now.length ? `${r.starting ? 'Starting' : 'Now'}: ${r.now.join(', ')}` : '') : '';
+  const progress = r.steps.length && (r.state !== 'done' || r.steps_done < r.steps.length) ? `${r.steps_done || 0} of ${r.steps.length} steps done` : '';
   const waited = r.started && r.created && r.started - r.created > 60000;   // the line above already says when it was made
-  $('#run-meta').textContent = [working > 1 ? `${working} steps working at once` : '', waited ? `started ${when(r.started)}, after waiting in line` : '', r.finished ? `ended ${when(r.finished)}` : '',
+  $('#run-meta').textContent = [doing, progress, working > 1 ? `${working} steps working at once` : '', waited ? `started ${when(r.started)}, after waiting in line` : '', r.finished ? `ended ${when(r.finished)}` : '',
     `${r.messages_n} of ${r.msg_budget} messages`, r.ws_deleted ? 'workspaces deleted' : (r.finished ? 'workspaces kept 7 days' : '')].filter(Boolean).join(' · ');
   const live = ['waiting', 'running', 'paused', 'approval'].includes(r.state);
   $('#run-actions').innerHTML = (r.state === 'running' ? '<button class="small secondary" id="run-pause">Pause</button> ' : '')
@@ -1618,7 +1626,7 @@ document.addEventListener('click', async (e) => {
   // state at the top changes too. (An approval that merges takes 10 seconds per pull request.)
   const post = async (sub, body, ok, doing) => {
     const label = b.textContent, pill = $('#run-state'), was = [pill.textContent, pill.className];
-    const others = gate ? [...gate.querySelectorAll('button, textarea, select')].filter((x) => !x.disabled) : [];
+    const others = [...(gate || $('#run-actions')).querySelectorAll('button, textarea, select')].filter((x) => !x.disabled);
     let tick = null;
     const restore = () => { clearInterval(tick); others.forEach((x) => { x.disabled = false; }); b.textContent = label; if (gate) gate.removeAttribute('aria-busy'); [pill.textContent, pill.className] = was; };
     try {
@@ -1642,25 +1650,25 @@ document.addEventListener('click', async (e) => {
   const note = () => (gate ? gate.querySelector('.gate-note').value : '');
   if (b.id === 'run-unqueue') {
     if (!confirm('Remove this run from the line? It won\'t start. The issue on GitHub isn\'t changed.')) return;
-    await post('cancel');
+    await post('cancel', null, null, { button: 'Removing…', state: 'Removing…' });
   }
   if (b.id === 'run-cancel') {
     if (!confirm('Cancel this run? Its turtles are stopped and released. Their run workspaces are kept for 7 days.')) return;
-    await post('cancel');
+    await post('cancel', null, null, { button: 'Cancelling…', state: 'Cancelling…' });
   }
   if (b.id === 'run-delete') {
     if (!confirm('Delete this run? Its workspaces, shared files, messages and step history are deleted. This can\'t be undone.')) return;
-    await post('delete', null, () => { location.hash = '#workflows'; });
+    await post('delete', null, () => { location.hash = '#workflows'; }, { button: 'Deleting…', state: 'Deleting…' });
     return;
   }
   if (b.id === 'run-pause') {
     if (!confirm('Pause this run? Its turtles stop; Continue starts them again where they were. They stay reserved meanwhile.')) return;
-    await post('pause');
+    await post('pause', null, null, { button: 'Pausing…', state: 'Pausing…' });
   }
   if (b.id === 'run-resume') {
     const n = prompt('Continue the run. Add a note for the turtle (optional):', '');
     if (n === null) return;
-    await post('resume', { note: n });
+    await post('resume', { note: n }, null, { button: 'Continuing…', state: 'Continuing…' });
   }
   if (b.classList.contains('gate-approve')) {
     if (b.dataset.merge === '1' && !confirm('Merge into main now? Only the tested commit of each pull request is merged.')) return;

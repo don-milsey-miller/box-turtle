@@ -1555,13 +1555,28 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     if (s.runAsks.get(r.id)) return true;
     try { const p = progressOf(r); return Object.values(p).some((e) => e.state === 'approval'); } catch { return false; }
   }
+  // What a running run is doing, from the turtles' own states (#137, ADR 0044): it is "starting" until the host has
+  // confirmed the launch of a turtle of an active step (a pending launch is never shown as Running); "now" names the
+  // steps starting, or else those whose turtles are working; "steps_done" counts finished steps (of the run's steps).
+  function phaseOf(r) {
+    let p = {};
+    try { p = ['queued', 'waiting'].includes(r.state) && !r.progress ? {} : progressOf(r); } catch { return { starting: false, now: [], steps_done: 0 }; }
+    const steps_done = Object.values(p).filter((e) => e.state === 'done').length;
+    if (r.state !== 'running') return { starting: false, now: [], steps_done };
+    const last = new Map(s.tasksOfRun.all(r.id).map((k) => [k.step_key, k.state]));
+    const active = stepsOf(r).filter((st) => st.kind !== 'approval' && (p[st.key] || {}).state === 'active');
+    const going = active.filter((st) => ['working', 'blocked'].includes(last.get(st.key)));
+    const starting = active.length > 0 && going.length === 0;
+    return { starting, now: (starting ? active : going).map((st) => st.title), steps_done };
+  }
   function list() {
     const runs = s.runsRecent.all();
     return {
       workflows: s.wfAll.all().map((w) => {
         const live = runs.find((r) => r.workflow_id === w.id && ['waiting', ...LIVE].includes(r.state));
         return { id: w.id, name: w.name, description: w.description, steps: stepView(w), updated: w.updated,
-          active_run: live ? live.id : null, active_state: live ? live.state : null, needs_you: !!live && needsYou(live) };
+          active_run: live ? live.id : null, active_state: live ? live.state : null, needs_you: !!live && needsYou(live),
+          active_starting: !!live && live.state === 'running' && phaseOf(live).starting };
       }),
       runs: runs.map(runSummary),
     };
@@ -1570,7 +1585,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     return { id: r.id, workflow_id: r.workflow_id, name: r.name, goal: r.goal, state: r.state, current: r.current,
       pause_reason: r.pause_reason, note: r.note, created: r.created, started: r.started, finished: r.finished, needs_you: needsYou(r),
       steps: stepsOf(r).length, source: r.source || 'manual', trigger_id: r.trigger_id || null, issue: r.issue ? JSON.parse(r.issue) : null,
-      picture: runPicture(r) };
+      picture: runPicture(r), ...phaseOf(r) };
   }
   // A small picture of a run for the Runs lists (#60): each step's place and state in one word, the same reading as the
   // run page's boxes (done, active, ask = needs you, bad = stopped, wait).
