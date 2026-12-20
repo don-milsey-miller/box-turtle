@@ -575,7 +575,9 @@ function renderTurtles() {
       <td><span class="badge ${tu.vm ? VM_KIND[tu.vm_state] || '' : ''}">${esc(vmText(tu))}</span></td>
       <td>${taskCell(tu)}</td>
       <td class="nowrap">${turtleButtons(tu)}</td></tr>`).join('')
-    : '<tr><td colspan="4">No turtles yet. Create one with "New turtle", or start a profile below.</td></tr>';
+    : `<tr><td colspan="4"><div class="empty-state"><img class="mascot" src="favicon-64.png" alt="" width="64" height="64">
+        <div><p>No turtles yet. A turtle is one helper made from a profile; it works in its own machine.</p>
+        <button type="button" class="empty-new-turtle">New turtle</button> <span class="hint">or start a profile below.</span></div></div></td></tr>`;
 }
 async function refreshTurtles() {
   try { turtles = (await api('/api/turtles')).turtles; } catch { return; }
@@ -716,6 +718,8 @@ function openNewTurtle(profileId) {
   $('#turtle-form').name.focus();
 }
 $('#turtle-new').addEventListener('click', () => openNewTurtle(null));
+// The empty list's own button does what New turtle does
+document.addEventListener('click', (e) => { if (e.target.closest('.empty-new-turtle')) $('#turtle-new').click(); });
 $('#turtle-cancel').addEventListener('click', () => tdialog.close());
 $('#turtle-form').addEventListener('submit', async (e) => {
   e.preventDefault();

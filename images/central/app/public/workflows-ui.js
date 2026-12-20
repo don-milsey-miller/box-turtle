@@ -82,7 +82,9 @@ function renderSidebar() {
           </span></span>
         <a class="button secondary wf-open" href="#workflow/${enc(x.id)}" aria-label="Open ${esc(x.name)}">Open →</a></div></li>`;
   $('#wf-list').innerHTML = shown.map(row).join('') || (all.length ? `<li class="hint wf-empty">No workflow matches "${esc(wfFilter.trim())}".</li>`
-    : `<li class="hint wf-empty">No workflows yet. Press <b>New workflow</b> to start from a template or from one empty step.</li>`);
+    : `<li class="wf-empty"><div class="empty-state"><img class="mascot" src="favicon-64.png" alt="" width="64" height="64">
+        <div><p>No workflows yet. A workflow puts turtles to work one step after another, with your approval at the end.</p>
+        <button type="button" class="empty-new-workflow">New workflow</button> <span class="hint">from a template or from one empty step.</span></div></div></li>`);
   $('#wf-count').textContent = all.length ? `${shown.length === all.length ? all.length : `${shown.length} of ${all.length}`} workflow${all.length === 1 ? '' : 's'}` : '';
   const live = workflows.runs.filter((x) => ['waiting', 'running', 'paused', 'approval'].includes(x.state));
   const needs = live.filter((x) => x.needs_you).length;
@@ -578,6 +580,7 @@ $('#trig-list').addEventListener('change', async (e) => {
   if (again) again.focus();
 });
 let wfTemplates = null;
+document.addEventListener('click', (e) => { if (e.target.closest('.empty-new-workflow')) $('#wf-new').click(); });   // the empty library's own button
 $('#wf-new').addEventListener('click', async () => {
   const d = $('#new-dialog'), m = $('#new-msg');
   m.className = 'msg'; m.textContent = '';
@@ -1484,6 +1487,7 @@ document.addEventListener('toggle', (e) => {
   const key = d.id.slice(5); if (d.open) prevOpen.add(key); else prevOpen.delete(key);
 }, true);
 let gateBusy = false, runLoading = null;
+const runSeen = new Map();   // the state this page last showed for each run, to tell a run that finished while you watched
 // A decision another tab or window is carrying out (#58): its panel says so, with the same words this tab would use,
 // and every choice in it is off until it is done. Merging takes about 10 seconds per pull request.
 function decisionText(d) {
@@ -1531,6 +1535,12 @@ async function refreshRun() {
   if ($('#run-goal').dataset.sig !== gHtml) { $('#run-goal').innerHTML = gHtml; $('#run-goal').dataset.sig = gHtml; }   // keeps a fold open
   $('#run-source').innerHTML = r.issue ? `Automatic run, started by ${startedBy(r.issue)}.` : '';
   setBadge($('#run-state'), ...runWord(r));
+  // Confirmed completion (ADR 0044): the turtle's face beside "Done", with one short nod only when this page saw the
+  // run finish (never on a run that was already done, never on a failure or a cancel; no motion with reduced motion)
+  const face = $('#run-done-face'), seen = runSeen.get(r.id);
+  face.hidden = r.state !== 'done';
+  face.classList.toggle('nod', r.state === 'done' && !!seen && seen !== 'done');
+  runSeen.set(r.id, r.state);
   const working = r.steps.filter((st) => st.state === 'active').length;
   // What it is doing now and how far it is (#137): the steps whose turtles are working, and the steps done of all
   const doing = r.state === 'running' ? (r.now && r.now.length ? `${r.starting ? 'Starting' : 'Now'}: ${r.now.join(', ')}` : '') : '';
