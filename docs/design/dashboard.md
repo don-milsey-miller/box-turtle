@@ -41,9 +41,8 @@ Logo: [../images/box-turtle-logo.png](../images/box-turtle-logo.png) (full-size 
   and tablets are not a target. Layouts should still cope with a narrow desktop window.
 
 ## Look and feel
-The shared rules for every screen (#134). A page's own section below adds only what is particular to it. Values
-marked **(#139)** are decided here and applied to the stylesheet in #139; until then the stylesheet still shows the
-older value.
+The shared rules for every screen (#134). A page's own section below adds only what is particular to it. The
+stylesheet (`public/style.css`) defines each colour once as a theme variable; use the variable, never a raw colour.
 
 ### Brand and surfaces
 - **Logo and accent:** keep the Box Turtle logo and its green. The green is the brand accent: the primary button,
@@ -66,7 +65,7 @@ and the colour sits on the word's border or text, not as a large fill.
 
 | Meaning | Token | Light | Dark | For |
 |---|---|---|---|---|
-| Working | `--run` **(#139)** | `#1f5fa8` | `#6aa8e8` | Starting, Running, Working, Running tests |
+| Working | `--run` | `#1f5fa8` | `#6aa8e8` | Starting, Running, Working, Running tests |
 | Complete | `--ok` | `#2f6f4f` | `#5fb38a` | Done, Merged, Connected |
 | Needs you | `--warn` | `#9a5b00` | `#e0a040` | Waiting for you, Approve, May be finished, Needs attention |
 | Failed | `--bad` | `#a3271f` | `#ef7a70` | Failed, Lost, Rejected |
@@ -74,8 +73,12 @@ and the colour sits on the word's border or text, not as a large fill.
 
 - Each colour measures at least 4.5:1 against both `--bg` and `--card` in its theme (lowest: muted on light `--bg`,
   4.61). Check a new colour against both before using it.
-- Amber is only for "a person must act". Work that is queued or waiting for other work is neutral, even when it
-  waits a long time. (Today running work uses amber; #139 moves it to blue.)
+- Amber is only for "a person must act". Work that is queued, ready and waiting its turn, or waiting for other work
+  is neutral, even when it waits a long time.
+- A busy badge or button ("Starting…", "Merging…") is filled with `--run` and its text uses `--run-fg`; the step a
+  run is on is outlined in `--run`.
+- A healthy thing that is simply on (Connected, a trigger Watching, a backup On) is green: it's in the state you
+  wanted, not working on something.
 - Complete and the brand share a green. A green status is always a word in a badge, so it doesn't read as a button.
 
 ### Type and spacing

@@ -5,7 +5,7 @@
 // ---------- workflows (#10, #11) ----------
 const RUN_LABEL = { queued: 'In line (automatic)', waiting: 'Waiting in line', running: 'Running', paused: 'Paused for you', approval: 'Waiting for your approval',
   done: 'Done', cancelled: 'Cancelled' };
-const RUN_KIND = { queued: '', waiting: '', running: 'ok', paused: 'warn', approval: 'warn', done: 'ok', cancelled: '' };
+const RUN_KIND = { queued: '', waiting: '', running: 'run', paused: 'warn', approval: 'warn', done: 'ok', cancelled: '' };
 // An issue that started an automatic run (#25): a link only to a GitHub address
 const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]{1,9}$/;
 // A run's goal (#110): the goal itself, and for an automatic run the issue's or event's text folded below it, with its
@@ -39,7 +39,7 @@ let wfFilter = '';
 const wfRoute = () => (currentWorkflow ? String(currentWorkflow).split('/')[0] : null);
 function liveBadge(x) {
   if (x.needs_you) return '<span class="badge warn">Needs you</span>';
-  return x.active_run ? `<span class="badge ok">${esc(RUN_LABEL[x.active_state] || 'Running')}</span>` : '';
+  return x.active_run ? `<span class="badge ${RUN_KIND[x.active_state] ?? 'run'}">${esc(RUN_LABEL[x.active_state] || 'Running')}</span>` : '';
 }
 // A small picture of a workflow, drawn from its steps: boxes, arrows, dashed send-back lines
 function thumb(steps) {
@@ -83,7 +83,7 @@ function renderSidebar() {
   $('#wf-count').textContent = all.length ? `${shown.length === all.length ? all.length : `${shown.length} of ${all.length}`} workflow${all.length === 1 ? '' : 's'}` : '';
   const live = workflows.runs.filter((x) => ['waiting', 'running', 'paused', 'approval'].includes(x.state));
   const needs = live.filter((x) => x.needs_you).length;
-  $('#wf-all-sub').innerHTML = needs ? `<span class="badge warn">${needs} need${needs === 1 ? 's' : ''} you</span>` : live.length ? `<span class="badge ok">${live.length} going</span>` : '';
+  $('#wf-all-sub').innerHTML = needs ? `<span class="badge warn">${needs} need${needs === 1 ? 's' : ''} you</span>` : live.length ? `<span class="badge run">${live.length} going</span>` : '';
   const runsTab = currentWfTab === 'runs';
   $('#wf-tab-lib').classList.toggle('active', !runsTab); $('#wf-all').classList.toggle('active', runsTab);
   if (runsTab) { $('#wf-all').setAttribute('aria-current', 'page'); $('#wf-tab-lib').removeAttribute('aria-current'); }
@@ -117,7 +117,7 @@ function renderRunsTab() {
   $('#we-run-rows').innerHTML = rows.length ? rows.map((x) => runRow(x, false)).join('')
     : `<tr><td colspan="5" class="hint">${id ? 'No runs yet. Press Run… to start one.' : 'Save the workflow first.'}</td></tr>`;
   const live = rows.filter((x) => ['waiting', 'running', 'paused', 'approval'].includes(x.state)).length;
-  $('#tab-runs-n').textContent = live ? `${live} going` : '';
+  $('#tab-runs-n').textContent = live ? `${live} going` : ''; $('#tab-runs-n').className = live ? 'badge run' : 'badge';
   $('#tab-runs-n').hidden = !live;
 }
 async function refreshWorkflows() {
@@ -225,7 +225,7 @@ function trigStatus(t) {
       const now = cur ? `Issue #${cur.number} is ${cur.state === 'queued' ? 'in line' : cur.state === 'approval' ? 'waiting for your approval' : cur.state === 'paused' ? 'paused, waiting for you' : 'running'}. `
         : !k.ready ? (k.blocked || k.unknown || k.held ? 'Nothing can start: every open issue waits for something. ' : 'Nothing left to start. ') : '';
       const held = k.held ? ` ${k.held === 1 ? 'One issue is' : `${k.held} issues are`} held after a run that didn't merge: open Issues on the workflow's Triggers tab to see why and retry.` : '';
-      return [cur ? 'Working' : k.held && !k.ready ? 'Needs you' : 'Watching', k.held && !k.ready && !cur ? 'warn' : 'ok', `${now}Checked ${ago(t.last_ok)}: ${parts}.${held}`];
+      return [cur ? 'Working' : k.held && !k.ready ? 'Needs you' : 'Watching', k.held && !k.ready && !cur ? 'warn' : cur ? 'run' : 'ok', `${now}Checked ${ago(t.last_ok)}: ${parts}.${held}`];
     }
   }
   if (t.health === 'auth') return ['Action required', 'bad', `${t.health_note || 'GitHub refused access.'} Checked again every 15 minutes.`];
@@ -364,7 +364,7 @@ async function refreshTriggers() {
 
 // ----- a project's issues (#132, ADR 0043): what each is, why, and Retry for a held one -----
 const projOpen = new Set(), projCache = new Map();
-const PROJ_STATE = { ready: ['Ready', 'ok'], blocked: ['Blocked', ''], unknown: ["Can't tell", 'warn'], held: ['Held', 'warn'],
+const PROJ_STATE = { ready: ['Ready', ''], blocked: ['Blocked', ''], unknown: ["Can't tell", 'warn'], held: ['Held', 'warn'],
   tracking: ['Tracking issue', ''], not_eligible: ["Doesn't run", ''], done: ['Done', 'ok'], closed: ['Closed', ''] };
 const RUN_NOW = { queued: 'In line', waiting: 'In line', running: 'Running', paused: 'Paused, waiting for you', approval: 'Waiting for your approval' };
 function projItem(p, it) {

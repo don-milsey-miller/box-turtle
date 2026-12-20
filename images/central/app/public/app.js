@@ -160,7 +160,7 @@ function renderOverview(s) {
     return `<div class="row">
       <span class="grow">${v.turtle_id ? `<a href="#turtle/${encodeURIComponent(v.turtle_id)}"><b>${esc(label)}</b></a>` : `<b>${esc(label)}</b>`}<br>
         <span class="hint">${task}, started ${esc(new Date(v.started).toLocaleTimeString())}</span></span>
-      <span class="badge ok">${esc(VM_LABEL[v.state] || v.state || 'Running')}</span>
+      <span class="badge ${VM_KIND[v.state || 'running'] || ''}">${esc(VM_LABEL[v.state] || v.state || 'Running')}</span>
       <span>${v.mode !== 'job' ? `<button class="small go attach" data-id="${esc(v.id)}" data-label="${esc(label)}">Open terminal</button> ` : ''}<button class="small stop" data-id="${esc(v.id)}">Stop</button></span>
     </div>`;
   }).join('') : '<p class="hint">No turtles running. Start one from <a href="#turtles">Turtles</a>.</p>';
@@ -541,8 +541,10 @@ const TASK_LABEL = { queued: 'Queued', starting: 'Starting', working: 'Working',
 // A working task whose model stopped without reporting, after Box Turtle's reminders (#65, ADR 0035)
 const taskLabel = (k) => k.state === 'working' && k.wait_kind === 'unreported' ? 'May be finished' : TASK_LABEL[k.state] || k.state;
 const taskKind = (k) => k.state === 'working' && k.wait_kind === 'unreported' ? 'warn' : TASK_KIND[k.state] || '';
-const TASK_KIND = { working: 'ok', starting: 'ok', blocked: 'warn', done: 'ok', failed: 'bad', interrupted: 'warn', queued: '', cancelled: '', returned: 'warn' };
+const TASK_KIND = { working: 'run', starting: 'run', blocked: 'warn', done: 'ok', failed: 'bad', interrupted: 'warn', queued: '', cancelled: '', returned: 'warn' };
 const VM_LABEL = { running: 'Running', starting: 'Starting', stopping: 'Stopping', stopped: 'Stopped', queued: 'Queued', failed: 'Failed' };
+// Status colour by meaning (ADR 0044): working blue, failed red, the rest neutral
+const VM_KIND = { running: 'run', starting: 'run', stopping: 'run', failed: 'bad' };
 let turtles = [];
 const lastSize = { rows: 40, cols: 140 };   // terminal size for turtles started without opening the terminal
 function vmText(tu) {
@@ -568,7 +570,7 @@ function turtleButtons(tu) {
 function renderTurtles() {
   $('#turtle-rows').innerHTML = turtles.length ? turtles.map((tu) => `<tr>
       <td><a href="#turtle/${encodeURIComponent(tu.id)}"><b>${esc(tu.name)}</b></a><br><span class="hint">${esc(tu.profile_name || 'profile deleted')}</span></td>
-      <td><span class="badge ${tu.vm ? 'ok' : ''}">${esc(vmText(tu))}</span></td>
+      <td><span class="badge ${tu.vm ? VM_KIND[tu.vm_state] || '' : ''}">${esc(vmText(tu))}</span></td>
       <td>${taskCell(tu)}</td>
       <td class="nowrap">${turtleButtons(tu)}</td></tr>`).join('')
     : '<tr><td colspan="4">No turtles yet. Create one with "New turtle", or start a profile below.</td></tr>';
