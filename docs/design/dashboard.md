@@ -1,7 +1,8 @@
 # Dashboard: navigation and first-run experience
 
-> Status: draft for review (issue #5). Describes what each page shows and how a first-time user gets to a running
-> turtle. Visual style is not decided here. Building the pages is issues #6 to #9; workflows are #10 and #11.
+> The one design guide for the dashboard. [Look and feel](#look-and-feel) holds the shared rules every screen follows
+> (colours, type, words, feedback, motion); the rest describes what each page shows and how a first-time user gets
+> to a running turtle. Change a rule here, not in a page's own section, a test or a skill.
 
 Concept mockup (a visual reference, not a specification): [dashboard-concept.png](dashboard-concept.png).
 
@@ -38,6 +39,120 @@ Logo: [../images/box-turtle-logo.png](../images/box-turtle-logo.png) (full-size 
   4.5:1; usable by keyboard.
 - **Desktop only** (owner, 2026-12-10). Box Turtle runs on and is used from the computer it's installed on; phones
   and tablets are not a target. Layouts should still cope with a narrow desktop window.
+
+## Look and feel
+The shared rules for every screen (#134). A page's own section below adds only what is particular to it. Values
+marked **(#139)** are decided here and applied to the stylesheet in #139; until then the stylesheet still shows the
+older value.
+
+### Brand and surfaces
+- **Logo and accent:** keep the Box Turtle logo and its green. The green is the brand accent: the primary button,
+  the current page in the menu, focus rings, links that act.
+- **Surfaces:** warm off-white in light mode, charcoal in dark mode. The theme follows the computer's setting
+  (`prefers-color-scheme`); there is no theme switch.
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `--bg` | `#f7f6f2` | `#161a18` | Page background |
+| `--card` | `#ffffff` | `#1e2421` | Cards, dialogs, panels |
+| `--fg` | `#1f2421` | `#e6e9e7` | Text |
+| `--muted` | `#6b716d` | `#9aa19d` | Secondary text, neutral states |
+| `--line` | `#dcdad3` | `#333b37` | Borders, dividers |
+| `--accent` / `--accent-fg` | `#2f6f4f` / `#ffffff` | `#5fb38a` / `#0c1410` | Brand: primary button, focus |
+
+### Status colours
+Four colours, each with one meaning, in both themes. Every status is also written as a word (never colour alone),
+and the colour sits on the word's border or text, not as a large fill.
+
+| Meaning | Token | Light | Dark | For |
+|---|---|---|---|---|
+| Working | `--run` **(#139)** | `#1f5fa8` | `#6aa8e8` | Starting, Running, Working, Running tests |
+| Complete | `--ok` | `#2f6f4f` | `#5fb38a` | Done, Merged, Connected |
+| Needs you | `--warn` | `#9a5b00` | `#e0a040` | Waiting for you, Approve, May be finished, Needs attention |
+| Failed | `--bad` | `#a3271f` | `#ef7a70` | Failed, Lost, Rejected |
+| Neutral | `--muted` | `#6b716d` | `#9aa19d` | Queued, Blocked (waiting for another issue), Stopped, Idle, Off |
+
+- Each colour measures at least 4.5:1 against both `--bg` and `--card` in its theme (lowest: muted on light `--bg`,
+  4.61). Check a new colour against both before using it.
+- Amber is only for "a person must act". Work that is queued or waiting for other work is neutral, even when it
+  waits a long time. (Today running work uses amber; #139 moves it to blue.)
+- Complete and the brand share a green. A green status is always a word in a badge, so it doesn't read as a button.
+
+### Type and spacing
+- **Font:** the computer's own (`system-ui`), 14 px, line height 1.45. Code, logs and file contents: monospace.
+- **Sizes:** page title 26 px; section heading 16 px; body 14 px; badges, hints and secondary text 12–13 px. Don't
+  add other sizes.
+- **Spacing:** 4 px steps (4, 6, 8, 10, 12, 16, 20, 24). Cards pad 20 px × 24 px; rows and list items 8–12 px.
+- **Corners:** cards and dialogs 10–12 px, controls 6–8 px, badges fully round.
+- **Targets:** primary actions at least 44 px tall; other controls at least 24 px.
+
+### Words
+- Use the product's terms and only those: **turtle**, **profile**, **workflow**, **run**, **step**, **trigger**,
+  **project**, **workspace**, **shared files**, **connection**, **extension**. Not "agent", "VM", "job", "pipeline"
+  or "task runner" on main screens; infrastructure words (VM id, slot, cgroup, vsock) live under **Advanced**.
+- **Status copy says what is true, directly:** "Running tests", "Waiting for your approval", "Failed: the tests
+  didn't pass". Not "Something went wrong", not "Oops", no exclamation marks.
+- **Say what to do next** when a person must act, with the button that does it next to the words.
+- Buttons are verbs that say what happens: **Start run**, **Approve and merge**, **Retry**, not "OK" or "Submit".
+- Sentence case everywhere (buttons, headings, badges).
+- Numbers only when the total is known: "2 of 4 steps done". If the total isn't known, say what is happening
+  without a count.
+
+### Feedback: acknowledged, then confirmed
+Every action shows that it registered at once, then shows the outcome when Box Turtle confirms it. A person never
+clicks and sees nothing.
+
+1. **At once (same frame as the click):** the button turns busy with an "-ing" word ("Starting…") and is disabled
+   so it can't be pressed twice. Nothing claims success yet.
+2. **Confirmed:** when the service or runner reports, the status changes to the confirmed word ("Running"), with
+   the colour for its meaning.
+3. **If it fails:** the busy state ends, the status says what failed and what to do, and focus stays on or near the
+   control so the person can try again.
+4. **Meaningful activity** while it runs: the step or action the turtle reported ("Running tests", "Building the
+   web page"), never a bare spinner for longer than a moment.
+
+Example, starting a run:
+
+| Moment | Button | Status | Colour |
+|---|---|---|---|
+| Before | **Start run** | (none) | — |
+| Click | **Starting…** (disabled, busy) | Starting… | Working (blue) |
+| Runner confirms | (gone; **Pause** and **Cancel** appear) | Running · Plan | Working (blue) |
+| Step reports | | Running tests · 2 of 4 steps done | Working (blue) |
+| Finished | | Done · Merged | Complete (green) |
+| Or it fails | **Retry** | Failed: the tests didn't pass | Failed (red) |
+
+Example, an approval:
+
+| Moment | What the person sees | Colour |
+|---|---|---|
+| Run waits | "Waiting for your approval" in the run, in **Needs your attention** and as a desktop notification; **Approve and merge**, **Send back**, **Reject** | Needs you (amber) |
+| Click **Approve and merge** | **Merging…** (disabled, busy) | Working (blue) |
+| Merge confirmed | "Merged" with a link to the pull request; the attention item disappears | Complete (green) |
+| Merge refused | "Couldn't merge: the branch changed after the tests" and what to do | Failed (red) |
+
+### Layout priority
+- On every page and in every run, the **current task, its status and the next action** come first and are the
+  largest. Logs, terminals and machine details are one click away (a disclosure, a tab or **Advanced**), never on top.
+- What needs a person goes in **Needs your attention** (see Principles), not only in the page that raised it.
+
+### Mascot
+- The turtle from the logo is the mascot. Use it rarely, where it marks a moment: the first-run welcome, an empty
+  page that invites the first step, and a confirmed completion (a run done, a project finished).
+- Never on errors, warnings or anything a person must act on; never as decoration on working screens; never more
+  than one on screen. It always has a text alternative or is marked decorative when the words beside it say the same.
+
+### Motion
+- Motion only confirms that something changed or is working: a small spinner in a busy button or badge, a short
+  fade or slide (under 200 ms) when a panel opens. No looping decoration, no bounce.
+- **Reduced motion** (`prefers-reduced-motion: reduce`): stop every animation and transition; the words and colours
+  still carry all the feedback (a busy badge keeps "Starting…" without the spinner). Nothing may be shown *only* by
+  motion.
+
+### Checking a change
+Check every dashboard change in light and dark mode at desktop sizes (1366 × 768 and up): an accessibility scan
+(axe), a keyboard-only pass through the changed task, and a look with reduced motion on. Report anything a check
+can't judge (whether the words make sense) as needing a person.
 
 ## After an update
 An open page notices when central command was updated (`./onboard.sh`) and reloads itself, so nobody keeps using an

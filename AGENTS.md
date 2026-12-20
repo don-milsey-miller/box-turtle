@@ -38,6 +38,12 @@ web dashboard. People don't need you for everyday use. You are an optional helpe
 - **Improve Box Turtle's documentation or code.** The host supervisor is the security boundary: keep its control
   API a fixed, validated list (see [docs/host-interface.md](docs/host-interface.md)), and never give central
   command or a turtle a new way to reach the host.
+- **Change the dashboard** (what a person sees or does in `images/central/app/public/`): follow
+  [docs/design/dashboard.md](docs/design/dashboard.md), the one design guide. Its
+  [Look and feel](docs/design/dashboard.md#look-and-feel) section holds the shared rules (colours and status
+  colours in both themes, type and spacing, product words, feedback, mascot, motion); the page sections say what
+  each page shows. Use its tokens and words instead of new ones, and change a rule in the guide, never only in your
+  page. Check the change as its **Checking a change** section says.
 
 ## Before you start
 1. Read [docs/architecture.md](docs/architecture.md): how central command, the host supervisor and turtles fit
