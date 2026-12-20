@@ -149,17 +149,25 @@ Example, an approval:
 - What needs a person goes in **Needs your attention** (see Principles), not only in the page that raised it.
 
 ### Mascot
-- The turtle from the logo is the mascot. Use it rarely, where it marks a moment: the first-run welcome, an empty
-  page that invites the first step, and a confirmed completion (a run done, a project finished).
-- Never on errors, warnings or anything a person must act on; never as decoration on working screens; never more
-  than one on screen. It always has a text alternative or is marked decorative when the words beside it say the same.
+- The turtle is the mascot. The full logo stays in the menu; everywhere else it is the turtle's **face**
+  (`favicon-64.png`, shown round at 28–64 px), so the logo never appears twice on a screen.
+- Where it appears, and only there:
+  - **First run:** beside the title of "Finish setting up Box Turtle".
+  - **Empty pages:** beside the first action: no turtles yet (**New turtle**), no workflows yet (**New workflow**),
+    with one sentence saying what the thing is.
+  - **Confirmed completion:** beside the run's **Done** badge. When you watch a run finish, the face nods once (0.6 s);
+    a run that was already done shows the face without the nod, and the page's refresh never nods again.
+- Never on errors, warnings, a cancelled run or anything a person must act on (approvals, questions); never as
+  decoration on working screens; never more than one on screen. Always decorative (`alt=""`): the words beside it say
+  everything.
 
 ### Motion
-- Motion only confirms that something changed or is working: a small spinner in a busy button or badge, a short
-  fade or slide (under 200 ms) when a panel opens. No looping decoration, no bounce.
-- **Reduced motion** (`prefers-reduced-motion: reduce`): stop every animation and transition; the words and colours
-  still carry all the feedback (a busy badge keeps "Starting…" without the spinner). Nothing may be shown *only* by
-  motion.
+- Motion only confirms that something changed or is working: the spinner in a busy button or badge while an action
+  is carried out, the step a run is on (it pulses three times when it starts, then stays outlined), the completion
+  nod. Nothing loops for long: a quiet page doesn't move at all.
+- **Reduced motion** (`prefers-reduced-motion: reduce`): every animation and transition stops (one rule at the end of
+  `style.css`); the words and colours carry all the feedback (a busy badge keeps "Starting…" without the spinner, the
+  current step keeps its outline, Done keeps its face). Nothing may be shown *only* by motion.
 
 ### Checking a change
 Check every dashboard change in light and dark mode at desktop sizes (1366 × 768 and up): an accessibility scan

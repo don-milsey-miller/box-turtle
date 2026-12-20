@@ -123,7 +123,7 @@
 
   <!-- Setup pop-up: shown while required setup (ChatGPT, GitHub) isn't finished; "Later" hides it for this session -->
   <dialog id="setup-dialog" aria-labelledby="setup-dialog-title" aria-describedby="setup-dialog-lead">
-    <h2 id="setup-dialog-title">Finish setting up Box Turtle</h2>
+    <div class="setup-head"><img class="mascot" src="favicon-64.png" alt="" width="48" height="48"><h2 id="setup-dialog-title">Finish setting up Box Turtle</h2></div>
     <p id="setup-dialog-lead" class="lead"></p>
     <ol id="setup-dialog-steps" class="checklist"></ol>
     <div class="dialog-actions">
@@ -529,7 +529,7 @@
         <h1 id="h-run" tabindex="-1">Run</h1>
         <p class="hint" id="run-crumb"></p>
       </div>
-      <span class="run-state">Run: <span id="run-state" class="badge">…</span></span>
+      <span class="run-state">Run: <span id="run-state" class="badge">…</span><img id="run-done-face" class="done-face" src="favicon-64.png" alt="" width="28" height="28" hidden></span>
       <span class="card-actions" id="run-actions"></span>
     </header>
     <div class="run-body">

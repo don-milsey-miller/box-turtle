@@ -256,10 +256,11 @@ a.badge.needs-link:hover, a.badge.needs-link:focus-visible { background: var(--w
 .gv-node.dragging .gv-body { box-shadow: 0 8px 22px rgba(0,0,0,.22); cursor: grabbing; }
 .gv-node.target .gv-body { box-shadow: 0 0 0 3px var(--accent); }
 .gv-node.target.bad .gv-body { box-shadow: 0 0 0 3px var(--bad); }
-.gv-node.current .gv-body { border-color: var(--run); box-shadow: 0 0 0 2px var(--run); animation: gv-pulse 1.6s ease-in-out infinite; }
+.gv-node.current .gv-body { border-color: var(--run); box-shadow: 0 0 0 2px var(--run); animation: gv-pulse 1.6s ease-in-out 3; }
 .gv-node.asking .gv-body { border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn); }
 .gv-node.failed .gv-body { border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad); }
 .gv-node.done .gv-body { opacity: .85; }
+/* the step a run is on pulses three times when it starts, then stays outlined: no looping motion (ADR 0044) */
 @keyframes gv-pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--run) 35%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .gv-node.current .gv-body { animation: none; } }
 /* Ports: a small dot to see, a hit area that stays at least 44 px on screen whatever the zoom */
@@ -656,3 +657,20 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .prev-reports { margin: 10px 0; }
 .prev-reports summary { cursor: pointer; color: var(--accent); min-height: 28px; display: flex; align-items: center; }
 .prev-reports .run-report { margin: 4px 0 0; }
+
+/* Mascot (ADR 0044, docs/design/dashboard.md "Mascot"): beside the first action on an empty page, in the first-run
+   dialog, and beside a confirmed "Done". Always decorative (alt=""): the words beside it say everything. */
+.empty-state { display: flex; align-items: center; gap: 20px; padding: 14px 4px; color: var(--fg); }
+.empty-state p { margin: 0 0 10px; max-width: 46ch; }
+.empty-state .mascot { flex: none; width: 64px; height: 64px; border-radius: 50%; }
+.wf-empty { list-style: none; } .wf-empty .empty-state { justify-content: center; text-align: left; }
+.setup-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.setup-head h2 { margin: 0; }
+.setup-head .mascot { flex: none; border-radius: 50%; }
+.done-face { width: 28px; height: 28px; margin-left: 8px; vertical-align: middle; border-radius: 50%; }
+.done-face.nod { animation: bt-nod .6s ease-in-out 1; transform-origin: 50% 80%; }
+@keyframes bt-nod { 30% { transform: rotate(-8deg) translateY(2px); } 60% { transform: rotate(4deg); } }
+/* Reduced motion: nothing moves; every state keeps its words and colours */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
