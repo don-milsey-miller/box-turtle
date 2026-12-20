@@ -88,7 +88,7 @@ Windows and macOS are not supported.
 | Workflows page: a library of workflow cards with pictures (search; new from a template or blank; duplicate, rename, export, delete), a whole-window canvas designer (place and wire steps, undo, keyboard for every action, step settings that open when needed) and a live run monitor on the same canvas; approval before merging to main (Approve and merge each tested commit, Send back, Reject); pause a run | Works |
 | Workflow files: draft a workflow (and its profiles) with your own coding agent, import it with a review and approval of any new access, export ([docs/workflow-format.md](docs/workflow-format.md)) | Works |
 | Triggers: a GitHub label or new issue, or a connected service's event, starts a workflow; automatic runs go one at a time in one line, your own work first | Works |
-| Project triggers: a workflow runs a milestone's issues in the order GitHub's "blocked by" links set, one at a time, each merge approved by you | Being built (all parts done but the worked example and live run) |
+| Project triggers: a workflow runs a milestone's issues in the order GitHub's "blocked by" links set, one at a time, each merge approved by you | Works (tested live on a 4-issue project; guide: [docs/projects.md](docs/projects.md)) |
 | Overview, Activity (30-day plain-language history, diagnostics export), Settings (manual limits, notifications, self-test), "needs you" notifications with sound | Works |
 | Optional backup to your own private repository (automatic once you set it up: daily if changed; restore with preview and undo; [docs/backup.md](docs/backup.md)) | Works |
 

@@ -165,6 +165,7 @@ module.exports = function projects({ db, sup, ev = () => {}, held = () => [] }) 
       complete: st.issues ? st.complete !== 0 : null, read: !!st.issues, ...(r || { items: [], ready: [], counts: null }) };
   }
 
-  return { readiness, reset, forget, retries, retry, read, status, READ_MS, FULL_MS };
+  const lastOk = (id) => (s.get.get(id) || {}).last_ok || 0;   // when the project was last read (#133: a merge newer than it)
+  return { readiness, reset, forget, retries, retry, read, status, lastOk, READ_MS, FULL_MS };
 };
 module.exports.readiness = readiness;
