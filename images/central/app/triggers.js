@@ -114,13 +114,17 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const out = [];
     for (const [n, r] of last) {
       if ((retried.get(n) || 0) >= (r.finished || 0)) continue;
-      out.push({ number: n, run: r.id, why: heldWhy(r) });
+      out.push({ number: n, run: r.id, why: heldWhy(r, PJ.lastOk(t.id)) });
     }
     return out;
   }
-  function heldWhy(r) {
+  const MERGE_SETTLE_MS = 3 * 60000;
+  function heldWhy(r, lastRead = 0) {
     const tail = ': retry it to run it again';
     if (r.state === 'done' && W.runMerged(r)) {
+      // #133: right after the merge the reads can still have the issue open (GitHub's milestone list lags a little), so for a
+      // few minutes it is "merged just now", not a close that failed
+      if (lastRead <= (r.finished || 0) + MERGE_SETTLE_MS) return `its run ${r.id} merged a pull request just now: Box Turtle reads GitHub again in a moment to see the issue closed`;
       return `its run ${r.id} merged a pull request, but the issue is still open: close it on GitHub as completed, or retry it to run it again`;
     }
     if (r.state === 'cancelled') return `${r.note === 'removed from the line by you' ? `you removed its run ${r.id} from the line` : `its run ${r.id} was cancelled${r.note ? ` (${r.note})` : ''}`}${tail}`;

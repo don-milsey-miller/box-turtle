@@ -913,7 +913,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       save();
     }
     const tidy = await tidyBranches(run, code);
-    const fresh = s.runGet.get(run.id), extra = (n ? `. ${n}` : '') + tidy;
+    // A note that ends its own sentence doesn't get a second full stop (#133)
+    const fresh = s.runGet.get(run.id), extra = (n ? `. ${n.replace(/\.+$/, '')}` : '') + tidy;
     if (code.length === 1) {
       const c = code[0], mm = c.merged;
       if (mm.outside) {
