@@ -188,7 +188,8 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 ### Overview
 - **Needs your attention** (only when non-empty): who, what they need in their own words, the workflow, and the
   action: a turtle's question has a **Your answer** box with **Send answer** (the answer goes into its conversation
-  and it carries on), and **Open terminal** for more; a model that stopped answering has no box.
+  and it carries on), and **Open terminal** for more; a model that stopped answering has no box. A run waiting for
+  your approval, or paused, is listed with **Open the run**, and counts under Need you.
 - **Counts:** turtles (running/stopped), workflows running, tasks done in the last 24 hours, items needing you. Each
   links to its page.
 - **Active workflow:** its steps left to right with each step's task state; the conditional return ("If tests fail,

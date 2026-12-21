@@ -267,7 +267,8 @@ async function refreshAutomation() {
   $('#auto-queue').innerHTML = auto.queue.map((x) => autoRunRow(x, true)).join('');
   $('#auto-recent').innerHTML = auto.recent.slice(0, 8).map((x) => autoRunRow(x, false)).join('');
   $('#auto-triggers').innerHTML = auto.triggers.map((t) => {
-    const [label, kind, note] = trigStatus(t);
+    // This panel has no switch, so an off trigger says "Off" here (#150); never an empty pill
+    const [label, kind, note] = trigStatus(t).map((x, i) => (i === 0 && !x ? 'Off' : x));
     return `<div class="row"><span>${trigWhat(t)} → <a href="#workflow/${encodeURIComponent(t.workflow_id)}">${esc(t.workflow_name)}</a>
       <span class="badge ${kind}">${esc(label)}</span>${note ? `<br><span class="hint">${esc(note)}</span>` : ''}</span></div>`;
   }).join('') || '<p class="hint">No triggers. Add one on a workflow\'s Triggers tab.</p>';
