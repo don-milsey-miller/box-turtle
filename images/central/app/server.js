@@ -437,8 +437,10 @@ const server = http.createServer(async (req, res) => {
       const ov = T.overview();
       const tlist = await T.list();
       const c = await sup({ op: 'cred_status' }).catch(() => ({}));
-      return send(res, 200, { ok: true, ...ov,
-        counts: { turtles: tlist.length, running: tlist.filter((x) => x.vm).length, waiting: ov.active.filter((k) => k.state === 'blocked' || k.wait_kind === 'unreported').length,
+      const runs_need_you = W.attention();
+      return send(res, 200, { ok: true, ...ov, runs_need_you,
+        counts: { turtles: tlist.length, running: tlist.filter((x) => x.vm).length,
+          waiting: ov.active.filter((k) => k.state === 'blocked' || k.wait_kind === 'unreported').length + runs_need_you.length,
           working: ov.active.filter((k) => ['working', 'starting'].includes(k.state)).length, queued: ov.active.filter((k) => k.state === 'queued').length },
         recent: E.list({ limit: 8 }),
         checklist: { model: !!(c.ok && c.stored && !c.needs_attention), github: connLast.github === 'connected', turtle: tlist.length > 0, task: ov.anyDone,
@@ -447,7 +449,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/overview/hide-checklist') { q.metaSet.run('getting_started_hidden', '1'); return send(res, 200, { ok: true }); }
     if (req.method === 'GET' && url.pathname === '/api/activity') {
       const p = url.searchParams;
-      return send(res, 200, { ok: true, events: E.list({ kind: p.get('kind') || '', level: p.get('level') || '', before: p.get('before') || 0, limit: p.get('limit') || 50 }) });
+      return send(res, 200, { ok: true, runs_need_you: W.attention(), events: E.list({ kind: p.get('kind') || '', level: p.get('level') || '', before: p.get('before') || 0, limit: p.get('limit') || 50 }) });
     }
     if (req.method === 'GET' && url.pathname === '/api/diagnostics') {
       // Everything a bug report needs, secrets removed; turtle terminal output only when asked (it may hold what you typed)

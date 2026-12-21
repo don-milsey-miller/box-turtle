@@ -247,6 +247,13 @@ document.addEventListener('click', async (e) => {
     if (typeof currentTurtle !== 'undefined' && currentTurtle) refreshTurtleDetail();
   } catch (er) { msg.className = 'msg bad answer-msg'; msg.textContent = er.message; b.disabled = false; }
 });
+// Runs that wait for you (#150): from /api/overview and /api/activity, shown with the turtles' questions
+var runAttn = [];
+function runAttnHtml(r) {
+  const open = `<a href="#run/${encodeURIComponent(r.id)}">Open the run</a>`;
+  if (r.why === 'approval') return `<b>${esc(r.name)}</b> waits for your approval${r.step ? ` at "${esc(r.step)}"` : ''}. ${open}`;
+  return `<b>${esc(r.name)}</b> is paused${r.pause_reason === 'owner' ? '' : ' for you'}${r.note ? `: ${esc(r.note)}` : ''}. ${open}`;
+}
 function renderAttention() {
   if (typingAnswer($('#ov-attention')) || typingAnswer($('#act-attention'))) return;   // don't wipe an answer being typed
   const items = [];
@@ -260,6 +267,7 @@ function renderAttention() {
         + (tu.task.wait_kind === 'model' ? '' : answerBoxHtml(tu.task.id, 'Or answer in its terminal, on its page.')));
     }
   }
+  for (const r of runAttn) items.push(runAttnHtml(r));
   const html = items.length ? `<section class="card attention"><h2>Needs your attention (${items.length})</h2>
     ${items.map((i) => `<div class="att-item">${i}</div>`).join('')}</section>` : '';
   $('#ov-attention').innerHTML = html;
@@ -378,6 +386,7 @@ function ago(t) {
 async function refreshOverview() {
   let o;
   try { o = await api('/api/overview'); } catch { return; }
+  runAttn = o.runs_need_you || []; renderAttention();
   const c = o.counts;
   $('#ov-counts').innerHTML = [
     [`${c.turtles}`, 'Turtles', `${c.running} running`, '#turtles'],
@@ -421,6 +430,7 @@ async function loadActivity(reset) {
   const level = ['attention', 'problem'].includes(actFilter) ? actFilter : '', kind = level ? '' : actFilter;
   let r;
   try { r = await api(`/api/activity?limit=50&kind=${kind}&level=${level}${actOldest ? `&before=${actOldest}` : ''}`); } catch (e) { $('#act-list').innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; return; }
+  if (reset && r.runs_need_you) { runAttn = r.runs_need_you; renderAttention(); }
   const html = r.events.map(eventRow).join('');
   if (reset) $('#act-list').innerHTML = html || '<p class="hint">Nothing here for this filter.</p>';
   else $('#act-list').insertAdjacentHTML('beforeend', html);

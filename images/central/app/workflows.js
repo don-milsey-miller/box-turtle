@@ -1130,8 +1130,10 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       { level: 'info', url });
     if (!skipped) {
       const merged = state === 'done' && ((finalGate(s.runGet.get(run.id) || run) || {}).code || []).some((c) => c.merged);
-      issueNote(run, state === 'done' ? `the run is done: ${note || 'approved'}${url ? ` (${url})` : ''}.${merged ? ' Closing this issue as completed.' : ''}`
-        : `the run was ${state}${note ? `: ${note}` : ''}. Nothing was merged.`, { close: merged, removeLabel: true });
+      // On GitHub, "you" isn't the reader (#150): the dashboard's "You approved" becomes "The person approved"
+      const said = String(note || '').replace(/^You /, 'The person ').replace(/\bby you\b/g, 'by the person');
+      issueNote(run, state === 'done' ? `the run is done: ${said || 'approved'}${url ? ` (${url})` : ''}.${merged ? ' Closing this issue as completed.' : ''}`
+        : `the run was ${state}${said ? `: ${said}` : ''}. Nothing was merged.`, { close: merged, removeLabel: true });
       const i = issueOf(run);
       if (i && i.kind === 'project' && run.trigger_id) { try { projectEnded(run, state, merged); } catch (e) { console.log(`BT-MGMT: project run end: ${e.message}`); } }
     }
@@ -1569,6 +1571,19 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     const starting = active.length > 0 && going.length === 0;
     return { starting, now: (starting ? active : going).map((st) => st.title), steps_done };
   }
+  // Runs that wait for the person (#150): an approval (the final one or an approval step) or a pause. A turtle that asks
+  // a question is listed by its own task already, so a running run counts here only for an approval step.
+  function attention() {
+    const out = [];
+    for (const r of s.runsLive.all()) {
+      let p = {};
+      try { p = progressOf(r); } catch { /* listed without its step */ }
+      const gate = stepsOf(r).find((st) => st.kind === 'approval' && (p[st.key] || {}).state === 'approval');
+      const why = r.state === 'paused' ? 'paused' : (r.state === 'approval' || gate) ? 'approval' : null;
+      if (why) out.push({ id: r.id, name: r.name, why, step: gate ? gate.title : null, pause_reason: r.pause_reason || null, note: r.note || '' });
+    }
+    return out;
+  }
   function list() {
     const runs = s.runsRecent.all();
     return {
@@ -1664,7 +1679,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
 
   const needsYouById = (id) => { const r = s.runGet.get(id); return !!r && needsYou(r); };
   const runExists = (id) => !!s.runGet.get(id);
-  return { WorkflowError, needsYouById, runExists, wasReleased, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  return { WorkflowError, attention, needsYouById, runExists, wasReleased, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     enqueueAuto, advanceAuto, pauseAuto, automation, AUTO_MAX, enqueueProject, setProjectCheck, setProjectEnded, runMerged: (run) => ((finalGate(run) || {}).code || []).some((c) => c.merged),
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
     collectMessages, tick, cleanup, stepsOf, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS, MAX_PARALLEL: G.MAX_PARALLEL };
