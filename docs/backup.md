@@ -56,7 +56,11 @@ A failed backup shows in Settings (when it failed and why) and in Activity. The 
 2. **Show what would change**: Box Turtle reads that version, checks that every file is complete and unchanged,
    checks every item the same way an import does, and lists what would be added, replaced or left unchanged,
    including each profile's GitHub repositories and access.
-3. **Restore this version**. Restoring approves the GitHub access it listed.
+3. **Restore this version**. Restoring approves the GitHub access it listed, and any GitLab projects, for this
+   computer's GitLab address.
+
+A backup whose profiles name GitLab projects is written as backup version 2 (profiles in
+[profile format](profile-format.md) version 4); other backups stay version 1. Box Turtle reads both.
 
 What restore does and doesn't do:
 - Profiles and workflows with the same identity are replaced; new ones are added. Ones that aren't in the backup

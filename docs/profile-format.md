@@ -1,4 +1,4 @@
-# Profile file format (versions 1, 2 and 3)
+# Profile file format (versions 1 to 4)
 
 A **profile** describes one turtle role. The dashboard can **export** a profile to a file and **import** one, so an AI
 coding agent (or a person) can draft a profile as a file. Examples: [`images/central/app/examples/`](../images/central/app/examples/)
@@ -28,7 +28,7 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 
 | Field | Rules | Becomes |
 |---|---|---|
-| `format`, `version` | Exactly `"box-turtle-profile"` and `1`, `2` or `3`. Other versions are refused. Version 2 only adds a `model` that names a model server; version 3 adds `capabilities` | |
+| `format`, `version` | Exactly `"box-turtle-profile"` and `1` to `4`. Other versions are refused. Version 2 only adds a `model` that names a model server; version 3 adds `capabilities`; version 4 replaces `github` with `repositories`, which may name GitLab projects | |
 | `name` | 1–60 characters, unique (an import gets " (2)" added if taken) | Profile name |
 | `role` | One line, up to 200 characters | First lines of the turtle's instructions |
 | `responsibilities`, `instructions`, `info_sources` | Text, up to 100,000 characters each | Sections of the turtle's instructions |
@@ -38,9 +38,23 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 | `tools` | Any of `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi's `defaultTools` (shapes behaviour; not a security limit) |
 | `mem_mb` | 128–4096; a turtle starts only within the host's limit (2048 by default) | Turtle memory |
 | `workspace_gb` | 1–50 | Workspace size when it is first created |
-| `github.repos`, `github.access` | Up to 20 `owner/name` of the connected GitHub account; `read` or `write` | Repositories cloned into `/work`, 1-hour passes |
+| `github.repos`, `github.access` | Versions 1 to 3. Up to 20 `owner/name` of the connected GitHub account; `read` or `write` | Repositories cloned into `/work`, 1-hour passes |
+| `repositories.repos`, `repositories.access` | Version 4, instead of `github`. Up to 20 repository identities (see below); `read` or `write` for all of them | As `github` |
 | `capabilities` | Version 3. Up to 50 of `{"extension", "permission", "params"}` (see below) | Extensions' actions its turtles may call, checked by the host on every call |
 | `files` | Up to 50, 10 MB total; names `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}` | `/work/inputs` at every start |
+
+## Repositories on GitHub and GitLab (version 4)
+- A repository identity is a bare `owner/name` for GitHub, as in earlier versions, or `gitlab:group/project` for a
+  project on this Box Turtle's GitLab Community Edition instance. GitLab groups may be nested
+  (`gitlab:group/sub/project`, up to 20 levels of groups).
+- `owner/name` and `gitlab:owner/name` are two different repositories.
+- Box Turtle writes version 4 only when the profile has a GitLab project, and the older versions otherwise, so
+  GitHub-only files don't change. A GitLab project in a version 1 to 3 file is refused.
+- Importing GitLab access needs your approval, like any new access. GitLab projects are approved for one GitLab
+  address: if that address changes, the profile's GitLab projects need your approval again before its turtles can
+  use them. GitHub repositories of the same profile are not affected.
+- **GitLab connection isn't available yet.** Profiles can hold GitLab projects, but a turtle whose repositories include
+  one doesn't start, and says why, until GitLab can be connected.
 
 ## A model on a model server (version 2)
 ```json

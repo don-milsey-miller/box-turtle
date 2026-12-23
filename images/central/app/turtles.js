@@ -4,6 +4,7 @@
 // it waits in the launch queue and starts when resources free up (ADR 0017).
 'use strict';
 const crypto = require('node:crypto');
+const R = require('./repoid.js');
 
 const ACTIVE = ['queued', 'starting', 'working', 'blocked', 'interrupted'];   // a task in these states reserves its turtle
 const QUEUE_REASONS = new Set(['no_slot', 'memory']);
@@ -144,6 +145,15 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   async function launch(tu, rows, cols, assignment = null, ctx = null) {
     const prof = q.profGet.get(tu.profile_id);
     if (!prof) return { ok: false, error: "This turtle's profile no longer exists." };
+    // GitLab (ADR 0045): turtles reach GitLab only through the host proxy, which isn't built yet (#155, #156). A grant
+    // approved for an older GitLab address waits for the owner's approval. GitHub repositories are unaffected.
+    const wanted = P.reposOf(prof).filter((r) => !(ctx && ctx.repos && ctx.repos.length) || ctx.repos.includes(r));
+    if (wanted.some(R.isGitLab)) {
+      if (P.gitlabSuspended(prof)) {
+        return { ok: false, reason: 'access', error: `The GitLab address changed after ${prof.name}'s GitLab projects were approved. Open the profile and approve them again.` };
+      }
+      return { ok: false, reason: 'gitlab', error: `${prof.name} uses GitLab projects, and GitLab isn't connected on this Box Turtle.` };
+    }
     const instance = ctx ? ctx.instance : await ensureInstance(tu, prof);
     const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
     let repos = P.reposOf(prof), access = prof.github_access || 'write';

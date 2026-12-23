@@ -47,6 +47,10 @@ page shows anything secret. Every other page and API needs the cookie.
 ## Control API (version 3)
 One JSON object per line in, one per line out. Every reply has `"ok": true|false`; failures carry `"error"`.
 
+Repositories are named by identity: a bare `owner/name` is GitHub; `gitlab:group/sub/project` is GitLab (ADR 0045).
+GitLab isn't connectable yet, so any `github_*` request or `launch` that names a GitLab project, and a hand-off
+naming one, is refused with `GitLab isn't connected on this Box Turtle.` before any provider code runs.
+
 | Request | Parameters and limits | Reply |
 |---|---|---|
 | `list` | none | Registered turtle images, running VMs (with state, idle time, task, terminal size and how many terminals are attached), slots (total, free), `api` version, host memory, capacity (memory budget, committed, disk free, why the next launch would be refused, how many turtles memory allows, today's peaks and refusals), effective limits and their safe bounds, Pi's OpenAI model ids in the turtle image and the tools a profile may choose |

@@ -3,10 +3,13 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const R = require('./repoid.js');
 
 const FORMAT = 'box-turtle-profile';
-const FORMAT_VERSION = 3;          // 2: "model" may name a model server (#44); 3: "capabilities" (ADR 0034). Written at the lowest version that holds it
-const READS = [1, 2, 3];
+// 2: "model" may name a model server (#44); 3: "capabilities" (ADR 0034); 4: "repositories" with GitLab projects
+// (ADR 0045). Written at the lowest version that holds it
+const FORMAT_VERSION = 4;
+const READS = [1, 2, 3, 4];
 const MAX_TEXT = 100000;
 const MAX_ROLE = 200;
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -17,7 +20,6 @@ const DEFAULT_WORKSPACE_GB = 10;
 const MODEL_RE = /^[A-Za-z0-9._-]{1,80}$/;                       // ChatGPT model ids
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/;       // ids on an OpenAI-compatible connection (ADR 0033)
 const CONN_RE = /^c-[0-9a-f]{8}$/;
-const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const FILE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 const EXT_RE = /^[a-z][a-z0-9-]{1,30}$/;                            // an extension's id (ADR 0034)
 const PERM_RE = /^[a-z][a-z0-9-]{1,30}\.[a-z][a-z0-9_]{0,40}$/;     // "<extension>.<name>"
@@ -30,7 +32,7 @@ function migrate(db) {
   const cols = () => db.prepare('PRAGMA table_info(profiles)').all().map((c) => c.name);
   for (const col of ['role TEXT', 'responsibilities TEXT', 'instructions TEXT', 'info_sources TEXT', 'model TEXT',
     'thinking TEXT', 'tools TEXT', 'workspace_gb INTEGER', 'kind TEXT', 'example_id TEXT', 'model_conn TEXT', 'model_wanted TEXT',
-    'capabilities TEXT']) {
+    'capabilities TEXT', 'gitlab_instance TEXT']) {
     if (!cols().includes(col.split(' ')[0])) db.exec(`ALTER TABLE profiles ADD COLUMN ${col}`);
   }
   // #44 (ADR 0033): a profile that named a ChatGPT model keeps it as its own choice; the others use the default
@@ -148,7 +150,10 @@ function check(b) {
   const reposIn = Array.isArray(b.github_repos) ? b.github_repos : String(b.github_repos || '').split(/[\s,]+/);
   const repos = [...new Set(reposIn.map((r) => String(r).trim()).filter(Boolean))].sort();
   if (repos.length > 20) throw new InputError('GitHub: at most 20 repositories per profile.');
-  for (const r of repos) if (!REPO_RE.test(r)) throw new InputError(`GitHub: "${r}" is not owner/name.`);
+  for (const r of repos) {
+    const why = R.problem(r);
+    if (why) throw new InputError(`${String(r).startsWith('gitlab:') ? 'GitLab' : 'GitHub'}: ${why}`);
+  }
   return {
     name, mem, workspace_gb: ws, model, model_conn, model_wanted, thinking, tools: TOOLS.filter((t) => tools.includes(t)),
     role: text(b.role, MAX_ROLE, 'Role').trim(),
@@ -163,10 +168,34 @@ function check(b) {
 
 const reposOf = (row) => (row && row.github_repos ? row.github_repos.split('\n').filter(Boolean) : []);
 
+// GitLab grants and the instance address (ADR 0045). A profile's GitLab projects were approved for one address
+// (gitlab_instance; '' = approved before any address was set). When the address changes they are suspended: saving the
+// profile counts them as new access, so the owner approves them again, and turtles can't start with them meanwhile.
+let gitlabUrl = () => '';
+function useGitlabUrl(fn) { gitlabUrl = fn; }
+const hasGitLab = (row) => reposOf(row).some(R.isGitLab);
+function gitlabSuspended(row, url = gitlabUrl()) {
+  if (!row || !hasGitLab(row)) return false;
+  return row.gitlab_instance == null || row.gitlab_instance !== (url || '');
+}
+// After a save that passed the approval check: record the address its GitLab projects are now approved for
+function stampGitlab(db, id) {
+  const row = db.prepare('SELECT github_repos FROM profiles WHERE id = ?').get(id);
+  db.prepare('UPDATE profiles SET gitlab_instance = ? WHERE id = ?').run(row && hasGitLab(row) ? gitlabUrl() || '' : null, id);
+}
+// The owner set or changed the GitLab address (#155 calls this). The first address adopts approvals made before any was
+// set; a change suspends every profile approved for the old one.
+function setGitlabUrl(db, url) {
+  const old = (db.prepare("SELECT value FROM meta WHERE key = 'gitlab_url'").get() || {}).value || '';
+  if (!old && url) db.prepare("UPDATE profiles SET gitlab_instance = ? WHERE gitlab_instance = ''").run(url);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('gitlab_url', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(url || '');
+}
+
 // What a change would add: repositories not granted before, read → write, or capabilities (new, or wider params).
-// Anything here needs the owner's approval.
+// Anything here needs the owner's approval. Suspended GitLab projects count as not granted.
 function expansion(oldRow, p) {
-  const before = new Set(reposOf(oldRow));
+  const suspended = gitlabSuspended(oldRow);
+  const before = new Set(reposOf(oldRow).filter((r) => !(suspended && R.isGitLab(r))));
   const added = p.github_repos.filter((r) => !before.has(r));
   const toWrite = p.github_access === 'write' && (!oldRow || oldRow.github_access !== 'write') ? p.github_repos.filter((r) => before.has(r)) : [];
   const writeNew = p.github_access === 'write' ? added : [];
@@ -176,12 +205,14 @@ function expansion(oldRow, p) {
 
 function describeExpansion(e, access) {
   const parts = [];
-  if (e.added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to ${e.added.join(', ')}`);
-  if (e.toWrite.length) parts.push(`write access (push branches, open pull requests) to ${e.toWrite.join(', ')}`);
-  const github = parts.length > 0;
+  if (e.added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to ${e.added.map(R.label).join(', ')}`);
+  if (e.toWrite.length) parts.push(`write access (push branches, open pull requests) to ${e.toWrite.map(R.label).join(', ')}`);
+  const named = e.added.concat(e.toWrite), github = named.some((r) => !R.isGitLab(r));
   if (e.caps && e.caps.length) parts.push(e.caps.map(capText).join(', '));
+  // GitLab projects (ADR 0045) are reached only through the host proxy (#155, #156)
+  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle's GitLab connection, which isn't available yet." : '';
   // #13: write tokens can merge through GitHub's API; say so instead of promising they can't
-  const note = !github ? '' : access === 'write' || e.toWrite.length
+  const note = !github ? gitlabNote : access === 'write' || e.toWrite.length
     ? ' They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
     : " Read only: they can't change anything there.";
   return `This gives turtles from this profile ${parts.join(' and ')}.${note}`;
@@ -191,8 +222,9 @@ function describeExpansion(e, access) {
 // wf (workflow runs, ADR 0022): { name, steps: [{ n, title, turtle }], me: step number, peers: [names], rework: text }
 function composeSystem(row, wf = null) {
   const sec = (title, body) => (body && body.trim() ? `\n## ${title}\n${body.trim()}\n` : '');
-  const repos = reposOf(row);
+  const repos = reposOf(row).filter((r) => !R.isGitLab(r)), gitlab = reposOf(row).filter(R.isGitLab);
   const access = row.github_access === 'read' ? 'read only' : 'read and write (branches and pull requests)';
+  const glAccess = row.github_access === 'read' ? 'read only' : 'read and write (branches and merge requests)';
   return `# Your role: ${row.name}\n${(row.role || '').trim()}\n`
     + sec('Responsibilities', row.responsibilities)
     + sec('How to work', row.instructions)
@@ -222,7 +254,7 @@ ${wf ? `- This workflow run is one conversation: your step, any work sent back t
   \`bt-task blocked "<exactly what you need>"\` when only the person can unblock you, or
   \`bt-task failed "<why>"\` when it can't be done. The person sees these reports.
 - GitHub repositories you may use: ${repos.length ? `${repos.join(', ')} (${access}; cloned into /work)` : 'none'}.
-${wf ? workflowSection(wf) : ''}`;
+${gitlab.length ? `- GitLab projects you may use: ${gitlab.map((r) => r.slice('gitlab:'.length)).join(', ')} (${glAccess}; cloned into /work).\n` : ''}${wf ? workflowSection(wf) : ''}`;
 }
 
 // A line reads "1. Plan → 2. Build"; with branches (ADR 0031) each step says what it comes after, and the turtle
@@ -297,13 +329,15 @@ function toExport(row, files) {
   const s = settingsOf(row);
   const model = modelForFile(row);
   const caps = capsOf(row);
+  const gitlab = reposOf(row).some(R.isGitLab);
+  const access = { repos: reposOf(row), access: row.github_access || '' };
   return {
-    format: FORMAT, version: caps.length ? 3 : typeof model === 'object' ? 2 : 1,
+    format: FORMAT, version: gitlab ? 4 : caps.length ? 3 : typeof model === 'object' ? 2 : 1,
     profile: {
       name: row.name, role: row.role || '', responsibilities: row.responsibilities || '', instructions: row.instructions || '',
       info_sources: row.info_sources || '', agents_md: row.agents_md || '',
       model, thinking: s.thinking, tools: s.tools, mem_mb: row.mem_mb || DEFAULT_MEM, workspace_gb: row.workspace_gb || DEFAULT_WORKSPACE_GB,
-      github: { repos: reposOf(row), access: row.github_access || '' },
+      ...(gitlab ? { repositories: access } : { github: access }),
       ...(caps.length ? { capabilities: caps } : {}),
       files: files.map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') })),
     },
@@ -313,7 +347,7 @@ function toExport(row, files) {
 // Every field a file may contain. Anything else is refused by name, so a file can't carry settings Box Turtle
 // doesn't define (its own rules, approvals, "example" status): those stay with Box Turtle and the person.
 const PROFILE_KEYS = ['name', 'role', 'responsibilities', 'instructions', 'info_sources', 'agents_md', 'model', 'thinking',
-  'tools', 'mem_mb', 'workspace_gb', 'github', 'capabilities', 'files'];
+  'tools', 'mem_mb', 'workspace_gb', 'github', 'repositories', 'capabilities', 'files'];
 function onlyKeys(o, allowed, where) {
   if (!o || typeof o !== 'object' || Array.isArray(o)) throw new InputError(`${where}: expected an object.`);
   const extra = Object.keys(o).filter((k) => !allowed.includes(k));
@@ -330,15 +364,20 @@ function parseExport(d) {
 // The "profile" object of the format (also used inside a box-turtle-workflow file)
 // version: the profile format version the object follows (2 allows a model server's model)
 function parseProfile(p, where, version = 1) {
-  onlyKeys(p, PROFILE_KEYS, where);
-  if (p.github != null) onlyKeys(p.github, ['repos', 'access'], `${where} github`);
+  // Repositories: "github" (versions 1 to 3, GitHub only) or "repositories" (version 4, any provider; ADR 0045)
+  onlyKeys(p, PROFILE_KEYS.filter((k) => k !== (version >= 4 ? 'github' : 'repositories')), where);
+  const reposKey = version >= 4 ? 'repositories' : 'github', given = p[reposKey];
+  if (given != null) onlyKeys(given, ['repos', 'access'], `${where} ${reposKey}`);
+  if (version < 4 && given && Array.isArray(given.repos) && given.repos.some((r) => String(r).startsWith('gitlab:'))) {
+    throw new InputError(`${where}: GitLab projects need profile format version 4 with "repositories" (workflow files: version 5).`);
+  }
   let ref;
   if (p.model != null && typeof p.model === 'object') {
     if (version < 2) throw new InputError(`${where}: "model" names a model server, which needs profile format version 2.`);
     ref = p.model;
   } else if (p.model != null && typeof p.model !== 'string') throw new InputError(`${where}: "model" must be text or {"connection", "id"}.`);
   if (p.capabilities != null && version < 3) throw new InputError(`${where}: "capabilities" needs profile format version 3.`);
-  const fields = check({ ...p, model: ref ? '' : p.model, model_ref: ref, github_repos: (p.github && p.github.repos) || [], github_access: p.github && p.github.access,
+  const fields = check({ ...p, model: ref ? '' : p.model, model_ref: ref, github_repos: (given && given.repos) || [], github_access: given && given.access,
     capabilities: p.capabilities == null ? [] : p.capabilities });
   const files = [];
   let total = 0;
@@ -355,4 +394,4 @@ function parseProfile(p, where, version = 1) {
 }
 
 module.exports = { InputError, migrate, check, parseProfile, checkCaps, capsOf, paramsNarrower, capsWider, intersectCaps, capText, capKey, useModelNames, modelForFile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
-  reposOf, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };
+  reposOf, hasGitLab, gitlabSuspended, stampGitlab, setGitlabUrl, useGitlabUrl, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };

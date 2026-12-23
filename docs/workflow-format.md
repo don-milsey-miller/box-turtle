@@ -1,4 +1,4 @@
-# Workflow file format (`box-turtle-workflow`, version 4)
+# Workflow file format (`box-turtle-workflow`, version 5)
 
 A workflow file holds one workflow and, if needed, the profiles its steps use. It lets your own coding agent
 (for example Claude Code or Codex) draft a whole workflow for you: Box Turtle runs no AI for this. You import the
@@ -20,6 +20,11 @@ turtle's own model choice is not part of a workflow file.
 Version 4 adds capabilities (extensions' actions, ADR 0034): a profile's `capabilities`, as in
 [profile format](profile-format.md#capabilities-version-3) version 3, and a step's `capabilities`, which only narrow
 its profile's. Export writes version 4 only when a profile or step in the file has them.
+
+Version 5 lets profiles name GitLab projects: its profiles follow [profile format](profile-format.md#repositories-on-github-and-gitlab-version-4)
+version 4 (`repositories` instead of `github`), and a step's `repos` may name a GitLab project of its profile. Export
+writes version 5 only when a profile in the file has a GitLab project. GitLab can't be connected yet, so turtles with
+GitLab projects don't start.
 
 Triggers (a workflow starting on its own from a GitHub issue or label, or a connected service's event) are not part
 of this format: they belong to this installation's repositories and services and are set up on the dashboard, in the
@@ -60,7 +65,7 @@ profiles Planner, Developer and Tester).
 ## Fields
 | Field | Rules |
 |---|---|
-| `format`, `version` | Exactly `"box-turtle-workflow"`, and `4` (or `3`: no `capabilities`; `2`: also profiles' `model` is text only; `1`: also without `after`, `x`, `y`). Other versions are refused |
+| `format`, `version` | Exactly `"box-turtle-workflow"`, and `5` (or `4`: profiles use `github`, GitHub only; `3`: no `capabilities`; `2`: also profiles' `model` is text only; `1`: also without `after`, `x`, `y`). Other versions are refused |
 | `workflow.name` | Up to 60 characters. If taken, the import adds " (2)" |
 | `workflow.description` | Text, up to 2,000 characters |
 | `workflow.steps` | 1 to 8 steps. Without `after`, in order (a line); with it, in any order |
@@ -76,7 +81,7 @@ A **turtle step**:
 | `turtle` | Optional turtle name. An existing turtle with this name and profile, not used by another workflow, is reused; otherwise a new turtle is created with this name, or the profile's name if there is none (" 2" is added if the name is taken) |
 | `title` | Up to 80 characters (default: the turtle's name) |
 | `instructions` | What this step does, up to 20,000 characters. Say what to hand off: code as `--repo/--branch/--commit`, files with `bt-artifact publish` and `--file` |
-| `repos` | Optional list of `owner/name`. **Only narrows** the profile's repositories; a repository the profile doesn't have is refused |
+| `repos` | Optional list of repository identities (`owner/name`, or in version 5 `gitlab:group/project`). **Only narrows** the profile's repositories; a repository the profile doesn't have is refused |
 | `read_only` | Optional `true`/`false`: read-only GitHub access for this step |
 | `tools` | Optional list. **Only narrows** the profile's tools |
 | `capabilities` | Version 4. Optional list of `{"extension", "permission", "params"}`. **Only narrows** the profile's: left out, the step has all of them; `[]`, none. Each must be one the profile grants, with params at least as narrow; anything wider is refused |

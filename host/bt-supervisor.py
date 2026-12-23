@@ -78,6 +78,29 @@ MODEL_STATES = ("model_failed", "resumed", "settled")
 MODEL_KINDS = ("service", "signin", "limit", "model_missing", "other")
 MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_max=200, peers_max=12)   # ADR 0022
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
+
+# Repository providers (ADR 0045). A repository identity is a bare "owner/name" (GitHub, handled by bt-github.py, as
+# it always was) or "gitlab:group/sub/project". GitLab reaches the host only through its connection and proxy
+# (#155), which aren't built yet, so every operation that names a GitLab project is refused here, before any provider
+# code runs. This is the one place a GitLab provider plugs in.
+GITLAB_PREFIX = "gitlab:"
+GITLAB_OFF = "GitLab isn't connected on this Box Turtle."
+
+
+def repo_provider(repo):
+    """'gitlab' for a gitlab: identity, else 'github' (bt-github.py validates GitHub names itself)."""
+    return "gitlab" if isinstance(repo, str) and repo.startswith(GITLAB_PREFIX) else "github"
+
+
+def gitlab_named(req):
+    """Does a request name a GitLab project (repo, repos, or a launch's grant)?"""
+    names = [req.get("repo")]
+    if isinstance(req.get("repos"), list):
+        names += req["repos"]
+    prof = req.get("profile")
+    if isinstance(prof, dict) and isinstance(prof.get("github"), dict) and isinstance(prof["github"].get("repos"), list):
+        names += prof["github"]["repos"]
+    return any(repo_provider(n) == "gitlab" for n in names)
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 MSG_ID_RE = re.compile(r"^m-[0-9a-f]{12}$")
 CALL_RE = re.compile(r"^[0-9a-f]{12}$")
@@ -1437,6 +1460,8 @@ class Supervisor:
         out = {}
         if any(h.get(k) for k in ("repo", "branch", "commit")):
             repo, branch, commit = h.get("repo"), h.get("branch"), h.get("commit")
+            if repo_provider(repo) == "gitlab":
+                raise ValueError(GITLAB_OFF)
             if not t.github:
                 raise ValueError("this turtle has no GitHub repositories")
             if repo not in t.github["repos"]:
@@ -2279,7 +2304,9 @@ class Supervisor:
                 op, req = None, {}
             if op == "attach":
                 return await self.attach(req, reader, writer)
-            if op == "list":
+            if isinstance(op, str) and (op.startswith("github_") or op == "launch") and gitlab_named(req):
+                resp = {"ok": False, "error": GITLAB_OFF}   # ADR 0045: no GitLab provider yet
+            elif op == "list":
                 resp = {"ok": True, "turtles": turtle_names(),
                         "vms": [t.summary() for t in self.turtles.values() if t.ended is None],
                         "slots": {"total": len(tap_slots()), "free": self.free_slots()},

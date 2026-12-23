@@ -12,8 +12,10 @@
 'use strict';
 
 const FORMAT = 'box-turtle-workflow';
-const FORMAT_VERSION = 4;   // 3: a profile's "model" may name a model server (#44); 4: capabilities (ADR 0034). Written at the lowest version that holds it
-const READS = [1, 2, 3, 4];
+// 3: a profile's "model" may name a model server (#44); 4: capabilities (ADR 0034); 5: profiles may hold GitLab
+// projects (profile format 4, ADR 0045). Written at the lowest version that holds it
+const FORMAT_VERSION = 5;
+const READS = [1, 2, 3, 4, 5];
 const MAX_PROFILES = 8;
 const KEY_RE = /^s[0-9]{1,3}$/;
 const TOP_KEYS = ['format', 'version', 'workflow', 'profiles'];
@@ -50,7 +52,7 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
     const rawProfiles = d.profiles == null ? [] : d.profiles;
     if (!Array.isArray(rawProfiles)) throw bad('"profiles": a list of profiles.');
     if (rawProfiles.length > MAX_PROFILES) throw bad(`At most ${MAX_PROFILES} profiles in one file.`);
-    const profiles = rawProfiles.map((p, i) => P.parseProfile(p, `Profile ${i + 1}`, d.version >= 4 ? 3 : d.version >= 3 ? 2 : 1));
+    const profiles = rawProfiles.map((p, i) => P.parseProfile(p, `Profile ${i + 1}`, d.version >= 5 ? 4 : d.version >= 4 ? 3 : d.version >= 3 ? 2 : 1));
     const seen = new Set();
     for (const p of profiles) {
       if (seen.has(lc(p.fields.name))) throw bad(`Two profiles in the file are called "${p.fields.name}".`);
@@ -225,7 +227,8 @@ module.exports = function importer({ db, P, q, T, W, E, uniqueName, insertProfil
     });
     const servers = [...profiles.values()].some((p) => p.model && typeof p.model === 'object');
     const caps = [...profiles.values()].some((p) => p.capabilities) || steps.some((st) => st.capabilities);
-    return { format: FORMAT, version: caps ? 4 : servers ? 3 : 2, workflow: { name: w.name, description: w.description || '', steps }, profiles: [...profiles.values()] };
+    const gitlab = [...profiles.values()].some((p) => p.repositories);
+    return { format: FORMAT, version: gitlab ? 5 : caps ? 4 : servers ? 3 : 2, workflow: { name: w.name, description: w.description || '', steps }, profiles: [...profiles.values()] };
   }
 
   return { parse, preview, importFile, exportFile, FORMAT, FORMAT_VERSION };

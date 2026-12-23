@@ -9,7 +9,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const FORMAT = 'box-turtle-backup';
-const VERSION = 1;
+// 2: profiles may hold GitLab projects (profile format 4, ADR 0045). Written at the lowest version that holds it
+const VERSION = 2;
+const READS = [1, 2];
 const DAY = 24 * 3600 * 1000;
 const RETRY = 3600 * 1000;
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;   // profile and turtle ids (as the dashboard's routes accept them)
@@ -89,7 +91,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     files['README.md'] = Buffer.from(README);
     const listed = Object.keys(files).sort();
     const manifest = {
-      format: FORMAT, version: VERSION,
+      format: FORMAT, version: s.profiles.all().some(P.hasGitLab) ? 2 : 1,
       counts: { profiles: s.profiles.all().length, turtles: s.turtles.all().length, workflows: s.workflows.all().length },
       files: Object.fromEntries(listed.map((p) => [p, { sha256: sha256(files[p]), size: files[p].length }])),
     };
@@ -187,7 +189,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     let manifest;
     try { manifest = JSON.parse(get('box-turtle-backup.json').toString('utf8')); } catch (e) { throw e instanceof BackupError ? e : new BackupError('The backup manifest is not valid JSON.'); }
     if (manifest.format !== FORMAT) throw new BackupError(`Not a Box Turtle backup (expected "format": "${FORMAT}").`);
-    if (manifest.version !== VERSION) throw new BackupError(`Unsupported backup version ${manifest.version} (this Box Turtle reads version ${VERSION}).`);
+    if (!READS.includes(manifest.version)) throw new BackupError(`Unsupported backup version ${manifest.version} (this Box Turtle reads versions ${READS.join(', ')}).`);
     const listed = manifest.files && typeof manifest.files === 'object' ? manifest.files : {};
     for (const [p, m] of Object.entries(listed)) {
       const data = get(p);
@@ -204,6 +206,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
       // A backup's profile file is the profile format plus where it came from (id, kind, example_id)
       const { id: _id, kind: _kind, example_id: _ex, ...file } = d;
       try { parsed = P.parseExport(file); } catch (e) { throw new BackupError(`${p}: ${e.message}`); }
+      if (manifest.version < 2 && file.version >= 4) throw new BackupError(`${p}: profile format ${file.version} needs backup version 2.`);
       return { id: d.id, kind: d.kind === 'example' ? 'example' : 'custom', example_id: typeof d.example_id === 'string' ? d.example_id.slice(0, 80) : null, ...parsed };
     });
     const pids = new Set(profiles.map((x) => x.id));
@@ -266,10 +269,12 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
         q.profUpdate.run(name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
           f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, now, f.model_conn, f.model_wanted, caps, p.id);
         q.filesDeleteAll.run(p.id);
+        P.stampGitlab(db, p.id);
         plan.profiles.push({ id: p.id, name, change: 'replaced', github: access, was: { github: { repos: P.reposOf(local), access: local.github_access || '' } } });
       } else {
         s.profInsert.run(p.id, name, f.role, f.role, f.responsibilities, f.instructions, f.info_sources, f.agents_md, f.mem, f.workspace_gb,
           f.model, f.thinking, JSON.stringify(f.tools), f.github_repos.join('\n'), f.github_access, p.kind, p.example_id, now, now, f.model_conn, f.model_wanted, caps);
+        P.stampGitlab(db, p.id);
         plan.profiles.push({ id: p.id, name, change: 'added', github: access });
       }
       for (const file of p.files) q.fileUpsert.run(p.id, file.name, file.data, file.data.length);
