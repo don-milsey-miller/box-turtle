@@ -105,6 +105,7 @@ function insertProfile(p, kind = 'custom', exampleId = null) {
   q.profInsert.run(id, p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
     p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, kind, exampleId, now, now, p.model_conn, p.model_wanted,
     capsJson(p));
+  P.stampGitlab(db, id);   // callers checked the approval first (ADR 0045)
   return id;
 }
 const capsJson = (p) => (p.capabilities && p.capabilities.length ? JSON.stringify(p.capabilities) : null);
@@ -202,6 +203,7 @@ const groupOf = (pid) => 'p-' + pid.slice(0, 38);
 // Model connections and which model each turtle uses (models.js, ADR 0033)
 const M = require('./models.js')({ db, sup, q, ev: E.ev });
 P.useModelNames({ idByName: (n) => M.idByName(n), nameOf: (id) => M.nameOf(id) });   // files name model servers, not ids
+P.useGitlabUrl(() => (q.metaGet.get('gitlab_url') || {}).value || '');   // the GitLab address (ADR 0045; set by #155)
 setInterval(() => { try { M.prune(); } catch { /* next hour */ } }, 3600 * 1000);
 const T = require('./turtles.js')({ db, sup, P, M, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev: E.ev });
 
@@ -584,6 +586,7 @@ const server = http.createServer(async (req, res) => {
         if (need) return send(res, 409, need);
         q.profUpdate.run(p.name, p.role, p.role, p.responsibilities, p.instructions, p.info_sources, p.agents_md, p.mem,
           p.workspace_gb, p.model, p.thinking, JSON.stringify(p.tools), p.github_repos.join('\n'), p.github_access, now, p.model_conn, p.model_wanted, capsJson(p), b.id);
+        P.stampGitlab(db, b.id);
         const e = P.expansion(old, p);
         E.ev('profile', e.any ? `Changed the profile ${p.name}; ${approvedText(e, p.github_access)}` : `Changed the profile ${p.name}`);
         // Narrower capabilities reach running turtles at once; wider ones wait for their next start

@@ -17,6 +17,7 @@
 //   issue in the automatic line, one at a time; an issue whose run ended without a merge is held.
 'use strict';
 const crypto = require('node:crypto');
+const R = require('./repoid.js');
 
 const POLL_MS = 60 * 1000;                       // GitHub caches these lists for 60 s (spike, 2026-12-14)
 const BACKOFF_MS = [60, 120, 300, 900].map((s) => s * 1000);
@@ -30,7 +31,6 @@ const PROJECT = 'project';                       // a backlog in dependency orde
 const MILESTONE_MAX = 1000000;
 const isProject = (t) => !!t && !isSvc(t) && t.kind === PROJECT;
 const TRUSTED_AUTHORS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
-const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 const EXT_RE = /^[a-z][a-z0-9-]{1,30}$/;
 const SVC_POLL_MS = 10 * 1000;                   // a service's outbox is on this computer: shorter than the 15 s tick, so every tick reads it
 const SVC_PAGES = 10;                            // pages of events read per tick at most; the rest next tick
@@ -268,7 +268,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   function check(b, workflowId) {
     W.get(workflowId);   // 404 if it's gone
     const repo = String(b.repo || '').trim();
-    if (!REPO_RE.test(repo)) throw new TriggerError('Choose a repository.');
+    if (!R.valid(repo)) throw new TriggerError('Choose a repository.');
     const allowed = allowedRepos(workflowId);
     if (!allowed.includes(repo)) {
       throw new TriggerError(allowed.length
@@ -409,6 +409,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       }
       return { ok: true };
     }
+    // GitLab triggers (ADR 0045) poll through the GitLab connection, which isn't built yet (#155, #158)
+    if (R.isGitLab(t.repo)) throw new TriggerError(`GitLab isn't connected on this Box Turtle, so the trigger on ${R.label(t.repo)} can't turn on yet.`, 409);
     if (isProject(t)) return enableProject(t, quiet);
     check(t, t.workflow_id);   // still allowed?
     const what = KINDS[t.kind];
@@ -775,7 +777,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
           || !x.filters || typeof x.filters !== 'object' || Array.isArray(x.filters)) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
         return { id: x.id, source: x.source, type: x.type, version: x.version, filters: x.filters, label: x.label == null ? null : x.label, goal: x.goal };
       }
-      if (!x || typeof x !== 'object' || !/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !(KINDS[x.kind] || x.kind === PROJECT) || !REPO_RE.test(String(x.repo || ''))
+      if (!x || typeof x !== 'object' || !/^g-[0-9a-f]{8}$/.test(String(x.id || '')) || !(KINDS[x.kind] || x.kind === PROJECT) || !R.valid(String(x.repo || ''))
         || typeof x.goal !== 'string' || (x.label != null && typeof x.label !== 'string')
         || (x.milestone != null && (!Number.isInteger(x.milestone) || x.milestone < 1 || x.milestone > MILESTONE_MAX))) throw new TriggerError(`${where}: trigger ${i + 1} is invalid.`);
       return { id: x.id, repo: x.repo, kind: x.kind, label: x.label == null ? null : x.label, goal: x.goal, ...(x.milestone != null ? { milestone: x.milestone } : {}) };

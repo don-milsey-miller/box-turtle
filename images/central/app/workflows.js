@@ -21,6 +21,7 @@
 //   starts goes first; nothing running is stopped to make room. Runs from Run… don't use this line.
 'use strict';
 const crypto = require('node:crypto');
+const R = require('./repoid.js');
 const G = require('./public/graph.js');   // graph rules shared with the browser (ADR 0031)
 
 const MAX_STEPS = 8;
@@ -555,7 +556,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     if (!h) return '';
     const out = [];
     if (h.repo) {
-      const dir = h.repo.split('/')[1];
+      const dir = R.dir(h.repo);   // the clone folder: the last part of the path (GitLab groups may be nested)
       out.push(`Code: ${h.repo}, branch ${h.branch}, commit ${h.commit} (checked by Box Turtle). Check out exactly this commit before you look at it:\n` +
         `  git -C /work/${dir} fetch origin ${h.branch} && git -C /work/${dir} checkout ${h.commit}`);
     }
