@@ -42,4 +42,10 @@ function problem(id) {
   return `"${s}" is not owner/name.`;
 }
 
-module.exports = { parse, valid, providerOf, isGitLab, dir, label, changeRef, changeName, problem, GITHUB_RE, PROVIDERS };
+// Every repository or project that holds Box Turtle backups: the current destination and the last one used on each
+// provider (#159). Turtles are never given access to any of them (ADR 0025). meta(key) reads central command's meta.
+const BACKUP_KEYS = ['backup_repo', 'backup_repo_github', 'backup_repo_gitlab'];
+const backupRepos = (meta) => [...new Set(BACKUP_KEYS.map((k) => meta(k)).filter((v) => typeof v === 'string' && v))];
+const isBackupRepo = (meta, id) => backupRepos(meta).some((b) => b.toLowerCase() === String(id).toLowerCase());
+
+module.exports = { parse, valid, providerOf, isGitLab, dir, label, changeRef, changeName, problem, backupRepos, isBackupRepo, GITHUB_RE, PROVIDERS };

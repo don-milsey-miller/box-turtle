@@ -451,7 +451,10 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   - **GitHub**: three connections as sub-cards, each with its own state, a line of essentials and Set up / Manage /
     Fix: **Turtle access** (repositories, 1-hour passes), **Approved merges** (ADR 0024; the owner's own app, marked
     with a shield and a "Can merge into main" tag, no warning colour: turtles never get it; needs Turtle access first) and **Backups** (#14, ADR 0025:
-    repository, automatic on/off, last backup). Folded **Repository details**: which repositories each connection
+    repository, automatic on/off, last backup; #159: a choice of **GitHub repository** or **GitLab project**, one at
+    a time, marked "(backups go here now)"; GitLab takes the project's path and shows the project, the backup token's
+    role and renewal, and the checks; switching says that earlier backups stay where they are and Restore reads only
+    the chosen destination, which the restore dialog names). Folded **Repository details**: which repositories each connection
     covers, and the backup repository ("backups only").
 - **Side panel** per GitHub connection (from Manage, Set up, Fix or the catalog): the full setup steps and settings,
   with Disconnect and its confirmation naming the effect. Disconnecting one GitHub connection leaves the others.

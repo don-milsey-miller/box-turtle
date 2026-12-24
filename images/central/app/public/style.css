@@ -587,6 +587,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #srv-models-box h3 { margin: 0; font-size: 16px; }
 #gl-form { grid-template-columns: 1fr; align-items: start; }   /* one column: a setup form with long hints */
 #gl-manage { min-height: 44px; }   /* the GitLab card's primary action (44 px, dashboard guide) */
+#bk-detail [role=radiogroup] { margin-bottom: 14px; }   /* where backups go, above that destination's details */
+#bk-gl-save, #bk-use-github { min-height: 44px; }   /* the Backups panel's main actions (#159; 44 px, dashboard guide) */
 #gl-projects-box, #gl-danger { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
 #gl-projects-box h3 { margin: 0; font-size: 16px; }
 .gl-token-more { margin: 4px 0 12px; }
