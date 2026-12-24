@@ -98,6 +98,17 @@ from a `Blocked by: #12, #15` line in each issue's description; see
 [Running a backlog](projects.md#on-gitlab). Backups can go to a private GitLab project instead of GitHub
 ([backup.md](backup.md#on-gitlab)).
 
+**Limits on GitLab.** Tested end to end on Community Edition 19.7.0, the minimum version.
+- One run works on one provider: a run can't hand GitLab work to a GitHub step, or the other way round. GitHub and
+  GitLab runs side by side are fine.
+- Triggers check GitLab every minute or so; Box Turtle doesn't use webhooks.
+- A project trigger can use a project milestone or a label, not a group milestone.
+- GitLab's own Maintainers and Owners can still merge in GitLab, where GitHub lets Box Turtle's merging app be the
+  only one allowed past the lock.
+- The Backups row on Connections sits in the GitHub card even when backups go to GitLab; its line names the project.
+- If a token Box Turtle made is revoked in GitLab, merging and **Lock main** stop with "GitLab refused the token", but
+  Connections doesn't show it yet and **Make tokens again** doesn't replace it.
+
 Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
 each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.
 
