@@ -704,6 +704,22 @@
     </div>
 
     <div class="providers-wide">
+      <article class="card provider" data-provider="gitlab" aria-labelledby="gitlab-h">
+        <div class="prov-head">
+          <span class="logo"><svg class="ic"><use href="#i-branch"/></svg></span>
+          <div class="grow"><h2 id="gitlab-h">GitLab</h2><div class="hint">Your own GitLab Community Edition server</div></div>
+          <span id="gl-agg" class="status">Checking…</span>
+        </div>
+        <div class="conn" data-conn="gitlab" data-search="gitlab gitlab ce community edition self-managed server projects merge requests token setup token">
+          <p class="hint">Projects on your own GitLab server. Box Turtle makes and renews the project tokens itself, from
+            one setup token you give it; turtles reach GitLab only through this computer and never get a token.</p>
+          <div id="gl-body"></div>
+          <div class="card-actions"><button type="button" id="gl-manage">Set up GitLab</button><span id="gl-msg" class="msg" role="status"></span></div>
+        </div>
+      </article>
+    </div>
+
+    <div class="providers-wide">
       <article class="card provider" data-provider="servers" aria-labelledby="servers-h">
         <div class="prov-head">
           <span class="logo"><svg class="ic"><use href="#i-server"/></svg></span>
@@ -781,6 +797,46 @@
       </section>
     </dialog>
 
+
+    <dialog id="gl-panel" class="side-panel" aria-labelledby="gl-title">
+      <div class="panel-head"><h2 id="gl-title">GitLab</h2>
+        <button type="button" class="icon-btn" id="gl-close" aria-label="Close">✕</button></div>
+      <form id="gl-form" novalidate>
+        <label>GitLab address <input name="url" maxlength="500" required autocomplete="off" spellcheck="false" placeholder="https://gitlab.example.com">
+          <span class="hint">The address GitLab itself uses (its <code>external_url</code>), starting with <code>https://</code>.
+            GitLab Community Edition 19.7 or newer.</span></label>
+        <label>Private CA <span class="hint">(optional)</span>
+          <textarea name="ca" rows="2" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+          <span class="hint">Only if your server's certificate comes from your own CA: paste that CA's certificate. Box Turtle
+            always checks GitLab's certificate and never skips the check.</span></label>
+        <label>Connect to IP <span class="hint">(optional)</span> <input name="ip" maxlength="45" autocomplete="off" spellcheck="false" placeholder="e.g. 192.168.1.20">
+          <span class="hint">Only if this computer can't find the server by its name. The certificate is still checked for the name.</span></label>
+        <label>Setup token <input name="setup_token" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
+          <span class="hint" id="gl-token-hint">A personal access token with the <code>api</code> scope. Kept on this computer only; never shown again.</span></label>
+        <p class="note" id="gl-token-note"><b>Use a group Owner's token, not an administrator's.</b> Anyone with a copy of
+          the setup token can do what its user can.</p>
+        <details class="gl-token-more">
+          <summary>What the setup token can do</summary>
+          <p>It can do anything its user can do in GitLab. Box Turtle uses it only to make, renew and revoke project tokens,
+            but anyone who copied it from this computer could do the same as that user.</p>
+          <p>Use the token of a person who is <b>Owner of the group</b> (or Maintainer of the projects) your turtles will
+            use: then it reaches only that group. Give it at least a few days; Box Turtle renews it before it runs out.</p>
+        </details>
+        <div class="card-actions"><button type="submit" id="gl-save">Connect</button><span id="gl-save-msg" class="msg" role="status"></span></div>
+      </form>
+      <section id="gl-projects-box" aria-labelledby="gl-projects-h" hidden>
+        <div class="card-head"><h3 id="gl-projects-h">Project tokens</h3>
+          <button type="button" class="small secondary" id="gl-sync"><svg class="ic"><use href="#i-refresh"/></svg> Make tokens again</button></div>
+        <p id="gl-sync-msg" class="msg" role="status"></p>
+        <div id="gl-projects"></div>
+        <p class="hint">Box Turtle makes a turtle token (Developer) and a merging token (Maintainer) on each project an approved
+          profile uses, and revokes them when no profile does. GitLab's own Maintainers and Owners can still merge in GitLab's
+          pages; Box Turtle can't prevent that on GitLab Community Edition.</p>
+      </section>
+      <section id="gl-danger" hidden>
+        <div class="card-actions"><button type="button" class="danger" id="gl-disconnect">Disconnect GitLab…</button><span id="gl-dis-msg" class="msg" role="status"></span></div>
+      </section>
+    </dialog>
 
     <dialog id="conn-catalog" aria-labelledby="catalog-title">
       <div class="panel-head"><h2 id="catalog-title">Add a connection</h2>
@@ -965,6 +1021,7 @@
 <script src="/canvas.js"></script>
 <script src="/workflows-ui.js"></script>
 <script src="/models-ui.js"></script>
+<script src="/gitlab-ui.js"></script>
 <script src="/extensions-ui.js"></script>
 </body>
 </html>

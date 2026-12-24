@@ -26,6 +26,7 @@ can start virtual machines or read credentials, so this interface is deliberatel
 | Turtle on ChatGPT | Supervisor | Its own vsock socket, port 1025 | Fresh model access token (refresh token blanked), at most once per 30 s |
 | Turtle on an OpenAI-compatible connection | Supervisor | Its own vsock socket, port 1031 (the guest bridges `127.0.0.1:11400` to it) | Its model connection, through the host's proxy (ADR 0033): `POST /v1/chat/completions` for its one model, and `GET /v1/models`; nothing else. The host forwards to that connection's API base only, adds the API key, drops the guest's auth headers, never follows redirects, and limits streams at once per connection (others wait, up to 10 minutes, then 503; while one waits, `list` shows the turtle with `model_wait: true`). Request bodies need a length, up to 16 MB. One journal line per request: connection, model, status, time and token counts, never headers or bodies. Such a turtle gets no ChatGPT token (port 1025 isn't opened) |
 | Turtle with GitHub access | Supervisor | Its own vsock socket, port 1026 | Fresh GitHub token for its own repositories, at most once per 30 s |
+| Turtle with GitLab projects (from #156) | Supervisor | Its own vsock socket, port 1033 (the guest will bridge `127.0.0.1:11433` to it) | GitLab through the host proxy (`bt-gitlab.py`), one request per connection. The guest's own auth headers and cookies are dropped; the host adds the project's turtle token (HTTP Basic for git, `PRIVATE-TOKEN` for the API). Allowed, for the turtle's projects only (by path or numeric id): git fetch, and git push with write access; `GET /api/v4/user`, `/version`; `GET` the project, its issues, an issue and its notes, merge requests, one merge request and its notes, branches; with write access also `POST` issue and merge request notes, `POST` a merge request (no other target project, no automatic merging) and `PUT` a merge request's title, description and labels. Everything else is refused with 403, including approve, unapprove and merge, glab's telemetry and metadata, and GraphQL. Bodies are streamed; GitLab's address in API answers is replaced with the proxy's; redirects are never followed; the grant is checked on every request, and stopping the turtle closes its open requests. Not opened until #156 |
 | Turtle with an assigned task | Supervisor | Its own vsock socket, port 1028 | Reports on its task (`bt-task done/blocked/failed "message"`; in a workflow run also `rework` and a typed hand-off), up to 4,000 characters, at most one report per 2 seconds. The turtle's model-watch extension also reports `model_failed` (with `kind`: `service`, `signin`, `limit`, `model_missing` (the server has no such model; not retried) or `other`, and `retries` 0–10) when the model service failed and Pi stopped retrying, and `resumed` when Pi works again; and `settled` each time Pi stops normally (#65: central command reminds a model that didn't report). `settled` never counts toward the 2-second limit. No hand-off. Like `blocked`, these only change that turtle's own task |
 | Turtle with an assigned task | Supervisor | Its own vsock socket, port 1030 | `inbox` (messages for it, each handed out once per VM); `ack` (they reached the conversation). In a workflow run also `send` a message to another turtle of its run (by name; anyone else is refused at once), up to 8,000 characters, at most one per 3 s and 30 per 10 minutes; outside a run `send` is refused |
 | Turtle | Supervisor | Its own vsock socket, port 1027 | Shared files of its own group only: publish, list, fetch (`bt-artifact`), at most one request per second |
@@ -48,8 +49,20 @@ page shows anything secret. Every other page and API needs the cookie.
 One JSON object per line in, one per line out. Every reply has `"ok": true|false`; failures carry `"error"`.
 
 Repositories are named by identity: a bare `owner/name` is GitHub; `gitlab:group/sub/project` is GitLab (ADR 0045).
-GitLab isn't connectable yet, so any `github_*` request or `launch` that names a GitLab project, and a hand-off
-naming one, is refused with `GitLab isn't connected on this Box Turtle.` before any provider code runs.
+Turtles can't use GitLab yet, so any `github_*` request or `launch` that names a GitLab project, and a hand-off
+naming one, is refused with `Turtles can't use GitLab projects yet on this Box Turtle.` before any provider code runs.
+
+GitLab connection requests (ADR 0045, #155). No reply ever holds a token:
+
+| Request | Parameters | Reply |
+|---|---|---|
+| `gitlab_status` | none | `state` (`not_connected`, `unfinished`, `connected`, `attention`), `url`, `ca_set`, `ip`, `version`, `setup_user`, `setup_is_admin`, `setup_expires`, `token_prefix`, `problem`, and `projects` (each with its made tokens' role, expiry and when made or rotated, and any `error`) |
+| `gitlab_connect` | `url` (`https://`, a host and an optional folder), `ca` (PEM certificates; absent keeps the stored one for the same address, `""` removes it), `ip` (optional), `setup_token` (absent keeps the stored one for the same address) | The status. Checks first: certificate (never skipped), GitLab ≥ 19.7, a person's token (not a bot) with `api`, expiring no sooner than in 2 days. A different `url` first revokes what Box Turtle made at the old address and then forgets every token (`address_changed: true`, `not_revoked`: what couldn't be revoked); running turtles lose their GitLab grant |
+| `gitlab_sync` | `repos`: the `gitlab:` projects approved profiles use | Makes a turtle (Developer) and a merger (Maintainer) project access token, dated 30 days ahead and read back, for each project without them; revokes them for projects not listed. `projects`: each project's error or `null` |
+| `gitlab_disconnect` | none | Revokes every made token (`not_revoked`: what couldn't be), then forgets the store |
+
+The host rotates every token with 7 days or fewer left, soon after it starts and then twice a day; a failed rotation
+keeps the old token and sets `problem`.
 
 | Request | Parameters and limits | Reply |
 |---|---|---|

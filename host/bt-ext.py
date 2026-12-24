@@ -30,7 +30,7 @@ SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")
 HASH_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 SECRET_NAME_RE = re.compile(r"secret|token|password|passwd|key|credential|auth", re.I)
-SECRET_VALUE_RE = re.compile(r"^(sk-|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|AIza|ya29\.|glpat-)|^[A-Za-z0-9+/_=-]{32,}$")
+SECRET_VALUE_RE = re.compile(r"^(sk-|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|AIza|ya29\.|gl(?:pat|dt|cbt|rtr|rt|ptt|ft|imt|agent|oas|soat|ffct|wt)-)|^[A-Za-z0-9+/_=-]{32,}$")
 # Box Turtle's own folders in ~/.local/share/box-turtle/: a worker's data folder is ~/.local/share/box-turtle/<id>/,
 # so an extension can never be called one of these
 RESERVED = {"extensions", "turtles", "instances", "artifacts", "jobs", "mgmt", "runtime", "host", "credentials",

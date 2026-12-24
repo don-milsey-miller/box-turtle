@@ -15,12 +15,22 @@ const SECRET_PATTERNS = [
   [/\bsk-[A-Za-z0-9_-]{20,}\b/g, '[key removed]'],
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[token removed]'],
   [/\brt_[A-Za-z0-9._-]{16,}\b/g, '[token removed]'],
+  // GitLab token formats (ADR 0045): personal, project and group (glpat-), deploy, CI job, runner, trigger, feed, ...
+  [/\bgl(?:pat|dt|cbt|rtr|rt|ptt|ft|imt|agent|oas|soat|ffct|wt)-[A-Za-z0-9_.-]{16,}/g, '[token removed]'],
   // key = value / key: value (skips values already removed above)
   [/\b(authorization|password|passwd|secret|token|api[_-]?key|access[_-]?key)(["'\s]*[:=]\s*["']?)(?!\[|Bearer\b)([^\s"',;]{6,})/gi, '$1$2[removed]'],
 ];
+// A GitLab instance can set its own token prefix instead of glpat- (read when GitLab is connected)
+let instancePrefix = null;
+function useTokenPrefix(p) {
+  const v = String(p || '');
+  instancePrefix = v && v !== 'glpat-' && /^[A-Za-z0-9_.-]{2,20}$/.test(v)
+    ? new RegExp(`${v.replace(/[.]/g, '\\.')}[A-Za-z0-9_.-]{16,}`, 'g') : null;
+}
 function redact(text) {
   let s = String(text ?? '');
   for (const [re, rep] of SECRET_PATTERNS) s = s.replace(re, rep);
+  if (instancePrefix) s = s.replace(instancePrefix, '[token removed]');
   return s;
 }
 
@@ -83,6 +93,7 @@ module.exports = function events(db) {
   const prune = () => st.prune.run(Date.now() - KEEP_MS);
   prune();
   setInterval(prune, 3600 * 1000);
-  return { ev, quietly, list, prune, all: () => st.all.all(Date.now() - KEEP_MS), onEvent: (fn) => listeners.push(fn), needs: (fn) => { needOf = fn; }, redact, KINDS, LEVELS, KEEP_MS };
+  return { ev, quietly, list, prune, all: () => st.all.all(Date.now() - KEEP_MS), onEvent: (fn) => listeners.push(fn), needs: (fn) => { needOf = fn; }, redact, useTokenPrefix, KINDS, LEVELS, KEEP_MS };
 };
 module.exports.redact = redact;
+module.exports.useTokenPrefix = useTokenPrefix;

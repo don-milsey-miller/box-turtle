@@ -21,6 +21,19 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | Image build fails | Usually a network problem fetching packages. Run `./onboard.sh` again. Podman's own errors are printed above the message |
 | `central command did not come up` | Read the log (above). Common causes: port 8770 in use by another program, or a missing file (run `./onboard.sh` again) |
 
+## GitLab
+| Message | Fix |
+|---|---|
+| `GitLab's certificate for … was refused` | The server's certificate isn't trusted, has the wrong name or has expired. If it comes from your own CA, paste that CA's certificate in **Private CA**. Box Turtle never skips the check |
+| `… is older than 19.7` | Upgrade GitLab. Box Turtle supports Community Edition 19.7 or newer |
+| `Setup token: this is a project, group or bot token` | Use a personal access token of a person (Owner of the group, or Maintainer of the projects) |
+| `Setup token: it needs the api scope` / `it expires on …, too soon` | Make a new personal access token with the **api** scope and a few days or more left |
+| `GitLab answered with a redirect` | Enter the address GitLab itself uses (its `external_url`), not one that forwards to it |
+| `Box Turtle couldn't make the tokens for …` | The setup token's user must be Maintainer of that project, or Owner of its group. Fix the membership in GitLab, then **Connections** → **GitLab** → **Manage** → **Make tokens again** |
+| `GitLab needs attention: Couldn't rotate …` | A token couldn't be renewed. The old one keeps working until its date. Check the setup token still works (replace it in **Manage**), then wait for the next check or restart the service |
+| A profile's GitLab access needs approval again | The GitLab address changed. Open the profile and save it, approving its GitLab projects |
+| `Turtles can't use GitLab projects yet` | Expected for now: turtle access to GitLab comes in a later Box Turtle update |
+
 ## Dashboard
 | Problem | Fix |
 |---|---|

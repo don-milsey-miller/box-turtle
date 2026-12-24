@@ -336,7 +336,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
       else plan.kept.push({ type: 'workflow', name: w.name });
     }
     for (const p of s.profiles.all().filter((x) => !inBackup.p.has(x.id))) {
-      if (removeMissing && !s.turtlesOf.get(p.id).n) { q.filesDeleteAll.run(p.id); q.profDelete.run(p.id); plan.removed.push({ type: 'profile', name: p.name }); }
+      if (removeMissing && !s.turtlesOf.get(p.id).n) { q.filesDeleteAll.run(p.id); q.profDelete.run(p.id); P.gitlabChanged(); plan.removed.push({ type: 'profile', name: p.name }); }
       else plan.kept.push({ type: 'profile', name: p.name, why: removeMissing ? 'a turtle uses it' : null });
     }
     for (const t of s.turtles.all().filter((x) => !it.turtles.some((y) => y.id === x.id))) plan.kept.push({ type: 'turtle', name: t.name });

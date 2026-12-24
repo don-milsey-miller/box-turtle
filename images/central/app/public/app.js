@@ -195,18 +195,21 @@ function renderOverview(s) {
 let setupShownThisLoad = false;
 function maybeShowSetup() {
   const d = $('#setup-dialog');
-  const known = connState.model !== null && connState.github !== null;
+  const known = connState.model !== null && connState.github !== null && connState.gitlab !== null;
   const modelOk = connState.model === 'ok', ghOk = connState.github === 'ok';
+  const codeOk = ghOk || ['ok', 'tokens'].includes(connState.gitlab);
   const mergerOk = ghOk && github?.merger?.state === 'connected';
-  if (d.open && modelOk && ghOk) { d.close(); return; }
-  if (!known || (modelOk && ghOk) || setupShownThisLoad || d.open || sessionStorage.getItem('bt-setup-later')
+  if (d.open && modelOk && codeOk) { d.close(); return; }
+  if (!known || (modelOk && codeOk) || setupShownThisLoad || d.open || sessionStorage.getItem('bt-setup-later')
       || $('#page-connections').classList.contains('active') || document.querySelector('dialog[open]')) return;
   const steps = [
     [modelOk, 'Connect your ChatGPT subscription', connState.model === 'attention' ? 'The sign-in stopped working: sign in again.' : 'Turtles think with it. Required.'],
-    [ghOk, 'Connect GitHub', connState.github === 'not_installed' ? 'The app exists: install it on the repositories turtles may use. Required.'
-      : connState.github === 'attention' ? 'Box Turtle can\'t use the GitHub App: see Connections. Required.' : 'Where turtles keep and share their work. Required.'],
-    [mergerOk, 'Set up merging', 'A second GitHub App, so only merges you approve can reach main. Strongly recommended.'],
+    [codeOk, 'Connect GitHub or GitLab', connState.github === 'not_installed' ? 'The GitHub app exists: install it on the repositories turtles may use. One of the two is required.'
+      : connState.github === 'attention' ? 'Box Turtle can\'t use the GitHub App: see Connections. One of the two is required.'
+      : connState.gitlab === 'unfinished' || connState.gitlab === 'attention' ? 'GitLab needs a working setup token: see Connections. One of the two is required.'
+      : 'Where turtles keep and share their work. One of the two is required.'],
   ];
+  if (ghOk) steps.push([mergerOk, 'Set up merging', 'A second GitHub App, so only merges you approve can reach main. Strongly recommended.']);
   const left = steps.slice(0, 2).filter((x) => !x[0]).length;
   $('#setup-dialog-lead').innerHTML = `<b>Turtles can't work until ${left === 1 ? 'this step is' : 'these steps are'} done.</b> It takes a few minutes, all on the Connections page.`;
   $('#setup-dialog-steps').innerHTML = steps.map(([done, title, sub]) => `<li class="${done ? 'done' : ''}">
@@ -254,13 +257,37 @@ function runAttnHtml(r) {
   if (r.why === 'approval') return `<b>${esc(r.name)}</b> waits for your approval${r.step ? ` at "${esc(r.step)}"` : ''}. ${open}`;
   return `<b>${esc(r.name)}</b> is paused${r.pause_reason === 'owner' ? '' : ' for you'}${r.note ? `: ${esc(r.note)}` : ''}. ${open}`;
 }
+// GitHub and GitLab: warnings only for a provider in use (ADR 0045). Nothing when neither state is known yet.
+function usedBy(u) {
+  if (!u) return '';
+  const parts = [];
+  if (u.profiles.length) parts.push(u.profiles.length > 2 ? `${u.profiles.length} profiles` : `the ${u.profiles.length === 1 ? 'profile' : 'profiles'} ${u.profiles.map((n) => `<b>${esc(n)}</b>`).join(' and ')}`);
+  if (u.triggers) parts.push(`${u.triggers} ${u.triggers === 1 ? 'trigger' : 'triggers'}`);
+  if (u.backup) parts.push('backups');
+  return parts.join(', ');
+}
+function providerItems() {
+  const out = [], gh = connState.github, gl = connState.gitlab, use = (typeof providerUse !== 'undefined' && providerUse) || null;
+  if (gh === null || gl === null) return out;
+  const ghUsed = usedBy(use?.github), glUsed = usedBy(use?.gitlab);
+  if (gh === 'attention') out.push(`GitHub needs attention. <a href="#connections">See Connections</a>`);
+  if (gh === 'not_installed') out.push(`GitHub setup isn't finished: install the app. <a href="#connections">Finish it</a>`);
+  if (gh === 'off' && ghUsed) out.push(`${ghUsed} use GitHub, but GitHub isn't connected. <a href="#connections">Connect GitHub</a>`);
+  if (gl === 'attention') out.push(`GitLab needs attention${gitlab?.problem ? `: ${esc(gitlab.problem)}` : gitlab?.ok === false ? `: ${esc(gitlab.error || '')}` : ''}. <a href="#connections">See Connections</a>`);
+  if (gl === 'unfinished') out.push(`GitLab setup isn't finished: it needs a setup token. <a href="#connections">Finish it</a>`);
+  if (gl === 'tokens') out.push(`Box Turtle couldn't make GitLab tokens for ${Object.keys(gitlab.sync.errors).map((r) => `<code>${esc(r.replace(/^gitlab:/, ''))}</code>`).join(', ')}. <a href="#connections">See Connections</a>`);
+  if (gl === 'off' && glUsed) out.push(`${glUsed} use GitLab, but GitLab isn't connected. <a href="#connections">Connect GitLab</a>`);
+  if (gh !== 'ok' && !['ok', 'tokens', 'attention', 'unfinished'].includes(gl) && !['attention', 'not_installed'].includes(gh) && !ghUsed && !glUsed) {
+    out.push(`No code host is connected: turtles keep and share their work on GitHub or GitLab. <a href="#connections">Connect one</a>`);
+  }
+  return out;
+}
 function renderAttention() {
   if (typingAnswer($('#ov-attention')) || typingAnswer($('#act-attention'))) return;   // don't wipe an answer being typed
   const items = [];
   if (connState.model === 'attention') items.push(`ChatGPT sign-in stopped working: turtles can't start. <a href="#connections">Sign in again</a>`);
   if (connState.model === 'off') items.push(`ChatGPT isn't connected yet: turtles can't think without it. <a href="#connections">Connect</a>`);
-  if (connState.github === 'attention') items.push(`GitHub needs attention. <a href="#connections">See Connections</a>`);
-  if (connState.github === 'off' || connState.github === 'not_installed') items.push(`GitHub setup isn't finished. <a href="#connections">Finish it</a>`);
+  items.push(...providerItems());
   for (const tu of turtles) {
     if (tu.task && tu.task.state === 'blocked') {
       items.push(`<b>${esc(tu.name)}</b> needs you on "${esc(tu.task.title)}": ${esc(tu.task.report || '')} <a href="#turtle/${encodeURIComponent(tu.id)}">Open</a>`
@@ -402,7 +429,7 @@ async function refreshOverview() {
   $('#ov-recent').innerHTML = o.recent.length ? o.recent.map(eventRow).join('') : '<p class="hint">Nothing yet. What your turtles do appears here in plain language.</p>';
   const ck = o.checklist, items = [
     [ck.model, 'Connect your ChatGPT subscription', 'Turtles think with it.', '#connections', 'Connect'],
-    [ck.github, 'Connect GitHub', 'Where turtles keep and share their work.', '#connections', 'Connect'],
+    [ck.code_host ?? ck.github, 'Connect GitHub or GitLab', 'Where turtles keep and share their work.', '#connections', 'Connect'],
     [ck.turtle, 'Create your first turtle', 'Pick a profile: Planner, Developer, Tester, or your own.', '#turtles', 'New turtle'],
     [ck.task, 'Give it a task', 'Open the turtle and choose Assign a task.', '#turtles', 'Turtles'],
   ];
@@ -1005,7 +1032,7 @@ document.addEventListener('click', async (e) => {
 let github = null;
 const PROVIDERS = { openai: 'OpenAI (ChatGPT subscription)', 'openai-codex': 'OpenAI Codex', anthropic: 'Anthropic' };
 function setBadge(el, text, kind) { el.textContent = text; el.className = `badge ${kind}`; }
-const connState = { model: null, github: null };
+const connState = { model: null, github: null, gitlab: null };
 // ----- connection status: one vocabulary, text and icon, never colour alone (#34) -----
 const STATUS = {
   connected: ['Connected', 'ok', 'i-check'], off: ['Not set up', '', 'i-off'], action: ['Action required', 'warn', 'i-alert'],
@@ -1026,8 +1053,9 @@ const CONNS = {
   merger: { name: 'Approved merges', provider: 'GitHub', icon: 'i-shield', desc: 'Merges only what you approve, and locks main. Turtles never get it.' },
   backup: { name: 'Backups', provider: 'GitHub', icon: 'i-db', desc: 'A private copy of your setup in a repository you own.' },
   servers: { name: 'Model servers', provider: 'OpenAI-compatible', icon: 'i-server', desc: 'Ollama, vLLM, llama.cpp or a hosted service: your own models for turtles.' },
+  gitlab: { name: 'GitLab', provider: 'GitLab Community Edition', icon: 'i-branch', desc: 'Projects on your own GitLab server. Box Turtle makes the project tokens itself.' },
 };
-const conn = { model: 'checking', turtle: 'checking', merger: 'checking', backup: 'checking', servers: 'checking' };
+const conn = { model: 'checking', turtle: 'checking', merger: 'checking', backup: 'checking', servers: 'checking', gitlab: 'checking' };
 let connChecked = null;
 
 function renderModel(c) {
@@ -1158,7 +1186,7 @@ function connMeta(k) {
     if (st === 'connected') return `<span><svg class="ic"><use href="#i-repo"/></svg>${github.selection === 'all' ? `All ${github.repositories.length} repositories` : plural(github.repositories.length, 'repository')}</span>${dot}<span><svg class="ic"><use href="#i-clock"/></svg>Pass: 1 hour, renewed automatically</span>`;
     if (st === 'action') return 'Install the app on GitHub to finish.';
     if (st === 'error') return "Box Turtle can't use the GitHub App.";
-    return 'Required: where turtles keep and share their work.';
+    return 'Where turtles keep and share their work on GitHub.';
   }
   if (k === 'merger') {
     const m = github?.merger;
@@ -1179,10 +1207,11 @@ function connMeta(k) {
   }
   return '';
 }
-const actionLabel = (k) => (k === 'servers' ? 'Add a model server' : k === 'model' ? (conn.model === 'connected' ? 'Reconnect' : 'Sign in')
+const actionLabel = (k) => (k === 'servers' ? 'Add a model server' : k === 'gitlab' ? (conn.gitlab === 'off' ? 'Set up' : conn.gitlab === 'connected' ? 'Manage' : 'Fix') : k === 'model' ? (conn.model === 'connected' ? 'Reconnect' : 'Sign in')
   : conn[k] === 'connected' ? 'Manage' : conn[k] === 'off' ? 'Set up' : conn[k] === 'checking' ? 'Manage' : 'Fix');
 let connFilter = 'all';
 function renderConnections() {
+  if (typeof renderGitlab === 'function') renderGitlab();   // gitlab-ui.js
   setStatus($('#gh-state'), conn.turtle); setStatus($('#mg-state'), conn.merger); setStatus($('#bk-state'), conn.backup);
   for (const [k, sel] of [['turtle', '#gh'], ['merger', '#mg'], ['backup', '#bk']]) {
     $(`${sel}-meta`).innerHTML = conn[k] === 'checking' ? '' : connMeta(k);
@@ -1255,6 +1284,7 @@ const PANEL_TITLE = { turtle: 'Turtle access', merger: 'Approved merges', backup
 function openPanel(k) {
   if (k === 'model') { $('#conn-catalog').close(); $('#signin-start').click(); return; }
   if (k === 'servers') { openServerPanel(null); return; }   // models-ui.js
+  if (k === 'gitlab') { $('#conn-catalog').close(); openGitlabPanel(); return; }   // gitlab-ui.js
   const d = $('#conn-panel');
   $('#panel-title').textContent = `GitHub: ${PANEL_TITLE[k]}`;
   d.querySelectorAll('.panel-body').forEach((b) => { b.hidden = b.dataset.panel !== k; });
@@ -1289,7 +1319,7 @@ for (const id of ['#conn-add', '#conn-all']) $(id).addEventListener('click', () 
 for (const id of ['#conn-panel', '#conn-catalog']) $(id).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 async function refreshConnections() {
   setStatus($('#sum-backup'), 'checking'); $('#sum-checked').textContent = 'Checking…';
-  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup(), refreshModels(), refreshExts()]);
+  await Promise.all([refreshStatus(), refreshGithub(), refreshBackup(), refreshModels(), refreshExts(), typeof refreshGitlab === 'function' ? refreshGitlab() : null]);
   connChecked = Date.now();
   renderConnections();
 }
