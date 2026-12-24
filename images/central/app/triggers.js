@@ -168,8 +168,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       if (!prof) continue;
       for (const r of (st.repos && st.repos.length ? st.repos : P.reposOf(prof))) out.add(r);
     }
-    const b = (q.metaGet.get('backup_repo') || {}).value;
-    if (b) for (const r of [...out]) if (r.toLowerCase() === b.toLowerCase()) out.delete(r);
+    const meta = (k) => (q.metaGet.get(k) || {}).value;
+    for (const r of [...out]) if (R.isBackupRepo(meta, r)) out.delete(r);
     return [...out].sort();
   }
 

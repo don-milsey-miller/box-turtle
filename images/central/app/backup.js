@@ -16,16 +16,18 @@ const DAY = 24 * 3600 * 1000;
 const RETRY = 3600 * 1000;
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;   // profile and turtle ids (as the dashboard's routes accept them)
 const WF_RE = /^w-[0-9a-f]{8}$/;
+const R = require('./repoid.js');
 const README = `# Box Turtle backup
 
 This private repository holds backups of a Box Turtle installation: profiles (with their files), turtles (names
-only), workflows (with their triggers' settings), model servers (addresses and models, never their keys) and settings. Each commit is one backup. Box Turtle's backup app writes it; turtles can't reach it.
+only), workflows (with their triggers' settings), model servers (addresses and models, never their keys) and settings. Each commit is one backup. Box Turtle writes it with its own backup credential (the backup app on GitHub, a
+backup token on GitLab); turtles can't reach it.
 
 Not in here: sign-ins, tokens or keys; task and run history; turtles' workspaces; shared files. This is a backup of
 what you built in Box Turtle, not of the computer.
 
-To restore: on the dashboard, Connections, GitHub, Backups (set up the backup app on this repository), then Settings,
-Backups, Restore. See docs/backup.md in Box Turtle.
+To restore: on the dashboard, Connections, Backups (choose this repository or project as the destination), then
+Restore. See docs/backup.md in Box Turtle.
 
 Keep this repository private. If it was ever public, treat what it held as seen by others.
 `;
@@ -38,6 +40,9 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
   const UNDO = path.join(dataDir, 'restore-undo.json');
   const meta = (k, d = null) => { const r = q.metaGet.get(k); return r ? r.value : d; };
   const num = (k) => Number(meta(k, 0)) || 0;
+  // Where backups go (#159): GitHub (the backup app, as before) or a private GitLab project. One at a time.
+  const provider = () => (meta('backup_provider') === 'gitlab' ? 'gitlab' : 'github');
+  const where = () => (provider() === 'gitlab' ? 'GitLab project' : 'GitHub repository');
   const json = (o) => Buffer.from(JSON.stringify(o, null, 2) + '\n');
   const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
   const s = {
@@ -114,16 +119,16 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
       }
       const n = (k, word) => `${b.counts[k]} ${word}${b.counts[k] === 1 ? '' : 's'}`;
       const msg = `Box Turtle backup: ${n('profiles', 'profile')}, ${n('turtles', 'turtle')}, ${n('workflows', 'workflow')}`;
-      const r = await sup({ op: 'backup_push', message: msg,
+      const r = await sup({ op: 'backup_push', provider: provider(), message: msg,
         files: Object.fromEntries(Object.entries(b.files).map(([k, v]) => [k, v.toString('base64')])) }, 300000);
       // The host's 30 s spacing (a second click right after a backup) is not a failure: say so, record nothing
       if (!r.ok && r.wait) throw Object.assign(new BackupError('A backup was just made. Try again in half a minute.', 429), { wait: true });
       if (!r.ok) throw new BackupError(r.error || 'the backup failed', 502);
       const hadError = !!meta('backup_error');
       for (const [k, v] of [['backup_last_ok', String(Date.now())], ['backup_hash', b.hash], ['backup_error', ''],
-        ['backup_commit', r.commit || ''], ['backup_repo', r.repo || '']]) q.metaSet.run(k, v);
+        ['backup_commit', r.commit || ''], ['backup_repo', r.repo || ''], [`backup_repo_${provider()}`, r.repo || '']]) q.metaSet.run(k, v);
       if (r.changed || hadError || reason === 'manual') {
-        ev('system', r.changed ? `Backed up to ${r.repo} (${msg.replace('Box Turtle backup: ', '')})` : `Backup checked: nothing changed since the last backup in ${r.repo}`);
+        ev('system', r.changed ? `Backed up to ${R.label(r.repo)} (${msg.replace('Box Turtle backup: ', '')})` : `Backup checked: nothing changed since the last backup in ${R.label(r.repo)}`);
       }
       return { ok: true, changed: !!r.changed, commit: r.commit, repo: r.repo };
     } catch (e) {
@@ -146,7 +151,7 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
 
   // Hourly: back up when enabled, the last success is a day old and something changed; wait an hour after a failure
   async function tick() {
-    if (meta('backup_enabled') == null) autoEnable(await sup({ op: 'backup_status' }, 60000).catch(() => null));
+    if (meta('backup_enabled') == null) autoEnable(await sup({ op: 'backup_status', provider: provider() }, 60000).catch(() => null));
     if (meta('backup_enabled') !== '1' || busy) return;
     const now = Date.now();
     if (now - num('backup_last_ok') < DAY || now - num('backup_last_try') < RETRY) return;
@@ -157,11 +162,51 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     const was = meta('backup_enabled') === '1';
     q.metaSet.run('backup_enabled', on ? '1' : '0');
     if (on && !was) { q.metaSet.run('backup_last_ok', '0'); q.metaSet.run('backup_hash', ''); }
-    if (on !== was) ev('system', on ? `Turned on backups to your private GitHub repository${why ? ` (${why})` : ''}` : 'Turned off backups (nothing more is uploaded)');
+    if (on !== was) ev('system', on ? `Turned on backups to your private ${where()}${why ? ` (${why})` : ''}` : 'Turned off backups (nothing more is uploaded)');
   }
-  // The backup app was disconnected: the next backup repository set up turns backups on again
-  function forgetChoice() {
-    db.prepare("DELETE FROM meta WHERE key = 'backup_enabled'").run();   // backup_repo stays: profiles still can't name it
+  // The destination's credential was removed (the backup app, or GitLab disconnected): the next destination set up
+  // turns backups on again. Only for the provider backups go to now.
+  function forgetChoice(prov = 'github') {
+    if (prov !== provider()) return;
+    db.prepare("DELETE FROM meta WHERE key = 'backup_enabled'").run();   // the backup_repo keys stay: profiles still can't name them
+  }
+
+  // Choose where backups go (#159). GitLab: a private project for backups only; the host checks it and makes its own
+  // backup token. Switching never moves or deletes backups: those already made stay where they are, and Restore reads
+  // only the current destination. Switching away from GitLab revokes its backup token.
+  async function setDestination(prov, repo) {
+    if (!['github', 'gitlab'].includes(prov)) throw new BackupError('Choose GitHub or GitLab.');
+    if (busy) throw new BackupError('A backup is being made. Try again when it has finished.', 409);
+    const was = provider();
+    let id = null, notes = [];
+    if (prov === 'gitlab') {
+      const path = String(repo || '').trim().replace(/^gitlab:/, '').replace(/\.git$/, '').replace(/^\/+|\/+$/g, '');
+      id = `gitlab:${path}`;
+      if (!R.valid(id)) throw new BackupError(`"${path.slice(0, 120)}" isn't a GitLab project path (group/project; groups may be nested).`);
+      const user = s.profiles.all().find((p) => (p.github_repos || '').split('\n').some((r) => r.toLowerCase() === id.toLowerCase()));
+      if (user) throw new BackupError(`Profile "${user.name}" gives turtles access to ${path}, so it can't hold your backups. Make a project for backups only.`);
+      const r = await sup({ op: 'backup_gitlab_set', repo: id }, 120000).catch((e) => ({ ok: false, error: e.message }));
+      if (!r.ok) throw new BackupError(r.error || "couldn't set the backup project", r.kind === 'not_connected' ? 409 : 400);
+      id = r.backup.repo;
+      notes = r.not_revoked || [];
+    } else if (was === 'gitlab') {
+      const r = await sup({ op: 'backup_gitlab_clear' }, 60000).catch((e) => ({ ok: false, error: e.message }));
+      notes = r.ok ? r.not_revoked || [] : [`the GitLab backup token: ${r.error}`];
+    }
+    q.metaSet.run('backup_provider', prov);
+    if (id) q.metaSet.run('backup_repo_gitlab', id);
+    const now = prov === 'gitlab' ? id : meta('backup_repo_github') || '';
+    if (prov !== was || (id && id !== meta('backup_repo'))) {
+      for (const k of ['backup_hash', 'backup_error', 'backup_commit']) q.metaSet.run(k, '');
+      q.metaSet.run('backup_last_ok', '0');
+      q.metaSet.run('backup_repo', now);
+      ev('system', prov === 'gitlab' ? `Backups now go to the private GitLab project ${R.label(id).replace(/^GitLab /, '')}. Earlier backups stay where they are.`
+        : 'Backups now go to your private GitHub repository (the backup app). Earlier backups on GitLab stay there.');
+    }
+    if (notes.length) ev('system', `Couldn't revoke ${notes.join('; ').slice(0, 300)}: revoke it in GitLab`, { level: 'problem' });
+    lastApp = null;
+    const st = await status();
+    return { ...st, not_revoked: notes };
   }
 
   // cached: the last repository check (null before the first) instead of a new one, which takes GitHub a few seconds;
@@ -170,12 +215,15 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
   async function status(cached = false) {
     let app = lastApp;
     if (!cached) {
-      app = lastApp = await sup({ op: 'backup_status' }, 60000).catch((e) => ({ ok: false, error: String(e.message || e) }));
-      if (app.ok && app.state === 'ready' && app.repo) q.metaSet.run('backup_repo', app.repo);   // profiles can't name it
+      app = lastApp = await sup({ op: 'backup_status', provider: provider() }, 60000).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      if (app.ok && app.state === 'ready' && app.repo) {   // profiles can't name it
+        q.metaSet.run('backup_repo', app.repo);
+        q.metaSet.run(`backup_repo_${provider()}`, app.repo);
+      }
       autoEnable(app);
     }
     return {
-      enabled: meta('backup_enabled') === '1', busy, last_ok: num('backup_last_ok') || null, last_try: num('backup_last_try') || null,
+      provider: provider(), last_gitlab: meta('backup_repo_gitlab') || null, enabled: meta('backup_enabled') === '1', busy, last_ok: num('backup_last_ok') || null, last_try: num('backup_last_try') || null,
       last_commit: meta('backup_commit') || null, last_repo: meta('backup_repo') || null, error: meta('backup_error') || null,
       undo: fs.existsSync(UNDO) ? (() => { try { return JSON.parse(fs.readFileSync(UNDO, 'utf8')).time; } catch { return null; } })() : null,
       app,
@@ -249,11 +297,11 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     // capabilities). It needs the owner's approval, as it does in the editor and on import (ADR 0034 §5).
     const plan = { profiles: [], turtles: [], workflows: [], servers: [], settings: [], kept: [], removed: [], access: [] };
     const now = Date.now();
-    const backupRepo = (meta('backup_repo') || '').toLowerCase();
     for (const p of it.profiles) {
       const f = p.fields, local = q.profGet.get(p.id);
-      if (backupRepo && f.github_repos.some((r) => r.toLowerCase() === backupRepo)) {
-        throw new BackupError(`Profile "${f.name}" lists ${meta('backup_repo')}, your backup repository; turtles can't be given access to it. Restore another version.`);
+      const b = f.github_repos.find((r) => R.isBackupRepo(meta, r));
+      if (b) {
+        throw new BackupError(`Profile "${f.name}" lists ${R.label(b)}, your backup ${R.isGitLab(b) ? 'project' : 'repository'}; turtles can't be given access to it. Restore another version.`);
       }
       const access = { repos: f.github_repos, access: f.github_access };
       const name = free((n) => { const o = q.profByName.get(n); return o && o.id !== p.id; }, f.name);
@@ -369,13 +417,13 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
 
   async function fetchVersion(commit) {
     if (!/^[0-9a-f]{40}$/.test(String(commit || ''))) throw new BackupError('Choose a backup version.');
-    const r = await sup({ op: 'backup_fetch', commit }, 300000);
+    const r = await sup({ op: 'backup_fetch', provider: provider(), commit }, 300000);
     if (!r.ok) throw new BackupError(r.error || "couldn't read that backup", 502);
     return { time: r.time, repo: r.repo, files: Object.fromEntries(Object.entries(r.files).map(([k, v]) => [k, Buffer.from(v, 'base64')])) };
   }
 
   async function versions() {
-    const r = await sup({ op: 'backup_versions' }, 120000);
+    const r = await sup({ op: 'backup_versions', provider: provider() }, 120000);
     if (!r.ok) throw new BackupError(r.error || "couldn't list the backups", 502);
     return { repo: r.repo, versions: r.versions };
   }
@@ -435,6 +483,6 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
     return { ok: true, plan };
   }
 
-  return { BackupError, build, backupNow, tick, setEnabled, forgetChoice, status, versions, preview, restore, undo, parse };
+  return { BackupError, build, backupNow, tick, setEnabled, forgetChoice, setDestination, status, versions, preview, restore, undo, parse };
 };
 module.exports.BackupError = BackupError;

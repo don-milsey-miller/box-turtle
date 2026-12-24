@@ -26,6 +26,8 @@ TOKEN_RE = re.compile(r"^[\x21-\x7e]{16,4096}$")
 IP_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$")
 ROLES = {"turtle": (30, ["api", "read_repository", "write_repository"]),   # Developer: branches and MRs
          "merger": (40, ["api"])}                                          # Maintainer: merges main (#157)
+# #159: the backup token, made only for the backup project (never by sync, never for a turtle's project)
+TOKEN_ROLES = {**ROLES, "backup": (40, ["api"])}                    # Maintainer: commits to the default branch
 ROLE_NAME = {10: "Guest", 15: "Planner", 20: "Reporter", 30: "Developer", 40: "Maintainer", 50: "Owner"}
 TIMEOUT_S = 30
 # GitLab token formats (scrubbed from logs, events and reports; dev ADR 0045)
@@ -158,9 +160,11 @@ def _tls_error(e, host):
     return GitLabError(f"can't reach GitLab at {host} ({type(e).__name__}: {e})", "unreachable")
 
 
-def request(conf, method, path, token, body=None, query=None, headers=None):
+def request(conf, method, path, token, body=None, query=None, headers=None, raw=False):
     """One API call. path is under /api/v4 (or /api/graphql). Returns (status, parsed JSON or None, headers).
-    Never follows a redirect. query: a dict or a list of pairs (for repeated keys such as iids[])."""
+    Never follows a redirect. query: a dict or a list of pairs (for repeated keys such as iids[]). raw: the body as
+    bytes, not parsed (a file's content)."""
+    want_raw = raw
     host, port, root, addr = _target(conf)
     p = root + (path if path.startswith("/api/") else "/api/v4" + path)
     if query:
@@ -184,15 +188,17 @@ def request(conf, method, path, token, body=None, query=None, headers=None):
                 hdrs["If-None-Match"] = v
         c.request(method, p, body=data, headers=hdrs)
         r = c.getresponse()
-        raw = r.read()
+        body_raw = r.read()
         c.close()
     except (ssl.SSLError, ssl.CertificateError) as e:
         raise _tls_error(e, host)
     except (OSError, http.client.HTTPException) as e:
         raise _tls_error(e, host) if isinstance(e, ssl.SSLError) else GitLabError(
             f"can't reach GitLab at {host} ({type(e).__name__}: {e})", "unreachable")
+    if want_raw:
+        return r.status, body_raw, {k.lower(): v for k, v in r.getheaders()}
     try:
-        j = json.loads(raw) if raw else None
+        j = json.loads(body_raw) if body_raw else None
     except ValueError:
         j = None
     return r.status, j, {k.lower(): v for k, v in r.getheaders()}
@@ -311,6 +317,14 @@ def _revoke_all(d):
                 _revoke_token(d, p["project_id"], t["id"], setup)
             except (GitLabError, KeyError) as e:
                 notes.append(f"{pid} {role} token: {e}")
+    b = d.get("backup") or {}
+    if (b.get("token") or {}).get("id"):
+        try:
+            if not setup:
+                raise GitLabError("no setup token")
+            _revoke_token(d, b["project_id"], b["token"]["id"], setup)
+        except (GitLabError, KeyError) as e:
+            notes.append(f"{b.get('repo')} backup token: {e}")
     return notes
 
 
@@ -339,7 +353,7 @@ def public(d=None):
     return {"state": state, "url": d["url"], "ca_set": bool(d.get("ca")), "ip": d.get("ip") or "",
             "version": s.get("version"), "setup_user": s.get("user"), "setup_is_admin": bool(s.get("is_admin")),
             "setup_expires": s.get("expires"), "token_prefix": d.get("prefix") or "glpat-",
-            "problem": d.get("problem"), "projects": projects}
+            "problem": d.get("problem"), "projects": projects, "backup": _backup_public(d)}
 
 
 def status():
@@ -362,6 +376,7 @@ def secrets():
     out = [(d.get("setup") or {}).get("token")]
     for p in (d.get("projects") or {}).values():
         out += [(p.get(r) or {}).get("token") for r in ROLES]
+    out.append(((d.get("backup") or {}).get("token") or {}).get("token"))
     return [t for t in out if isinstance(t, str) and t]
 
 
@@ -373,7 +388,7 @@ def _project_path(repo):
 
 
 def _make_token(d, project_id, role, setup, path):
-    level, scopes = ROLES[role]
+    level, scopes = TOKEN_ROLES[role]
     exp = str(today() + datetime.timedelta(days=TOKEN_DAYS))
     j = _ok(d, "POST", f"/projects/{project_id}/access_tokens", setup,
             {"name": f"box-turtle {role}", "access_level": level, "scopes": scopes, "expires_at": exp},
@@ -434,7 +449,11 @@ def sync(repos):
                 projects[r] = {**p, **{k: None for k in ROLES}, **left}
             else:
                 del projects[r]
+        backup_repo = (d.get("backup") or {}).get("repo")
         for r in want:
+            if backup_repo and r.lower() == backup_repo.lower():
+                result[r] = "it is your Box Turtle backup project; turtles can't be given access to it"
+                continue
             p = projects.get(r) or {}
             if all(p.get(role) for role in ROLES):
                 result.setdefault(r, None)
@@ -491,6 +510,20 @@ def rotate_due(now_date=None):
                     rotated.append(f"{r} {role}")
                 except GitLabError as e:
                     failed.append(f"{r} {role} token: {e}")
+        b = d.get("backup") or {}
+        bt = b.get("token") or {}
+        bexp = _date(bt.get("expires"))
+        if bt.get("id") and bexp and (bexp - t0).days <= ROTATE_DAYS:
+            try:
+                j = _ok(d, "POST", f"/projects/{b['project_id']}/access_tokens/{bt['id']}/rotate", s["token"],
+                        {"expires_at": new_exp}, what=f"Rotating the backup token for {b.get('path')}")
+                if not isinstance(j, dict) or not j.get("token"):
+                    raise GitLabError("GitLab's answer had no token")
+                b["token"] = {**bt, "token": j["token"], "id": j.get("id") or bt["id"],
+                              "expires": str(j.get("expires_at") or new_exp)[:10], "rotated": int(time.time())}
+                rotated.append(f"{b.get('repo')} backup")
+            except GitLabError as e:
+                failed.append(f"{b.get('repo')} backup token: {e}")
         exp = _date(s.get("expires"))
         if exp and (exp - t0).days <= ROTATE_DAYS:
             try:
@@ -1409,6 +1442,248 @@ def issue_update(repo, number, comment=None, close=False, remove_label=None):
     if close:
         call("close", "PUT", "", {"state_event": "close"})
     return {"status": "error" if errors and not done else "ok", "done": done, **({"error": "; ".join(errors)[:600]} if errors else {})}
+
+
+# ---------- backups to a private GitLab project (#159, ADR 0025 and 0045) ----------
+# The owner chooses one private project for backups only. Box Turtle makes its own backup token there (Maintainer, api:
+# GitLab lets only Maintainers commit to a new project's default branch, and one commit per backup through the commits
+# API needs api; owner's decision, 2026-12-24) from the setup token, rotates it with the others and revokes it when the
+# project changes or GitLab is disconnected. Before every backup and every restore read the project is checked again
+# (fail closed): the token works and is Maintainer, the project is private, and no turtle or merger token exists for it.
+BACKUP_MAX_BYTES = 20 * 1024 * 1024
+BACKUP_MAX_FILES = 2000
+BACKUP_PATH_RE = re.compile(r"^(box-turtle-backup\.json|README\.md|turtles\.json|settings\.json|models\.json"
+                            r"|profiles/[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.json|workflows/[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.json)$")
+TREE_PAGES = 30
+
+
+def _blob_sha(data):
+    import hashlib
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _backup_public(d):
+    b = d.get("backup") or {}
+    if not b.get("repo"):
+        return None
+    t = b.get("token") or {}
+    return {"repo": b["repo"], "path": b.get("path"), "url": f"{d.get('url')}/{b.get('path')}", "project_id": b.get("project_id"),
+            "expires": t.get("expires"), "role": ROLE_NAME.get(t.get("access_level")), "bot": t.get("username")}
+
+
+def _granted(d, repo):
+    """The made turtle or merger tokens for a project (a profile gives turtles access to it)."""
+    for r, p in (d.get("projects") or {}).items():
+        if r.lower() == repo.lower() and any(p.get(x) for x in ROLES):
+            return True
+    return False
+
+
+def backup_set(repo):
+    """Choose the backup project: it must be private and no profile may give turtles access to it. Makes the backup
+    token (or keeps a working one for the same project) and revokes the one of a project chosen before."""
+    path = _project_path(repo)
+    with _Lock():
+        d = _load()
+        setup = (d.get("setup") or {}).get("token")
+        if not setup:
+            raise GitLabError("GitLab isn't connected on this Box Turtle", "not_connected")
+        if _granted(d, repo):
+            raise GitLabError(f"a profile gives turtles access to {path}, so it can't hold your backups. Choose a "
+                              "project for backups only", "refused")
+        info = _ok(d, "GET", f"/projects/{enc(path)}", setup, what=f"Finding {path}")
+        if not isinstance(info, dict) or not info.get("id"):
+            raise GitLabError(f"Finding {path}: GitLab's answer had no project")
+        if info.get("visibility") != "private":
+            raise GitLabError(f"{path} is {info.get('visibility') or 'not private'}. Backups go only to a private project: "
+                              "make it private in GitLab (Settings → General → Visibility), then save again", "refused")
+        repo = PREFIX + (info.get("path_with_namespace") or path)
+        old = d.get("backup") or {}
+        notes = []
+        if old.get("repo", "").lower() == repo.lower() and (old.get("token") or {}).get("token"):
+            tok = old["token"]
+        else:
+            tok = _make_token(d, info["id"], "backup", setup, path)
+            if (old.get("token") or {}).get("id"):
+                try:
+                    _revoke_token(d, old["project_id"], old["token"]["id"], setup)
+                except (GitLabError, KeyError) as e:
+                    notes.append(f"the old backup token for {old.get('path')}: {e}")
+        d["backup"] = {"repo": repo, "project_id": info["id"], "path": info.get("path_with_namespace") or path, "token": tok,
+                       "set": int(time.time())}
+        _save(d)
+    return {"ok": True, "backup": _backup_public(d), "not_revoked": notes}
+
+
+def backup_clear():
+    """Stop backing up to GitLab: revoke the backup token and forget the project. Its backups stay in GitLab."""
+    with _Lock():
+        d = _load()
+        b = d.pop("backup", None) or {}
+        notes = []
+        setup = (d.get("setup") or {}).get("token")
+        if (b.get("token") or {}).get("id"):
+            try:
+                if not setup:
+                    raise GitLabError("no setup token")
+                _revoke_token(d, b["project_id"], b["token"]["id"], setup)
+            except (GitLabError, KeyError) as e:
+                notes.append(f"the backup token for {b.get('path')}: {e}")
+        if d.get("url"):
+            _save(d)
+    return {"ok": True, "not_revoked": notes}
+
+
+def _backup_target():
+    """(conf, backup entry, token, project info), after the checks. Fails closed with the reason."""
+    d = _load()
+    b = d.get("backup") or {}
+    tok = (b.get("token") or {}).get("token")
+    if not d.get("url") or not (d.get("setup") or {}).get("token"):
+        raise GitLabError("GitLab isn't connected on this Box Turtle", "not_connected")
+    if not b.get("repo") or not tok:
+        raise GitLabError("no GitLab backup project is set: choose one in Connections → Backups", "not_set")
+    path = b.get("path")
+    st, info, _ = request(d, "GET", f"/projects/{b['project_id']}", tok)
+    if st == 401:
+        raise GitLabError(f"GitLab refused the backup token for {path} (revoked or expired): save the backup project "
+                          "again to make a new one", "auth", st)
+    if st != 200 or not isinstance(info, dict):
+        raise GitLabError(f"couldn't check {path}: GitLab answered {st}", "refused", st)
+    if info.get("visibility") != "private":
+        raise GitLabError(f"{path} is not private any more ({info.get('visibility')}); backups stop until it is private "
+                          "again (and check what was already pushed)", "refused")
+    level = _member_level(d, b["project_id"], (b.get("token") or {}).get("bot"), tok) if (b.get("token") or {}).get("bot") else None
+    if (level or 0) < MAINTAINER:
+        raise GitLabError(f"the backup token for {path} is {_role_name(level or 0)[:-1] if level else 'not a member'}, "
+                          "below Maintainer: save the backup project again to make a new one", "refused")
+    if _granted(d, b["repo"]):
+        raise GitLabError(f"a profile gives turtles access to {path}, so turtles could be given your backups; remove it "
+                          "from that profile, or choose another backup project", "refused")
+    return d, b, tok, info
+
+
+def _tree(d, tok, pid, ref):
+    """{path: blob sha} of a commit or branch, or None when the project is empty (404)."""
+    out = {}
+    for page in range(1, TREE_PAGES + 1):
+        st, j, h = request(d, "GET", f"/projects/{pid}/repository/tree", tok,
+                           query={"ref": ref, "recursive": "true", "per_page": 100, "page": page})
+        if st == 404:
+            return None if page == 1 else out
+        if st != 200 or not isinstance(j, list):
+            raise GitLabError(f"reading the backup project's files: GitLab answered {st}", "refused", st)
+        for x in j:
+            if isinstance(x, dict) and x.get("type") == "blob":
+                out[x.get("path")] = x.get("id")
+        if len(j) < 100:
+            return out
+    raise GitLabError("the backup project has too many files to read")
+
+
+def backup_push(files, message):
+    """Commit exactly these files (path -> bytes) as the new tip of the backup project's default branch: one commit
+    with create, update and delete actions; unchanged files aren't sent, an unchanged backup makes no commit. Every
+    file is read back and checked."""
+    if not isinstance(files, dict) or "README.md" not in files or "box-turtle-backup.json" not in files:
+        raise GitLabError("a backup needs its manifest and README")
+    if len(files) > BACKUP_MAX_FILES or sum(len(v) for v in files.values()) > BACKUP_MAX_BYTES:
+        raise GitLabError("the backup is larger than 20 MB")
+    for path in files:
+        if not BACKUP_PATH_RE.match(path):
+            raise GitLabError(f"unexpected file in backup: {path[:100]}")
+    d, b, tok, info = _backup_target()
+    pid, branch = b["project_id"], info.get("default_branch") or "main"
+    have = _tree(d, tok, pid, branch) if not info.get("empty_repo") else None
+    want = {p: _blob_sha(v) for p, v in files.items()}
+    actions = []
+    for p in sorted(files):
+        if have is None or p not in have:
+            act = "create"
+        elif have[p] != want[p]:
+            act = "update"
+        else:
+            continue
+        actions.append({"action": act, "file_path": p, "content": base64.b64encode(files[p]).decode(), "encoding": "base64"})
+    for p in sorted(have or {}):
+        if p not in files and BACKUP_PATH_RE.match(p):
+            actions.append({"action": "delete", "file_path": p})
+    if not actions:
+        st, br, _ = request(d, "GET", f"/projects/{pid}/repository/branches/{enc(branch)}", tok)
+        head = (br or {}).get("commit", {}).get("id") if st == 200 and isinstance(br, dict) else None
+        return {"repo": b["repo"], "changed": False, "commit": head}
+    c = _ok(d, "POST", f"/projects/{pid}/repository/commits", tok,
+            {"branch": branch, "commit_message": message[:200], "actions": actions}, what="Committing the backup")
+    sha = (c or {}).get("id") if isinstance(c, dict) else None
+    if not isinstance(sha, str) or not SHA40.match(sha):
+        raise GitLabError("Committing the backup: GitLab's answer had no commit")
+    back = _tree(d, tok, pid, sha) or {}
+    wrong = [p for p in files if back.get(p) != want[p]] + [p for p in back if BACKUP_PATH_RE.match(p) and p not in files]
+    if wrong:
+        raise GitLabError(f"GitLab stored the backup differently than sent ({wrong[0]}); check the backup project")
+    return {"repo": b["repo"], "changed": True, "commit": sha, "url": f"{d['url']}/{b['path']}/-/commit/{sha}"}
+
+
+def backup_versions(limit=50):
+    """The latest backups (commits on the default branch), newest first."""
+    d, b, tok, info = _backup_target()
+    if info.get("empty_repo"):
+        return {"repo": b["repo"], "versions": []}
+    st, j, _ = request(d, "GET", f"/projects/{b['project_id']}/repository/commits", tok,
+                       query={"ref_name": info.get("default_branch") or "main", "per_page": int(limit)})
+    if st == 404:
+        return {"repo": b["repo"], "versions": []}
+    if st != 200 or not isinstance(j, list):
+        raise GitLabError(f"reading the backups: GitLab answered {st}", "refused", st)
+    return {"repo": b["repo"], "versions": [{"commit": c.get("id"), "time": c.get("committed_date") or c.get("created_at"),
+                                             "message": str(c.get("title") or c.get("message") or "").split("\n")[0][:200]}
+                                            for c in j if isinstance(c, dict) and SHA40.match(str(c.get("id") or ""))]}
+
+
+def backup_fetch(sha):
+    """The backup files of one version (path -> bytes), each checked against its git checksum. Known paths only; size
+    limits as for a backup."""
+    if not isinstance(sha, str) or not SHA40.match(sha):
+        raise GitLabError("give the full 40-character commit SHA")
+    d, b, tok, info = _backup_target()
+    pid = b["project_id"]
+    st, c, _ = request(d, "GET", f"/projects/{pid}/repository/commits/{sha}", tok)
+    if st != 200 or not isinstance(c, dict) or c.get("id") != sha:
+        raise GitLabError(f"this backup version isn't in {b['path']}", "refused", st)
+    tree = _tree(d, tok, pid, sha) or {}
+    paths = [p for p in sorted(tree) if BACKUP_PATH_RE.match(p)]
+    if len(paths) > BACKUP_MAX_FILES:
+        raise GitLabError("this backup has too many files to read")
+    out, total = {}, 0
+    for p in paths:
+        st, data, _ = request(d, "GET", f"/projects/{pid}/repository/blobs/{tree[p]}/raw", tok, raw=True)
+        if st != 200 or not isinstance(data, bytes):
+            raise GitLabError(f"reading {p} from the backup: GitLab answered {st}", "refused", st)
+        total += len(data)
+        if total > BACKUP_MAX_BYTES:
+            raise GitLabError("this backup is larger than 20 MB")
+        if _blob_sha(data) != tree[p]:
+            raise GitLabError(f"{p} in this backup doesn't match its checksum")
+        out[p] = data
+    return {"repo": b["repo"], "commit": sha, "time": c.get("committed_date") or c.get("created_at"), "files": out}
+
+
+def backup_status():
+    """state: not_connected | not_set | attention (error) | ready (the project checked: private, dedicated)."""
+    try:
+        d = _load()
+    except GitLabError as e:
+        return {"state": "attention", "error": str(e)}
+    if not d.get("url") or not (d.get("setup") or {}).get("token"):
+        return {"state": "not_connected"}
+    pub = _backup_public(d)
+    if not pub:
+        return {"state": "not_set"}
+    try:
+        _backup_target()
+        return {"state": "ready", "repo": pub["repo"], "repo_url": pub["url"], "backup": pub}
+    except GitLabError as e:
+        return {"state": "attention", "error": str(e), "repo": pub["repo"], "repo_url": pub["url"], "backup": pub}
 
 
 # ---------- the proxy ----------

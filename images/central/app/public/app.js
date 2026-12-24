@@ -1285,9 +1285,10 @@ function connMeta(k) {
   }
   if (k === 'backup') {
     const a = backup?.app || {};
-    if (st === 'connected') return `<span><svg class="ic"><use href="#i-repo"/></svg>${esc(a.repo)} (private)</span>${dot}<span>Automatic backups ${backup.enabled ? 'on' : 'off'}</span>${dot}<span>Last backup: ${backup.last_ok ? esc(ago(backup.last_ok)) : 'none yet'}</span>`;
+    if (st === 'connected') return `<span><svg class="ic"><use href="#i-repo"/></svg>${bkProvider() === 'gitlab' ? 'GitLab ' : ''}${esc(String(a.repo).replace(/^gitlab:/, ''))} (private)</span>${dot}<span>Automatic backups ${backup.enabled ? 'on' : 'off'}</span>${dot}<span>Last backup: ${backup.last_ok ? esc(ago(backup.last_ok)) : 'none yet'}</span>`;
     if (st === 'action') return a.state === 'not_installed' ? 'Install the app on your backup repository to finish.' : esc(a.error || 'A check failed: nothing is uploaded until it is fixed.');
-    if (st === 'error') return "Couldn't check the backup app.";
+    if (st === 'error') return bkProvider() === 'gitlab' ? "Couldn't check the backup project." : "Couldn't check the backup app.";
+    if (bkProvider() === 'gitlab' && a.state === 'not_set') return 'Backups go to GitLab: choose the private project to finish.';
     return 'Optional. Nothing is uploaded until you set it up.';
   }
   return '';
@@ -1338,7 +1339,7 @@ function renderConnections() {
   if (github?.state === 'connected') {
     const m = github.merger?.state === 'connected' ? github.merger.repositories : [];
     const repos = [...new Set([...github.repositories, ...m])].sort();
-    const bk = backup?.app?.state === 'ready' ? backup.app.repo : null;
+    const bk = backup?.app?.state === 'ready' && bkProvider() === 'github' ? backup.app.repo : null;
     $('#repo-sum').textContent = `${github.account} · ${plural(repos.length, 'repository')}${bk ? ' + backups' : ''}`;
     const yes = (on) => (on ? '<svg class="ic ok" aria-hidden="true"><use href="#i-check"/></svg>Yes' : '<span class="hint">No</span>');
     $('#repo-table').innerHTML = `<table class="repo-table"><thead><tr><th>Repository</th><th>Turtle access</th><th>Approved merges</th></tr></thead><tbody>
@@ -1371,7 +1372,7 @@ function openPanel(k) {
   if (k === 'servers') { openServerPanel(null); return; }   // models-ui.js
   if (k === 'gitlab') { $('#conn-catalog').close(); openGitlabPanel(); return; }   // gitlab-ui.js
   const d = $('#conn-panel');
-  $('#panel-title').textContent = `GitHub: ${PANEL_TITLE[k]}`;
+  $('#panel-title').textContent = k === 'backup' ? 'Backups' : `GitHub: ${PANEL_TITLE[k]}`;   // backups: GitHub or GitLab (#159)
   d.querySelectorAll('.panel-body').forEach((b) => { b.hidden = b.dataset.panel !== k; });
   d.dataset.panel = k;
   if ($('#conn-catalog').open) $('#conn-catalog').close();
@@ -1438,8 +1439,96 @@ document.addEventListener('click', async (e) => {
     } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
   }
 });
-// ---------- backups (#14, ADR 0025) ----------
+// ---------- backups (#14, ADR 0025; GitLab as the destination: #159) ----------
 let backup = null;
+let bkChoice = null;   // the destination shown: the one backups go to, until the owner picks the other
+const bkProvider = () => (backup?.provider === 'gitlab' ? 'gitlab' : 'github');
+// Where backups go, as a choice (one at a time). Switching never moves or deletes backups already made.
+function backupDestHtml() {
+  const cur = bkProvider(), shown = bkChoice || cur;
+  const opt = (v, label) => `<label class="inline"><input type="radio" name="bk-dest" id="bk-dest-${v}" value="${v}"${shown === v ? ' checked' : ''}> ${label}${cur === v ? ' <span class="hint">(backups go here now)</span>' : ''}</label>`;
+  return `<div class="inline-group" role="radiogroup" aria-label="Where backups go">${opt('github', 'GitHub repository')}${opt('gitlab', 'GitLab project')}</div>`;
+}
+function backupGitlabForm(value, label, msgId = 'bk-app-msg') {
+  return `<label for="bk-gl-path">GitLab project path</label>
+    <input id="bk-gl-path" autocomplete="off" spellcheck="false" placeholder="group/box-turtle-backups" value="${esc(value || '')}" aria-describedby="bk-gl-path-hint">
+    <p class="hint" id="bk-gl-path-hint">As in the project's address on your GitLab server, such as <code>group/box-turtle-backups</code>. Groups may be nested.</p>
+    <div class="card-actions"><button type="button" id="bk-gl-save">${esc(label)}</button><span id="${msgId}" class="msg" role="status"></span></div>`;
+}
+function backupGitlabHtml(a) {
+  const now = bkProvider() === 'gitlab';
+  const path = (r) => String(r || '').replace(/^gitlab:/, '');
+  if (now && a && a.ok === false) return `<p class="note">Couldn't check the backup project: ${esc(a.error || 'no answer')}</p>
+    <div class="card-actions"><button type="button" class="secondary" id="bk-recheck">Check again</button><span id="bk-app-msg" class="msg"></span></div>`;
+  if ((now && a?.state === 'not_connected') || (!now && conn.gitlab !== 'connected' && conn.gitlab !== 'action')) {
+    return `<p>Connect your GitLab server first: <b>GitLab</b> on this page. Box Turtle then makes its own backup token on the project
+      you choose.</p>${now ? '<p class="hint">Nothing is uploaded until GitLab is connected and a backup project is chosen again.</p>' : ''}`;
+  }
+  const steps = `<ol><li><b>Make a private project</b> in GitLab for backups only. Don't give any profile access to it.</li>
+      <li><b>Enter its path</b> and save. Box Turtle checks that it is private, then makes its own backup token on that project
+        only (Maintainer, renewed automatically). The setup token never writes backups.</li></ol>`;
+  if (!now || a?.state === 'not_set') {
+    return `${steps}${!now ? '<p class="hint">Saving switches backups to GitLab. Backups already on GitHub stay there; Restore then reads only the GitLab project.</p>' : ''}
+      ${backupGitlabForm(path(backup?.last_gitlab), now ? 'Save' : 'Save and back up to GitLab')}`;
+  }
+  if (a?.state === 'attention') return `<p class="note">Backups can't use ${esc(path(a.repo))}: ${esc(a.error || '')}</p>
+    <p class="hint">Nothing is uploaded until this is fixed. Saving again makes a new backup token.</p>
+    ${backupGitlabForm(path(a.repo), 'Save again')}
+    <div class="card-actions"><button type="button" class="secondary" id="bk-recheck">Check again</button></div>`;
+  const b = a?.backup || {};
+  return `<dl class="facts"><dt>Project</dt><dd><a href="${esc(a.repo_url)}" target="_blank" rel="noopener noreferrer">${esc(path(a.repo))} ↗</a> (private)</dd>
+      <dt>Token</dt><dd>Box Turtle's backup token, ${esc(b.role || 'Maintainer')} on this project only${b.expires ? `, renewed before ${esc(b.expires)}` : ''}</dd>
+      <dt>Checked</dt><dd>Private, turtles have no access</dd></dl>
+    <div class="card-actions"><a class="button secondary" href="#settings">Backup settings</a><span id="bk-app-msg" class="msg" role="status"></span></div>
+    <details class="bk-other"><summary>Use another project</summary>${backupGitlabForm('', 'Save', 'bk-other-msg')}</details>`;
+}
+function backupGithubSwitchHtml() {
+  return `<p>Backups go to your GitLab project now. Switch to GitHub, then set up the backup app there if it isn't yet.
+      Box Turtle revokes its GitLab backup token; backups already in GitLab stay there, and Restore reads only GitHub.</p>
+    <div class="card-actions"><button type="button" id="bk-use-github">Back up to GitHub</button><span id="bk-app-msg" class="msg" role="status"></span></div>`;
+}
+function backupPanelHtml(a) {
+  const shown = bkChoice || bkProvider();
+  const body = shown === 'gitlab' ? backupGitlabHtml(a) : bkProvider() === 'gitlab' ? backupGithubSwitchHtml() : backupAppHtml(a);
+  return backupDestHtml() + body;
+}
+// The status line beside the button pressed, and after the panel is drawn again the first one a person can see
+const bkMsgNear = (btn) => btn?.parentElement.querySelector('.msg') || $('#bk-app-msg');
+const bkMsgShown = () => [...document.querySelectorAll('#bk-detail .msg')].find((m) => m.offsetParent !== null);
+async function setBackupDest(provider, repo) {
+  const btn = $(provider === 'gitlab' ? '#bk-gl-save' : '#bk-use-github'), msg = bkMsgNear(btn);
+  if (msg) { msg.className = 'msg'; msg.textContent = provider === 'gitlab' ? 'Checking the project and making the backup token…' : 'Switching…'; }
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/backup/destination', { provider, repo });
+    backup = r; bkChoice = null; renderBackup();
+    const m = bkMsgShown();
+    if (m) { m.className = 'msg ok'; m.textContent = r.not_revoked?.length ? `Saved. Couldn't revoke ${r.not_revoked.join('; ')}: revoke it in GitLab.` : 'Saved.'; }
+    $(`#bk-dest-${provider}`)?.focus();
+  } catch (er) {
+    if (btn) btn.disabled = false;
+    if (msg) { msg.className = 'msg bad'; msg.textContent = er.message; }
+  }
+}
+$('#bk-detail').addEventListener('change', (e) => {
+  if (e.target.name !== 'bk-dest') return;
+  bkChoice = e.target.value === bkProvider() ? null : e.target.value;
+  renderBackup();
+  $(`#bk-dest-${e.target.value}`)?.focus();
+});
+$('#bk-detail').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.id === 'bk-gl-save') {
+    const v = (b.closest('details, #bk-detail').querySelector('#bk-gl-path') || {}).value || '';
+    if (!v.trim()) { const m = bkMsgNear(b); m.className = 'msg bad'; m.textContent = 'Enter the project path.'; b.closest('details, #bk-detail').querySelector('#bk-gl-path').focus(); return; }
+    setBackupDest('gitlab', v.trim());
+  }
+  if (b.id === 'bk-use-github') setBackupDest('github');
+});
+$('#bk-detail').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'bk-gl-path') { e.preventDefault(); e.target.closest('details, #bk-detail').querySelector('#bk-gl-save').click(); }
+});
 function backupAppHtml(a) {
   const msg = '<span id="bk-app-msg" class="msg"></span>';
   if (!a || a.ok === false) return `<p class="note">Couldn't check the backup app: ${esc(a?.error || 'no answer')}</p>
@@ -1482,7 +1571,10 @@ function renderBackup() {
   if (!checking) {
     const bad = a.ok === false || a.state === 'attention';
     conn.backup = a.ok === false ? 'error' : ready ? 'connected' : bad || a.state === 'not_installed' ? 'action' : 'off';
-    $('#bk-detail').innerHTML = backupAppHtml(a);
+    CONNS.backup.provider = bkProvider() === 'gitlab' ? 'GitLab' : 'GitHub';
+    const open = $('#bk-detail').contains(document.activeElement) ? document.activeElement.id : null;
+    $('#bk-detail').innerHTML = backupPanelHtml(a);
+    if (open && $(`#${open}`)) $(`#${open}`).focus();
     renderConnections();
   }
   // Settings card
@@ -1491,7 +1583,8 @@ function renderBackup() {
   else setBadge($('#bk-mode'), !on ? 'Off' : backup.error || !ready ? 'Action required' : 'On', !on ? '' : backup.error || !ready ? 'warn' : 'ok');
   $('#bk-enabled').checked = on;
   $('#bk-enabled').disabled = checking || (!on && !ready);
-  $('#bk-facts').innerHTML = `<dt>Repository</dt><dd>${checking ? 'checking…' : ready ? esc(a.repo) : 'not set up: <a href="#connections">Connections</a>, GitHub, Backups'}</dd>
+  const gl = bkProvider() === 'gitlab';
+  $('#bk-facts').innerHTML = `<dt>${gl ? 'GitLab project' : 'GitHub repository'}</dt><dd>${checking ? 'checking…' : ready ? esc(String(a.repo).replace(/^gitlab:/, '')) : 'not set up: <a href="#connections">Connections</a>, Backups'}</dd>
     <dt>Last backup</dt><dd>${backup.last_ok ? esc(when(backup.last_ok)) : 'none yet'}</dd>`;
   $('#bk-note').innerHTML = backup.error ? `<p class="note">The last backup failed${backup.last_try && !backup.busy ? ` (${esc(when(backup.last_try))})` : ''}: ${esc(backup.error)}</p>` : '';
   $('#bk-now').hidden = $('#bk-restore').hidden = !ready && !checking;   // nothing to do until the repository is set up
@@ -1557,7 +1650,8 @@ $('#bk-restore').addEventListener('click', async () => {
   try {
     const r = await api('/api/backup/versions');
     sel.innerHTML = r.versions.map((v, i) => `<option value="${esc(v.commit)}">${esc(new Date(v.time).toLocaleString())}${i === 0 ? ' (latest)' : ''} · ${esc(v.commit.slice(0, 7))}</option>`).join('');
-    msg.textContent = r.versions.length ? '' : 'There are no backups in this repository yet.';
+    msg.textContent = r.versions.length ? '' : `There are no backups in this ${bkProvider() === 'gitlab' ? 'GitLab project' : 'repository'} yet.`;
+    $('#restore-from').textContent = `Reading backups from ${bkProvider() === 'gitlab' ? 'the GitLab project' : 'the GitHub repository'} ${String(r.repo || '').replace(/^gitlab:/, '')} only.`;
     $('#restore-preview').disabled = !r.versions.length;
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
   sel.focus();

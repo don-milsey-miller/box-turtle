@@ -112,12 +112,12 @@ const capsJson = (p) => (p.capabilities && p.capabilities.length ? JSON.stringif
 // What a profile change gave turtles, for Activity: "you approved …", or nothing
 const approvedText = (e, access) => (e.any ? `you approved: ${P.describeExpansion(e, access).replace(/^This gives turtles from this profile /, '')}` : '');
 function insertFiles(id, files) { for (const f of files) q.fileUpsert.run(id, f.name, f.data, f.data.length); }
-// The backup repository is never given to a turtle (ADR 0025; bt-github refuses its tokens too)
+// The backup repository or project is never given to a turtle (ADR 0025, #159; bt-github and bt-gitlab refuse its
+// tokens too). Every backup destination used counts, on both providers.
+const metaVal = (k) => (q.metaGet.get(k) || {}).value;
 function refuseBackupRepo(p) {
-  const b = (q.metaGet.get('backup_repo') || {}).value;
-  if (b && p.github_repos.some((r) => r.toLowerCase() === b.toLowerCase())) {
-    throw new P.InputError(`${b} is your Box Turtle backup repository; turtles can't be given access to it.`);
-  }
+  const b = p.github_repos.find((r) => R.isBackupRepo(metaVal, r));
+  if (b) throw new P.InputError(`${R.label(b)} is your Box Turtle backup ${R.isGitLab(b) ? 'project' : 'repository'}; turtles can't be given access to it.`);
 }
 function approvalNeeded(oldRow, p, approved) {
   const e = P.expansion(oldRow, p);
@@ -219,7 +219,7 @@ function providerUses() {
   try {
     for (const t of db.prepare("SELECT repo FROM wf_triggers WHERE source IS NULL OR source = 'github'").all()) u[R.isGitLab(t.repo) ? 'gitlab' : 'github'].triggers++;
   } catch { /* triggers table not made yet */ }
-  if ((q.metaGet.get('backup_enabled') || {}).value === '1') u.github.backup = true;   // GitLab as a destination: #159
+  if ((q.metaGet.get('backup_enabled') || {}).value === '1') u[(q.metaGet.get('backup_provider') || {}).value === 'gitlab' ? 'gitlab' : 'github'].backup = true;
   return u;
 }
 async function syncGitlab() {
@@ -484,6 +484,7 @@ const server = http.createServer(async (req, res) => {
       P.setGitlabUrl(db, r.url);
       const suspended = r.address_changed || (before && before !== r.url)
         ? q.profList.all().filter((p) => P.gitlabSuspended(p)).map((p) => p.name) : [];
+      if (r.address_changed) B.forgetChoice('gitlab');   // the backup project was at the old address (#159): choose it again
       E.ev('connection', `GitLab connected: ${r.url}, setup token of ${r.setup_user}${r.setup_is_admin ? ' (an administrator)' : ''}`
         + (suspended.length ? `. The address changed: Box Turtle forgot every token for the old one, and GitLab access of ${suspended.join(', ')} needs your approval again` : ''));
       if (r.not_revoked && r.not_revoked.length) E.ev('connection', `GitLab: couldn't revoke at the old address: ${r.not_revoked.join('; ').slice(0, 600)}. Revoke them in GitLab.`, { level: 'problem' });
@@ -515,6 +516,7 @@ const server = http.createServer(async (req, res) => {
         if (r.not_revoked && r.not_revoked.length) E.ev('connection', `GitLab: couldn't revoke ${r.not_revoked.join('; ').slice(0, 600)}. Revoke them in GitLab.`, { level: 'problem' });
         q.metaSet.run('gitlab_sync', JSON.stringify({ at: Date.now(), errors: {}, error: null }));
         glLast = {};
+        B.forgetChoice('gitlab');   // the backup token went too (#159): setting a project up again turns backups back on
       }
       watchConnections().catch(() => {});
       return send(res, 200, r);
@@ -645,6 +647,10 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     }
     if (req.method === 'POST' && url.pathname === '/api/backup/now') return send(res, 200, await B.backupNow('manual'));
+    if (req.method === 'POST' && url.pathname === '/api/backup/destination') {   // GitHub or a private GitLab project (#159)
+      const b = await readJson(req);
+      return send(res, 200, { ok: true, ...(await B.setDestination(b.provider, b.repo)) });
+    }
     if (req.method === 'GET' && url.pathname === '/api/backup/versions') return send(res, 200, { ok: true, ...(await B.versions()) });
     if (req.method === 'POST' && url.pathname === '/api/backup/preview') {
       const b = await readJson(req);

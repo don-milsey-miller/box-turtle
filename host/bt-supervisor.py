@@ -2055,13 +2055,20 @@ class Supervisor:
         return {"ok": True, "kind": app, **r}
 
     async def backup(self, op, req):
-        """Opt-in backups to the owner's private repository (ADR 0025). The destination is checked by bt-github before
-        every use; a push is scanned for secrets here first and refused whole on a match."""
+        """Opt-in backups to the owner's private repository (ADR 0025), on GitHub or (#159) a private GitLab project:
+        provider says which, GitHub by default. The destination is checked by bt-github or bt-gitlab before every use; a
+        push is scanned for secrets here first, whichever the provider, and refused whole on a match."""
+        prov = req.get("provider") or "github"
+        if prov not in ("github", "gitlab"):
+            return {"ok": False, "error": "provider: github or gitlab"}
+        mod = btgitlab if prov == "gitlab" else btgithub
         try:
+            if op == "backup_status":
+                return {"ok": True, "provider": prov, **(await asyncio.to_thread(mod.backup_status))}
             if op == "backup_versions":
-                return {"ok": True, **(await asyncio.to_thread(btgithub.backup_versions))}
+                return {"ok": True, **(await asyncio.to_thread(mod.backup_versions))}
             if op == "backup_fetch":
-                r = await asyncio.to_thread(btgithub.backup_fetch, req.get("commit"))
+                r = await asyncio.to_thread(mod.backup_fetch, req.get("commit"))
                 return {"ok": True, **r, "files": {k: base64.b64encode(v).decode() for k, v in r["files"].items()}}
             now = time.time()
             if now - getattr(self, "backup_last", 0) < 30:
@@ -2079,10 +2086,10 @@ class Supervisor:
                 return {"ok": False, "secrets": [{"file": f, "kind": k} for f, k in found[:20]],
                         "error": f"possible secret in the backup ({found[0][1]} in {found[0][0]}); nothing was uploaded"}
             self.backup_last = now
-            r = await asyncio.to_thread(btgithub.backup_push, files, CONTROL_CHARS.sub(" ", message))
-            log(f"backup to {r['repo']}: " + (f"commit {r['commit'][:12]}" if r["changed"] else "no changes"))
+            r = await asyncio.to_thread(mod.backup_push, files, CONTROL_CHARS.sub(" ", message))
+            log(f"backup to {r['repo']}: " + (f"commit {r['commit'][:12]}" if r["changed"] and r.get("commit") else "no changes"))
             return {"ok": True, **r}
-        except btgithub.GitHubError as e:
+        except (btgithub.GitHubError, btgitlab.GitLabError) as e:
             log(f"{op} refused: {e}")
             return {"ok": False, "error": str(e)}
 
@@ -2616,10 +2623,21 @@ class Supervisor:
                 else:
                     resp = {"ok": True, **btgithub.disconnect(app)}
                     log(f"GitHub {APP_LABEL[app]} forgotten on this host")
-            elif op == "backup_status":
-                resp = {"ok": True, **(await asyncio.to_thread(btgithub.backup_status))}
-            elif op in ("backup_push", "backup_versions", "backup_fetch"):   # only the owner's backups (ADR 0025)
+            elif op in ("backup_status", "backup_push", "backup_versions", "backup_fetch"):   # only the owner's backups (ADR 0025)
                 resp = await self.backup(op, req)
+            elif op in ("backup_gitlab_set", "backup_gitlab_clear"):   # the owner chose (or stopped) a GitLab backup project (#159)
+                try:
+                    if op == "backup_gitlab_set":
+                        repo = req.get("repo")
+                        if repo_provider(repo) != "gitlab" or not GITLAB_ID_RE.match(repo):
+                            raise btgitlab.GitLabError("give a GitLab project, gitlab:group/project")
+                        resp = await asyncio.to_thread(btgitlab.backup_set, repo)
+                        log(f"GitLab backup project set: {resp['backup']['repo']}")
+                    else:
+                        resp = await asyncio.to_thread(btgitlab.backup_clear)
+                        log("GitLab backup project cleared")
+                except btgitlab.GitLabError as e:
+                    resp = {"ok": False, "error": str(e), "kind": e.kind}
             elif op == "github_lock":   # only when the owner pressed Lock main in the dashboard (ADR 0024)
                 resp = await self.github_lock(req)
             elif op == "cred_disconnect":

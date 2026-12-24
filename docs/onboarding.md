@@ -95,7 +95,8 @@ GitLab Free, so only your **Approve and merge** counts.
 Workflow triggers work on GitLab projects too: a new issue, a label added, or a project (a milestone's or a label's
 issues in order). On GitLab only members with at least the Developer role start runs, and a project's order comes
 from a `Blocked by: #12, #15` line in each issue's description; see
-[Running a backlog](projects.md#on-gitlab). Backups of GitLab projects come in a later update.
+[Running a backlog](projects.md#on-gitlab). Backups can go to a private GitLab project instead of GitHub
+([backup.md](backup.md#on-gitlab)).
 
 Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
 each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.

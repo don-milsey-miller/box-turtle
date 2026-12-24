@@ -166,6 +166,12 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | "… is not private" | Backups stop until the repository is private again. Make it private on GitHub; if it was public, see [backup.md](backup.md) |
 | "the turtle app is installed on …" | Your backup repository is in the turtle app's repositories. Remove it there (Connections → GitHub → Turtle access → Manage → Choose repositories on GitHub) |
 | "possible secret in the backup (… in profiles/x.json)" | Nothing was uploaded. Remove the key or token from that profile (its files or instructions), then **Back up now** |
+| "… is public" / "… is internal" when choosing a GitLab backup project | Backups go only to a private project: in GitLab, Settings → General → Visibility → Private, then **Save** again |
+| "… is not private any more" (GitLab) | Backups stop until the project is private again. Make it private in GitLab; if it was public or internal, see [backup.md](backup.md) |
+| "a profile gives turtles access to …, so it can't hold your backups" | Choose a project for backups only, or remove the project from that profile first |
+| "the backup token for … is …, below Maintainer" or "GitLab refused the backup token" | Connections → Backups → **Save again**: Box Turtle makes a new backup token |
+| Making the backup token fails ("Making the backup token for …") | The setup token's user must be Maintainer of the backup project (or Owner of its group) |
+| "no GitLab backup project is set" / "GitLab isn't connected" | Connect GitLab (Connections → GitLab), then choose the backup project again in the Backups panel |
 | "the backup is larger than 20 MB" | Profile files make up most of a backup: remove large input files from profiles |
 | Restore says "Stop all turtles…" | Stop running turtles and finish or cancel workflow runs, then restore |
 | Restore says a file "doesn't match the backup's manifest" | That version was changed or damaged in the repository. Choose another version |
