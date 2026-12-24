@@ -39,7 +39,10 @@ const isSvc = (t) => !!t && (t.source || 'github') !== 'github';
 // #158: a GitLab project's trigger asks the host's gitlab_ operations (same requests and answers as the github_ ones)
 const opFor = (name, repo) => `${R.isGitLab(repo) ? 'gitlab' : 'github'}_${name}`;
 const prov = (repo) => (R.isGitLab(repo) ? 'GitLab' : 'GitHub');
-const memberWords = (repo) => (R.isGitLab(repo) ? `isn't a member of ${R.label(repo)} with at least the Developer role`
+// #168: a GitLab member below Developer is named by role, not called a non-member
+const memberWords = (repo, role) => (R.isGitLab(repo)
+  ? (role ? `is a ${role} on ${R.label(repo)}; only Developer or above start runs`
+    : `isn't a member of ${R.label(repo)} with at least the Developer role`)
   : `isn't the owner, a member or a collaborator of ${repo}`);
 
 module.exports = function triggers({ db, sup, P, q, T, W, ev = () => {} }) {
@@ -472,7 +475,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   // ---------- admission (#130) ----------
   // The facts readiness() reads, from the host's view of one issue (github_issue with blockers)
   const factsOf = (i) => ({ number: i.number, title: i.title, url: i.url, state: i.state, state_reason: i.state_reason || null,
-    author: i.author, author_type: i.author_type, author_association: i.author_association, is_pr: !!i.is_pr,
+    author: i.author, author_type: i.author_type, author_association: i.author_association,
+    author_role: i.author_role || null, is_pr: !!i.is_pr,
     sub_issues: i.sub_issues || 0, blocked_by_total: i.blocked_by_total || 0, blocked_by: i.blocked_by === undefined ? [] : i.blocked_by,
     ...(i.blocked_by_error ? { blocked_by_error: i.blocked_by_error } : {}) });
   // Is this issue, as GitHub has it now, still in the project and ready? null when it is, or why not. The issue's own
@@ -606,11 +610,11 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       if (String(x.label || '').toLowerCase() !== t.label.toLowerCase()) return 'other label';
       if (x.actor_type !== 'User') return `the label was added by an app (${x.actor || 'unknown'}), not a person`;
       // #158: on GitLab Reporters and Guests can add labels; the person who added it must be a Developer or above
-      if (R.isGitLab(t.repo) && x.actor_association !== 'MEMBER') return `the label was added by ${x.actor || 'someone'}, who ${memberWords(t.repo)}`;
+      if (R.isGitLab(t.repo) && x.actor_association !== 'MEMBER') return `the label was added by ${x.actor || 'someone'}, who ${memberWords(t.repo, x.actor_role)}`;
       return null;
     }
     if (i.author_type !== 'User') return `it was opened by an app (${i.author || 'unknown'}), not a person`;
-    if (!TRUSTED_AUTHORS.includes(i.author_association)) return `${i.author || 'its author'} ${memberWords(t.repo)}`;
+    if (!TRUSTED_AUTHORS.includes(i.author_association)) return `${i.author || 'its author'} ${memberWords(t.repo, i.author_role)}`;
     return null;
   }
   const QUIET = new Set(['pull request', 'other label']);

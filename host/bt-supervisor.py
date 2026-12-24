@@ -1389,25 +1389,44 @@ class Supervisor:
         t.gl_conns.clear()
 
     async def gitlab_rotation_loop(self):
-        """Rotate GitLab tokens before they expire (ADR 0045): soon after start, then twice a day."""
+        """Rotate GitLab tokens before they expire (ADR 0045): soon after start, then twice a day. Every hour, ask GitLab
+        whether a made token was revoked or expired, so Connections shows it (#168)."""
         await asyncio.sleep(90)
+        n = 0
         while True:
-            try:
-                r = await asyncio.to_thread(btgitlab.rotate_due)
-                if r["rotated"]:
-                    log(f"GitLab: rotated {', '.join(r['rotated'])}")
-                for f in r["failed"]:
-                    log(f"GitLab: rotation failed: {f}")
-            except btgitlab.GitLabError as e:
-                log(f"GitLab: rotation check failed: {e}")
-            except Exception as e:
-                log(f"GitLab: rotation error {e!r}")
-            await asyncio.sleep(12 * 3600)
+            if n % 12 == 0:
+                try:
+                    r = await asyncio.to_thread(btgitlab.rotate_due)
+                    if r["rotated"]:
+                        log(f"GitLab: rotated {', '.join(r['rotated'])}")
+                    for f in r["failed"]:
+                        log(f"GitLab: rotation failed: {f}")
+                except btgitlab.GitLabError as e:
+                    log(f"GitLab: rotation check failed: {e}")
+                except Exception as e:
+                    log(f"GitLab: rotation error {e!r}")
+            await self.gitlab_check_tokens()
+            n += 1
+            await asyncio.sleep(3600)
+
+    async def gitlab_check_tokens(self):
+        self.gl_checked = time.monotonic()
+        try:
+            r = await asyncio.to_thread(btgitlab.check_tokens)
+            for x in r["dead"]:
+                log(f"GitLab: token refused (revoked or expired): {x}")
+        except btgitlab.GitLabError as e:
+            log(f"GitLab: token check failed: {e}")
+        except Exception as e:
+            log(f"GitLab: token check error {e!r}")
 
     async def gitlab_control(self, op, req):
         """Connections → GitLab: status, connect, sync (make or revoke project tokens), disconnect."""
         try:
             if op == "gitlab_status":
+                # Connections asks often; GitLab is asked about the made tokens at most every 5 minutes (#168)
+                if time.monotonic() - getattr(self, "gl_checked", -1e9) > 300:
+                    await self.gitlab_check_tokens()
                 return await asyncio.to_thread(btgitlab.status)
             if op == "gitlab_connect":
                 r = await asyncio.to_thread(btgitlab.connect, {k: req[k] for k in ("url", "ca", "ip", "setup_token") if k in req})

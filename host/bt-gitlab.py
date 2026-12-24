@@ -334,6 +334,62 @@ def _revoke_token(conf, project_id, token_id, setup):
         raise GitLabError(f"GitLab answered {st} to revoking it", "refused", st)
 
 
+def _token_dead(conf, project_id, token_id, setup):
+    """True when GitLab says a made token is revoked, expired or gone; False when it is active; None when Box Turtle
+    can't tell (GitLab down, an answer it can't read). Asked with the setup token (#168)."""
+    try:
+        st, j, _ = request(conf, "GET", f"/projects/{project_id}/access_tokens/{token_id}", setup)
+    except GitLabError:
+        return None
+    if st == 404:
+        return True
+    if st != 200 or not isinstance(j, dict):
+        return None
+    return bool(j.get("revoked")) or j.get("active") is False
+
+
+def _dead_why(roles):
+    names = " and ".join(roles)
+    return (f"GitLab refused the {names} token{'s' if len(roles) > 1 else ''} (revoked or expired): "
+            "press Make tokens again")
+
+
+def check_tokens():
+    """Ask GitLab about every made token, and mark a project (or the backup) whose token is revoked or expired, so
+    Connections shows it. Never makes a token by itself: a token revoked in GitLab may have been revoked on purpose;
+    Make tokens again replaces it (#168). Returns {"dead": ["<repo> <role>", ...]}."""
+    dead = []
+    with _Lock():
+        d = _load()
+        setup = (d.get("setup") or {}).get("token")
+        if not setup:
+            return {"dead": dead}
+        for r, p in (d.get("projects") or {}).items():
+            if not p.get("project_id"):
+                continue
+            seen = {role: _token_dead(d, p["project_id"], p[role]["id"], setup)
+                    for role in ROLES if (p.get(role) or {}).get("id")}
+            gone = [role for role, v in seen.items() if v is True]
+            if gone:
+                p["dead"], p["error"] = gone, _dead_why(gone)
+                dead += [f"{r} {role}" for role in gone]
+                _forget_lock(r)
+            elif p.get("dead") and all(v is False for v in seen.values()):
+                p.pop("dead", None)
+                p.pop("error", None)
+        b = d.get("backup") or {}
+        bt = b.get("token") or {}
+        if b.get("project_id") and bt.get("id"):
+            v = _token_dead(d, b["project_id"], bt["id"], setup)
+            if v is True:
+                b["error"] = "GitLab refused the backup token (revoked or expired): Connections → Backups → Save again"
+                dead.append(f"{b.get('repo')} backup")
+            elif v is False:
+                b.pop("error", None)
+        _save(d)
+    return {"dead": dead}
+
+
 def public(d=None):
     """The connection as central command may see it: never a token."""
     d = _load() if d is None else d
@@ -348,12 +404,17 @@ def public(d=None):
                                         "rotated": (p.get(r) or {}).get("rotated")} for r in ROLES if p.get(r)},
                          "error": p.get("error")})
     state = "connected" if s.get("token") else "unfinished"
-    if d.get("problem"):
+    problem = d.get("problem")
+    dead = [f"{p.get('path') or r} ({', '.join(p['dead'])})" for r, p in sorted((d.get("projects") or {}).items())
+            if p.get("dead")]
+    if dead and not problem:
+        problem = "GitLab refused tokens Box Turtle made, for " + "; ".join(dead) + ": press Make tokens again"
+    if problem:
         state = "attention"
     return {"state": state, "url": d["url"], "ca_set": bool(d.get("ca")), "ip": d.get("ip") or "",
             "version": s.get("version"), "setup_user": s.get("user"), "setup_is_admin": bool(s.get("is_admin")),
             "setup_expires": s.get("expires"), "token_prefix": d.get("prefix") or "glpat-",
-            "problem": d.get("problem"), "projects": projects, "backup": _backup_public(d)}
+            "problem": problem, "projects": projects, "backup": _backup_public(d)}
 
 
 def status():
@@ -456,8 +517,18 @@ def sync(repos):
                 continue
             p = projects.get(r) or {}
             if all(p.get(role) for role in ROLES):
-                result.setdefault(r, None)
-                continue
+                # a made token revoked or expired in GitLab is made again (#168); can't tell: keep it
+                seen = {role: _token_dead(d, p["project_id"], p[role]["id"], setup) for role in ROLES}
+                gone = [role for role, v in seen.items() if v is True]
+                if not gone:
+                    if p.get("dead") and all(v is False for v in seen.values()):
+                        p.pop("dead", None)
+                        p.pop("error", None)
+                    result.setdefault(r, None)
+                    continue
+                p = {**p, **{role: None for role in gone}}
+                p.pop("dead", None)
+                _forget_lock(r)
             path = _project_path(r)
             try:
                 info = _ok(d, "GET", f"/projects/{enc(path)}", setup, what=f"Finding {path}")
@@ -1024,11 +1095,12 @@ def _iso(ts):
 
 
 def _who(ctx, user):
-    """(author_type, author_association) for a GitLab user: Bot when GitLab says so; MEMBER at Developer or above."""
+    """(author_type, author_association, role) for a GitLab user: Bot when GitLab says so; MEMBER at Developer or
+    above. role names a membership below Developer (Guest, Planner, Reporter), else None (#168)."""
     d, p, tok, _ = ctx
     uid = (user or {}).get("id")
     if not isinstance(uid, int):
-        return "Unknown", "NONE"
+        return "Unknown", "NONE", None
     key = (d.get("url"), p["project_id"], uid)
     hit = _who_cache.get(key)
     if hit and time.time() - hit[0] < USER_TTL:
@@ -1046,7 +1118,8 @@ def _who(ctx, user):
         else:
             level = int(m.get("access_level") or 0) if str(m.get("state") or "active") == "active" else 0
         _who_cache[key] = (time.time(), bot, level)
-    return ("Bot" if bot else "User"), ("MEMBER" if level >= DEVELOPER else "NONE")
+    return (("Bot" if bot else "User"), ("MEMBER" if level >= DEVELOPER else "NONE"),
+            ROLE_NAME.get(level) if 0 < level < DEVELOPER else None)
 
 
 def _state(i):
@@ -1063,12 +1136,12 @@ def _issue_view(ctx, i, who=True):
     body = i.get("description") or ""
     state, reason = _state(i)
     user = i.get("author") or {}
-    a_type, a_assoc = _who(ctx, user) if who else (None, None)
+    a_type, a_assoc, a_role = _who(ctx, user) if who else (None, None, None)
     return {"number": i.get("iid"), "title": (i.get("title") or "")[:300], "body": body[:ISSUE_BODY_MAX],
             "body_truncated": len(body) > ISSUE_BODY_MAX, "url": i.get("web_url"), "state": state, "state_reason": reason,
             "labels": [x if isinstance(x, str) else (x or {}).get("name") for x in i.get("labels") or []],
-            "author": user.get("username"), "author_type": a_type, "author_association": a_assoc, "is_pr": False,
-            "created_at": i.get("created_at"), "milestone": (i.get("milestone") or {}).get("iid"),
+            "author": user.get("username"), "author_type": a_type, "author_association": a_assoc, "author_role": a_role,
+            "is_pr": False, "created_at": i.get("created_at"), "milestone": (i.get("milestone") or {}).get("iid"),
             "sub_issues": 0, "blocked_by_total": 0}
 
 
@@ -1223,10 +1296,10 @@ def _poll_labels(ctx, pid, labels, since_id, since_time):
                     if since_id is None or (eid <= since_id and _ts(e.get("created_at")) < floor):
                         continue
                     view = view or _issue_view(ctx, x)
-                    a_type, a_assoc = _who(ctx, e.get("user"))
+                    a_type, a_assoc, a_role = _who(ctx, e.get("user"))
                     items.append({"key": eid, "label": name, "created_at": e.get("created_at"),
                                   "actor": (e.get("user") or {}).get("username"), "actor_type": a_type,
-                                  "actor_association": a_assoc, "issue": view})
+                                  "actor_association": a_assoc, "actor_role": a_role, "issue": view})
             if len(data) < 100:
                 break
             if page == TRIG_PAGES:
@@ -1390,7 +1463,7 @@ def project_read(repo, milestone=None, label=None, etags=None, full=False):
             is_open = x.get("state") == "opened"
             v = _issue_view(ctx, x, who=is_open)
             i = {k: v[k] for k in ("number", "title", "url", "state", "state_reason", "author", "author_type",
-                                   "author_association", "is_pr")}
+                                   "author_association", "author_role", "is_pr")}
             i.update({"sub_issues": kids.get(x["iid"], 0), "blocked_by_total": 0, "blocked_by": []})
             if is_open:
                 _blockers(ctx, v, known, x.get("description") or "")
@@ -1468,7 +1541,8 @@ def _backup_public(d):
         return None
     t = b.get("token") or {}
     return {"repo": b["repo"], "path": b.get("path"), "url": f"{d.get('url')}/{b.get('path')}", "project_id": b.get("project_id"),
-            "expires": t.get("expires"), "role": ROLE_NAME.get(t.get("access_level")), "bot": t.get("username")}
+            "expires": t.get("expires"), "role": ROLE_NAME.get(t.get("access_level")), "bot": t.get("username"),
+            "error": b.get("error")}
 
 
 def _granted(d, repo):
