@@ -2186,6 +2186,26 @@ class Supervisor:
             return {"ok": False, "error": str(e), "kind": e.kind}
         return {"ok": False, "error": "unknown GitLab request"}
 
+    async def gitlab_triggers(self, op, req):
+        """Triggers on GitLab projects (#158): the same requests and answers as the github_ ones, with the project's
+        turtle token. Read only, except gitlab_issue_update (notes on the issue that started a run)."""
+        repo = req.get("repo")
+        if repo_provider(repo) != "gitlab" or not GITLAB_ID_RE.match(repo):
+            return {"ok": False, "error": "not a GitLab project"}
+        fn = {"gitlab_poll": lambda: btgitlab.poll(repo, req.get("what"), req.get("etag"), req.get("since_id"),
+                                                   req.get("since_time"), req.get("labels")),
+              "gitlab_issue": lambda: btgitlab.issue(repo, req.get("number"), req.get("blockers") is True),
+              "gitlab_label": lambda: btgitlab.label_exists(repo, req.get("label")),
+              "gitlab_project_check": lambda: btgitlab.project_check(repo, req.get("milestone"), req.get("label")),
+              "gitlab_project_read": lambda: btgitlab.project_read(repo, req.get("milestone"), req.get("label"),
+                                                                   req.get("etags"), req.get("full") is True),
+              "gitlab_issue_update": lambda: btgitlab.issue_update(repo, req.get("number"), req.get("comment"),
+                                                                   req.get("close", False), req.get("remove_label"))}[op]
+        try:
+            return {"ok": True, **(await asyncio.to_thread(fn))}
+        except btgitlab.GitLabError as e:
+            return {"ok": True, "status": "error", "error": str(e)}
+
     async def notify(self, req):
         """A desktop notification for the owner (central command asks when no dashboard tab is open).
         Plain text only, bounded, at most one every 5 seconds and 30 an hour."""
@@ -2611,6 +2631,9 @@ class Supervisor:
                 resp = await self.gitlab_control(op, req)
             elif op in ("gitlab_mr", "gitlab_protection", "gitlab_branches_cleanup"):   # the approval gate (#157)
                 resp = await self.gitlab_review(op, req)
+            elif op in ("gitlab_poll", "gitlab_issue", "gitlab_label", "gitlab_project_check", "gitlab_project_read",
+                        "gitlab_issue_update"):   # workflow triggers and project triggers on GitLab (#158)
+                resp = await self.gitlab_triggers(op, req)
             elif op == "gitlab_merge":   # only after the owner pressed Approve in the dashboard (#157)
                 resp = await self.gitlab_merge(req)
             elif op == "gitlab_lock":   # only when the owner pressed Lock main (#157)

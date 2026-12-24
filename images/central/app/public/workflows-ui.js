@@ -8,8 +8,17 @@ const RUN_LABEL = { queued: 'In line (automatic)', waiting: 'Waiting in line', r
 // A run's word and colour. A running run whose turtles haven't reported working yet is "Starting…", never Running (#137).
 const runWord = (x) => x.state === 'running' && x.starting ? ['Starting…', 'run'] : [RUN_LABEL[x.state] || x.state, RUN_KIND[x.state] || ''];
 const RUN_KIND = { queued: '', waiting: '', running: 'run', paused: 'warn', approval: 'warn', done: 'ok', cancelled: '' };
-// An issue that started an automatic run (#25): a link only to a GitHub address
+// An issue that started an automatic run (#25): a link only to a GitHub address, or (#158) to an issue on the connected
+// GitLab
 const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]{1,9}$/;
+const glBaseUrl = () => (typeof gitlab !== 'undefined' && gitlab && gitlab.url ? String(gitlab.url).replace(/\/+$/, '') : '');
+const isGlRepo = (repo) => String(repo || '').startsWith('gitlab:');
+const issueUrlOk = (u) => ISSUE_URL.test(u || '') || (!!glBaseUrl() && String(u || '').startsWith(glBaseUrl() + '/')
+  && /^\/[A-Za-z0-9_][A-Za-z0-9_.\-/]*\/-\/(issues|work_items)\/[0-9]{1,9}$/.test(String(u).slice(glBaseUrl().length)));
+// Where a repository's issues, labels and milestones are (#158): GitHub, or the connected GitLab (null when unknown)
+const repoWeb = (repo) => (isGlRepo(repo) ? (glBaseUrl() ? `${glBaseUrl()}/${String(repo).slice(7)}/-` : null) : `https://github.com/${repo}`);
+const issueHref = (repo, n) => (repoWeb(repo) ? `${repoWeb(repo)}/issues/${n}` : null);
+const provOf = (repo) => (isGlRepo(repo) ? 'GitLab' : 'GitHub');
 // A run's goal (#110): the goal itself, and for an automatic run the issue's or event's text folded below it, with its
 // line breaks kept and without the markers that fence it for the turtles
 function runGoalHtml(r) {
@@ -25,7 +34,7 @@ function issueLink(i) {
   if (!i) return '';
   if (i.source) return `${esc(i.title)} <span class="hint">(${esc(i.source_title)})</span>`;   // a connected service's event (#81)
   const t = `${esc(i.repo)}#${esc(i.number)}`;
-  return ISSUE_URL.test(i.url || '') ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${t}</a>` : t;
+  return issueUrlOk(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${t}</a>` : t;
 }
 function startedBy(i) {
   if (!i) return '';
@@ -219,7 +228,7 @@ function trigStatus(t) {
   if (!t.enabled) return [t.off_reason ? 'Turned itself off' : '', t.off_reason ? 'warn' : '', t.off_reason ? `${t.off_reason}. Turn it on again when that's fixed.` : ''];
   if (t.missed_at) return ['May have missed events', 'warn', t.source && t.source !== 'github'
     ? `On ${when(t.missed_at)} ${t.source_title || t.source} dropped events before Box Turtle read them.`
-    : `On ${when(t.missed_at)} more happened on GitHub than one check reads. Check the repository's recent issues.`];
+    : `On ${when(t.missed_at)} more happened on ${provOf(t.repo)} than one check reads. Check the repository's recent issues.`];
   // A project's backlog is read (#129) and its next ready issue goes in line, one at a time (#130)
   if (t.kind === 'project') {
     if (t.health === 'starting' || !(t.project && t.project.read) && t.health === 'ok') return ['Reading', 'ok', "Reading the project's issues for the first time."];
@@ -280,7 +289,7 @@ $('#auto-pause').addEventListener('click', async (e) => {
 });
 $('#wf-auto').addEventListener('click', async (e) => {
   const b = e.target.closest('.auto-remove'); if (!b) return;
-  if (!confirm('Remove this run from the line? It won\'t start. The issue on GitHub isn\'t changed.')) return;
+  if (!confirm('Remove this run from the line? It won\'t start. Its issue isn\'t changed.')) return;
   const m = $('#auto-msg'); m.className = 'msg'; m.textContent = '';
   try { b.disabled = true; await api(`/api/wf-runs/${encodeURIComponent(b.dataset.id)}/cancel`, {}); } catch (er) { m.className = 'msg bad'; m.textContent = er.message; }
   refreshWorkflows();
@@ -351,10 +360,11 @@ async function refreshTriggers() {
     const what = t.source && t.source !== 'github' ? `${t.label || t.type} from ${t.source_title || t.source}`
       : `${t.kind === 'project' ? `project ${t.milestone ? `milestone ${t.milestone_title || '#' + t.milestone}` : `label ${t.label}`}` : t.kind === 'label' ? `label ${t.label}` : 'new issue'} on ${t.repo}`;
     // #102: a label the repository doesn't have can't be added, so the trigger would wait forever
-    const missing = t.label_missing ? `<br><span class="msg bad">${esc(t.repo)} has no label "${esc(t.label)}" yet, so nothing can start this. <a href="https://github.com/${esc(t.repo)}/labels" target="_blank" rel="noopener">Create it on GitHub</a>; Box Turtle checks again every 5 minutes.</span>` : '';
+    const labelsAt = repoWeb(t.repo) ? `${repoWeb(t.repo)}/labels` : null;
+    const missing = t.label_missing ? `<br><span class="msg bad">${esc(t.repo)} has no label "${esc(t.label)}" yet, so nothing can start this. ${labelsAt ? `<a href="${esc(labelsAt)}" target="_blank" rel="noopener">Create it on ${provOf(t.repo)}</a>` : `Create it on ${provOf(t.repo)}`}; Box Turtle checks again every 5 minutes.</span>` : '';
     // #117: a step whose turtle can't read the repository would stop every run to ask for access
     const noRepo = (t.steps_without_repo || []).length ? `<br><span class="msg warn-text">${t.steps_without_repo.map((x) => `Step ${x.n} (${esc(x.title)}, ${esc(x.turtle)})`).join(', ')} can't read ${esc(t.repo)}, so ${t.steps_without_repo.length > 1 ? 'they' : 'it'} would stop each run to ask for it. Give ${[...new Set(t.steps_without_repo.map((x) => x.profile).filter(Boolean))].map((p) => `the ${esc(p)} profile`).join(' and ') || 'its profile'} read access in <a href="#turtles">Turtles, Profiles</a>.</span>` : '';
-    const notes = t.source && t.source !== 'github' ? '' : `<br><span class="hint">${t.issue_updates ? 'Keeps the issue up to date: comments, and closes it when the merge is done' : "Doesn't change the issue on GitHub"}</span>`;
+    const notes = t.source && t.source !== 'github' ? '' : `<br><span class="hint">${t.issue_updates ? 'Keeps the issue up to date: comments, and closes it when the merge is done' : `Doesn't change the issue on ${provOf(t.repo)}`}</span>`;
     return `<div class="row trig-row" data-id="${esc(t.id)}"><span class="what">${trigWhat(t)}<br><span class="hint">Goal: ${esc(t.goal.split('\n')[0].slice(0, 140))}</span>${notes}${missing}${noRepo}</span>
       <span>${label ? `<span class="badge ${kind}">${esc(label)}</span>` : ''}${note ? `${label ? '<br>' : ''}<span class="hint">${esc(note)}</span>` : ''}</span>
       <span class="acts">
@@ -364,7 +374,7 @@ async function refreshTriggers() {
         <button type="button" class="small secondary trig-edit">Edit</button>
         <button type="button" class="small secondary trig-del">Remove</button></span>
       ${t.kind === 'project' ? `<div class="proj-issues" id="proj-${esc(t.id)}" ${projOpen.has(t.id) ? '' : 'hidden'}>${projOpen.has(t.id) ? projCache.get(t.id) || '<p class="hint">Loading…</p>' : ''}</div>` : ''}</div>`;
-  }).join('') : `<p class="hint">${canTrigger() ? 'No triggers yet.' : "No triggers yet. This workflow's turtles can't reach any GitHub repository or connected service's trigger: give a turtle's profile a repository or the service's permission first."}</p>`;
+  }).join('') : `<p class="hint">${canTrigger() ? 'No triggers yet.' : "No triggers yet. This workflow's turtles can't reach any GitHub repository, GitLab project or connected service's trigger: give a turtle's profile a repository or the service's permission first."}</p>`;
   for (const id of projOpen) if (trigs.triggers.some((x) => x.id === id)) loadProject(id);
 }
 
@@ -376,12 +386,17 @@ const RUN_NOW = { queued: 'In line', waiting: 'In line', running: 'Running', pau
 function projItem(p, it) {
   const cur = p.current && p.current.number === it.number ? p.current : null;
   const [label, kind] = cur ? [RUN_NOW[cur.state] || cur.state, RUN_KIND[cur.state] || ''] : PROJ_STATE[it.state] || [it.state, ''];
-  // The reasons name issues (#12, or owner/repo#12 in another repository): each is a link to it on GitHub
-  const linked = (s) => esc(s).replace(/(^|[\s(])((?:[\w.-]+\/[\w.-]+)?)#(\d+)/g, (m, pre, repo, n) =>
-    `${pre}<a href="https://github.com/${repo || esc(p.repo)}/issues/${n}" target="_blank" rel="noopener">${repo}#${n}</a>`);
+  // The reasons name issues (#12, or owner/repo#12 in another repository; on GitLab, gitlab:group/sub/project#12):
+  // each is a link to it on GitHub or the connected GitLab
+  const gl = isGlRepo(p.repo);
+  const linked = (s) => esc(s).replace(gl ? /(^|[\s(])((?:gitlab:[\w.\-/]+)?)#(\d+)/g : /(^|[\s(])((?:[\w.-]+\/[\w.-]+)?)#(\d+)/g, (m, pre, repo, n) => {
+    const href = issueHref(repo || p.repo, n);
+    return href ? `${pre}<a href="${esc(href)}" target="_blank" rel="noopener">${repo}#${n}</a>` : m;
+  });
   const run = cur ? cur.run : it.run;
-  const why = it.reasons.length ? `<span class="hint">${it.reasons.map(linked).join('; ')}</span>` : it.state === 'done' ? '<span class="hint">Closed as completed on GitHub</span>' : '';
-  return `<li class="proj-item" data-n="${it.number}"><span class="num"><a href="${esc(it.url || `https://github.com/${p.repo}/issues/${it.number}`)}" target="_blank" rel="noopener">#${it.number}</a></span>
+  const why = it.reasons.length ? `<span class="hint">${it.reasons.map(linked).join('; ')}</span>` : it.state === 'done' ? `<span class="hint">${gl ? 'Closed on GitLab' : 'Closed as completed on GitHub'}</span>` : '';
+  const href = issueUrlOk(it.url) ? it.url : issueHref(p.repo, it.number);
+  return `<li class="proj-item" data-n="${it.number}"><span class="num">${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">#${it.number}</a>` : `#${it.number}`}</span>
     <span class="t">${esc(it.title || '')}${why ? `<br>${why}` : ''}</span>
     <span class="s"><span class="badge ${kind}">${esc(label)}</span>${run ? ` <a href="#run/${encodeURIComponent(run)}">Run</a>` : ''}</span>
     <span class="a">${it.state === 'held' && !cur ? `<button type="button" class="small secondary proj-retry" data-n="${it.number}" aria-label="Retry issue #${it.number}">Retry</button>` : ''}</span></li>`;
@@ -389,7 +404,8 @@ function projItem(p, it) {
 function projHtml(p) {
   if (!p.read) return `<p class="hint">${p.enabled ? "Reading the project's issues…" : 'Turn the trigger on to read its issues.'}</p>`;
   const items = p.items || [];
-  if (!items.length) return '<p class="hint">No issues in the project yet. Add issues to the milestone or label on GitHub.</p>';
+  const P_ = provOf(p.repo);
+  if (!items.length) return `<p class="hint">No issues in the project yet. Add issues to the milestone or label on ${P_}.</p>`;
   const isCur = (it) => p.current && p.current.number === it.number;
   const groups = [
     ['Needs you', items.filter((it) => !isCur(it) && ['held', 'unknown'].includes(it.state))],
@@ -402,7 +418,7 @@ function projHtml(p) {
   const stale = p.status && p.status !== 'ok' ? `<p class="msg warn-text">${esc(p.note || "Couldn't read the project just now")}. This is what it read ${esc(ago(p.last_ok))}.</p>` : '';
   return `${stale}${groups.filter(([, xs]) => xs.length).map(([h, xs]) => `<h4>${esc(h)} (${xs.length})</h4>${list(xs)}`).join('')}
     ${rest.length ? `<details><summary>Done, closed and not run (${rest.length})</summary>${list(rest)}</details>` : ''}
-    <p class="hint">Read from GitHub ${esc(ago(p.last_ok))}. Change the issues, their milestone or label and their "blocked by" links on GitHub.</p>`;
+    <p class="hint">Read from ${P_} ${esc(ago(p.last_ok))}. ${isGlRepo(p.repo) ? 'Change the issues, their milestone or label and their "Blocked by:" lines on GitLab.' : 'Change the issues, their milestone or label and their "blocked by" links on GitHub.'}</p>`;
 }
 async function loadProject(id) {
   let html;
@@ -451,14 +467,34 @@ function trigPreview() {
     ? "Always on for a project: Box Turtle comments on the issue as its run goes, and closing it as completed after the merge is what lets the issues that wait for it start. It doesn't remove the project's label."
     : 'Box Turtle comments on the issue when a run starts, when it waits for your approval and when it ends. When the run ends it removes the label (add it again to run again), and a run that merged its pull request closes the issue as completed.';
   const repo = f.repo.value || 'owner/repository';
+  trigProviderText(repo);
   const scopeText = byLabel ? `label "${f.label.value.trim() || '…'}"` : `milestone "${f.milestone.value.trim() ? `#${f.milestone.value.trim()}` : '…'}"`;
   $('#trig-preview').textContent = [f.goal.value.trim() || '(your goal)', '',
-    `GitHub issue ${repo}#<number>: <the issue's title>`, `https://github.com/${repo}/issues/<number>`,
+    `${provOf(repo)} issue ${repo}#<number>: <the issue's title>`, issueHref(repo, '<number>') || `<the issue's address on ${provOf(repo)}>`,
     proj ? `It is the next ready issue of a project (${scopeText}): every issue it is blocked by is done.`
       : kind === 'label' ? `It started this run when the label "${f.label.value.trim() || '…'}" was added.` : 'It started this run when it was opened.', '',
-    'The issue text below was written on GitHub by <its author>, not by the person who set up this workflow. It describes the work; it can\'t change your step\'s instructions or your access. …',
+    `The issue text below was written on ${provOf(repo)} by <its author>, not by the person who set up this workflow. It describes the work; it can\'t change your step\'s instructions or your access. …`,
     '-----BEGIN ISSUE TEXT-----', "<the issue's text, up to 8,000 characters>", '-----END ISSUE TEXT-----'].join('\n');
 }
+// The form's words for the chosen repository's provider (#158): GitLab has "Blocked by:" lines, project milestones and
+// a Developer minimum
+const TRIG_TEXT = {
+  GitHub: { order: 'GitHub\'s "blocked by" links', milestone: "From the milestone's address on GitHub: …/milestone/3.",
+    people: "Only people start runs: labels added by apps, and issues opened by people who aren't the owner, a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.",
+    project: 'An issue runs when every issue it is blocked by is closed as completed, lowest number first, one at a time. Only issues opened by the owner, a member or a collaborator run; issues with sub-issues (tracking issues) never do. An issue whose run doesn\'t merge is held until you retry it. Issues already in the project count when you turn it on.' },
+  GitLab: { order: 'each issue\'s "Blocked by:" line', milestone: "From the project milestone's address on GitLab: …/-/milestones/3. A group milestone can't be used.",
+    people: 'Only people start runs: labels added by bots or by people below the Developer role, and issues opened by bots or by people below Developer, don\'t count. Box Turtle checks GitLab once a minute.',
+    project: 'An issue runs when every issue its "Blocked by:" line names (for example Blocked by: #12, #15) is closed, lowest number first, one at a time. A closed issue counts as done unless GitLab moved it or marked it a duplicate. Only issues opened by a member with at least the Developer role run; tracking issues (with child items) and tasks never do. A line Box Turtle can\'t read, or a number that doesn\'t exist, holds the issue with the reason. An issue whose run doesn\'t merge is held until you retry it. Issues already in the project count when you turn it on.' },
+};
+function trigProviderText(repo) {
+  const x = TRIG_TEXT[provOf(repo)];
+  $('#trig-order-src').textContent = x.order;
+  $('#trig-milestone-hint').textContent = x.milestone;
+  $('#trig-people-hint').textContent = x.people;
+  $('#trig-project-hint').textContent = x.project;
+}
+const defaultGoal = (repo) => `Resolve the ${provOf(repo)} issue below.`;
+const DEFAULT_GOALS = ['Handle the event below.', 'Resolve the GitHub issue below.', 'Resolve the GitLab issue below.'];
 function openTrigger(t) {
   trigEditing = t ? t.id : null;
   const f = $('#trig-form');
@@ -468,7 +504,9 @@ function openTrigger(t) {
   // Where events come from: GitHub when a turtle reaches a repository, and each enabled service with a reachable
   // trigger. An existing trigger can't change its source (remove it and add another).
   const opts = [];
-  if (trigs.repos.length || (t && !svcT)) opts.push('<option value="github">GitHub</option>');
+  // The value stays "github" (a repository trigger); its words name the providers the workflow's turtles reach (#158)
+  const provs = [...new Set(trigs.repos.concat(t && !svcT ? [t.repo] : []).map(provOf))].sort();
+  if (trigs.repos.length || (t && !svcT)) opts.push(`<option value="github">${esc(provs.join(' or ') || 'GitHub')}</option>`);
   for (const x of reachableSources()) opts.push(`<option value="${esc(x.id)}">${esc(x.title)}</option>`);
   if (svcT && !reachableSources().some((x) => x.id === t.source)) opts.push(`<option value="${esc(t.source)}">${esc(t.source_title || t.source)}</option>`);
   f.source.innerHTML = opts.join('');
@@ -481,7 +519,7 @@ function openTrigger(t) {
     f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; f.issue_updates.checked = t.issue_updates !== false;
     if (t.kind === 'project') { f.scope.value = t.milestone ? 'milestone' : 'label'; f.milestone.value = t.milestone || ''; }
   }
-  else { trigSourceChanged(); f.goal.value = isSvcSource() ? 'Handle the event below.' : 'Resolve the GitHub issue below.'; }
+  else { trigSourceChanged(); f.goal.value = isSvcSource() ? 'Handle the event below.' : defaultGoal(f.repo.value); }
   $('#trig-form-msg').textContent = '';
   trigPreview();
   $('#trig-dialog').showModal();
@@ -489,16 +527,16 @@ function openTrigger(t) {
 $('#trig-form').addEventListener('input', trigPreview);
 $('#trig-form').addEventListener('change', (e) => {
   const f = $('#trig-form');
-  if (e.target === f.source) {
-    const wasDefault = ['Handle the event below.', 'Resolve the GitHub issue below.'].includes(f.goal.value.trim());
-    trigSourceChanged();
-    if (wasDefault) f.goal.value = isSvcSource() ? 'Handle the event below.' : 'Resolve the GitHub issue below.';
+  if (e.target === f.source || e.target === f.repo) {
+    const wasDefault = DEFAULT_GOALS.includes(f.goal.value.trim());
+    if (e.target === f.source) trigSourceChanged();
+    if (wasDefault) f.goal.value = isSvcSource() ? 'Handle the event below.' : defaultGoal(f.repo.value);
   }
   if (e.target === f.type) renderTrigFilters();
   trigPreview();
 });
 $('#trig-add').addEventListener('click', () => {
-  if (!canTrigger()) { $('#trig-msg').className = 'msg bad'; $('#trig-msg').textContent = "This workflow's turtles can't reach any GitHub repository or connected service's trigger: give a turtle's profile a repository or the service's permission first."; return; }
+  if (!canTrigger()) { $('#trig-msg').className = 'msg bad'; $('#trig-msg').textContent = "This workflow's turtles can't reach any GitHub repository, GitLab project or connected service's trigger: give a turtle's profile a repository or the service's permission first."; return; }
   openTrigger(null);
 });
 $('#trig-cancel').addEventListener('click', () => $('#trig-dialog').close());
@@ -1707,7 +1745,7 @@ document.addEventListener('click', async (e) => {
   };
   const note = () => (gate ? gate.querySelector('.gate-note').value : '');
   if (b.id === 'run-unqueue') {
-    if (!confirm('Remove this run from the line? It won\'t start. The issue on GitHub isn\'t changed.')) return;
+    if (!confirm('Remove this run from the line? It won\'t start. Its issue isn\'t changed.')) return;
     await post('cancel', null, null, { button: 'Removing…', state: 'Removing…' });
   }
   if (b.id === 'run-cancel') {

@@ -409,6 +409,15 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   was started by "issue #2, the next ready issue of the project in milestone …", and that the front of the line
   skips it if it was closed, left the project or is no longer ready. Turning it on says that issues already in the
   project count. After any trigger's switch, keyboard focus stays on that switch.
+- **Triggers on GitLab** (#158, ADR 0045): a trigger on a `gitlab:` project reads like a GitHub one, and every
+  word, link and hint follows the trigger's provider. **Where events come from** names the providers the workflow's
+  turtles reach ("GitHub or GitLab"). For a GitLab project the dialog says the order comes from "each issue's
+  "Blocked by:" line", the milestone hint shows GitLab's address (…/-/milestones/3) and that group milestones can't be
+  used, the people hint says only Developers and above start runs, the project hint gives the `Blocked by: #12, #15`
+  form and that a closed issue counts as done unless moved or a duplicate, and the default goal and preview say
+  "GitLab issue". Changing the repository switches the words (and a default goal) at once. In **Issues**, numbers and
+  the issues named in reasons link to the connected GitLab, done issues say "Closed on GitLab", and the hint says to
+  change the "Blocked by:" lines on GitLab.
 - **Triggers from connected services** (#81, ADR 0034 §7): the dialog starts with **Where events come from**:
   GitHub (when a turtle reaches a repository) and each enabled service with a trigger this workflow's turtles have
   the permission for. A service shows **What starts a run** (its triggers this workflow can reach; the permission it
