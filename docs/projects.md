@@ -95,3 +95,30 @@ build, test**), or say in each issue which parts it doesn't touch so you can ans
 - Restarting Box Turtle loses nothing: it picks up where the issues and runs are.
 
 See [troubleshooting](troubleshooting.md) for "nothing starts" and the other states.
+
+## On GitLab
+
+Triggers and projects work the same way on a GitLab project (`gitlab:group/project`) once GitLab is connected
+(**Connections** → **GitLab**) and a profile that uses the project is approved. What differs:
+
+- **The order comes from a line in each issue's description**, because GitLab Free has no "blocked by" links:
+
+  ```
+  Blocked by: #12, #15
+  ```
+
+  Each reference is `#12` (this project) or `group/sub/project#12` (another project's issue, which Box Turtle doesn't
+  read, so it keeps the issue waiting). Case doesn't matter, and several such lines add up. Anything else on the line,
+  such as "Blocked by: #12 and the API work", holds the issue as **Can't tell**, with the reason: Box Turtle never
+  guesses. A number that doesn't exist blocks the issue ("#77 doesn't exist"). At most 50 references.
+- **A closed issue counts as done.** GitLab's Community Edition doesn't record why an issue was closed, so any close
+  releases what waits for it, except an issue GitLab moved to another project or marked a duplicate: those keep
+  waiting, with the reason. To stop a dependent from starting, leave its blocker open or edit its `Blocked by:` line.
+- **Who counts:** issues opened by a member with at least the **Developer** role (inherited group memberships count);
+  for a label trigger, the person who added the label must be a Developer or above. Bots never start a run,
+  Box Turtle's own tokens included. Reporters and Guests can open issues and add labels, but they don't start runs.
+- **Tracking issues and tasks never run:** an issue with child items is a tracking issue, and tasks are left out.
+- **The milestone's number** is the one in its address (…/-/milestones/3). Only a project milestone can be used, not a
+  group milestone; a label works across both.
+- The notes on the issue are written by the project's turtle token (a bot in GitLab), and a merge request whose
+  description says `Closes #12` closes the issue on merge, as Box Turtle would.

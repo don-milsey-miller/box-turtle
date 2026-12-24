@@ -158,9 +158,9 @@ def _tls_error(e, host):
     return GitLabError(f"can't reach GitLab at {host} ({type(e).__name__}: {e})", "unreachable")
 
 
-def request(conf, method, path, token, body=None, query=None):
+def request(conf, method, path, token, body=None, query=None, headers=None):
     """One API call. path is under /api/v4 (or /api/graphql). Returns (status, parsed JSON or None, headers).
-    Never follows a redirect."""
+    Never follows a redirect. query: a dict or a list of pairs (for repeated keys such as iids[])."""
     host, port, root, addr = _target(conf)
     p = root + (path if path.startswith("/api/") else "/api/v4" + path)
     if query:
@@ -179,6 +179,9 @@ def request(conf, method, path, token, body=None, query=None):
                 "Host": f"{host}:{port}" if port != 443 else host}
         if data is not None:
             hdrs["Content-Type"] = "application/json"
+        for k, v in (headers or {}).items():
+            if k.lower() == "if-none-match" and isinstance(v, str) and v and not CONTROL.search(v):
+                hdrs["If-None-Match"] = v
         c.request(method, p, body=data, headers=hdrs)
         r = c.getresponse()
         raw = r.read()
@@ -886,6 +889,526 @@ def branches_cleanup(repo, merged_sha, branches):
         else:
             out["kept"].append({"branch": br, "why": f"GitLab refused ({st})"})
     return out
+
+
+# ---------- triggers and project triggers (#158) ----------
+# Read with the project's turtle token (Developer), as a turtle could read; notes on an issue are written with it too.
+# The answers have the same shape as bt-github.py's, so central command's rules are the same for both providers:
+# author_type "Bot"/"User" (GET /users/:id bot), author_association "MEMBER" for Developer or above (inherited
+# memberships included) or "NONE", state "open"/"closed", state_reason "completed" (GitLab CE records no reason: a
+# closed issue counts as done, owner's decision) or "moved"/"duplicate". Dependencies come from "Blocked by:" lines.
+TRIG_PAGES = 10            # past this many pages without reaching the cursor, report "may have missed events"
+TRIG_OVERLAP_S = 300       # also return what is up to 5 minutes older than the cursor (central skips what it has seen)
+ISSUE_BODY_MAX = 8000
+ISSUE_NOTE_MAX = 6000
+BLOCKERS_MAX = 50
+USER_TTL = 300
+LABEL_RE = re.compile(r"^[^\x00-\x1f\x7f,]{1,50}$")
+BLOCKED_RE = re.compile(r"^[ \t]*blocked by[ \t]*:(.*)$", re.I | re.M)
+REF_RE = re.compile(r"^(?:(?P<path>[A-Za-z0-9_][A-Za-z0-9_.\-/]{0,254}[A-Za-z0-9_])?)#(?P<n>[0-9]{1,9})$")
+_who_cache = {}            # (url, project id, user id) -> (at, bot, level)
+
+
+def parse_blocked_by(text, path):
+    """The issues a description's "Blocked by:" lines name: ([(project path, iid)], error or None). A reference is #12
+    (this project) or group/sub/project#12. Anything else on such a line is an error: Box Turtle never guesses."""
+    refs = []
+    for m in BLOCKED_RE.finditer(text or ""):
+        line = m.group(1).strip()
+        if not line:
+            continue
+        for part in line.split(","):
+            x = part.strip()
+            rm = REF_RE.match(x)
+            if not rm:
+                return refs, f"can't read the Blocked by line: {x[:60]!r} isn't a reference like #12 or group/project#12"
+            p = rm.group("path") or path
+            n = int(rm.group("n"))
+            if n < 1:
+                return refs, f"can't read the Blocked by line: {x!r} isn't an issue number"
+            if (p.lower(), n) not in {(a.lower(), b) for a, b in refs}:
+                refs.append((p, n))
+            if len(refs) > BLOCKERS_MAX:
+                return refs, f"the Blocked by lines name more than {BLOCKERS_MAX} issues"
+    return refs, None
+
+
+def _trig_project(repo):
+    """(conf, project entry, turtle token, path) or a failure answer for central command."""
+    try:
+        d, p, tok = _project(repo, "turtle")
+    except GitLabError as e:
+        return None, {"status": "auth", "error": str(e)}
+    return (d, p, tok, _project_path(repo)), None
+
+
+def _trig_failure(st, j, h, path):
+    """A plain answer: auth (the person must act), rate (wait until reset_at), error (retry later)."""
+    h = h or {}
+    if st == 429 or h.get("ratelimit-remaining") == "0":
+        try:
+            reset = int(h.get("ratelimit-reset") or 0) or int(time.time()) + int(h.get("retry-after") or 60)
+        except ValueError:
+            reset = int(time.time()) + 60
+        return {"status": "rate", "reset_at": reset, "error": "GitLab's rate limit was reached"}
+    if st in (401, 403, 404):
+        return {"status": "auth", "error": f"GitLab refused access to {path} ({st}). Box Turtle reads it with its turtle token: "
+                                           "approve a profile that uses it, or check Connections → GitLab"}
+    if 300 <= st < 400:
+        return {"status": "error", "error": f"GitLab answered with a redirect ({st})"}
+    return {"status": "error", "error": f"GitLab answered {st}"}
+
+
+def _err(e):
+    return {"status": "auth" if e.kind in ("not_connected", "no_tokens", "auth") else "error", "error": str(e)}
+
+
+class _Fail(Exception):
+    def __init__(self, answer):
+        super().__init__(answer.get("error"))
+        self.answer = answer
+
+
+def _get(ctx, path, query=None, etag=None):
+    d, _p, tok, ppath = ctx
+    st, j, h = request(d, "GET", path, tok, query=query, headers={"if-none-match": etag} if etag else None)
+    if st == 304:
+        return 304, None, h
+    if st != 200:
+        raise _Fail(_trig_failure(st, j, h, ppath))
+    return st, j, h
+
+
+def _ts(s):
+    try:
+        return int(datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp())
+    except (TypeError, ValueError):
+        return 0
+
+
+def _iso(ts):
+    return datetime.datetime.fromtimestamp(max(int(ts), 0), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _who(ctx, user):
+    """(author_type, author_association) for a GitLab user: Bot when GitLab says so; MEMBER at Developer or above."""
+    d, p, tok, _ = ctx
+    uid = (user or {}).get("id")
+    if not isinstance(uid, int):
+        return "Unknown", "NONE"
+    key = (d.get("url"), p["project_id"], uid)
+    hit = _who_cache.get(key)
+    if hit and time.time() - hit[0] < USER_TTL:
+        bot, level = hit[1], hit[2]
+    else:
+        st, u, h = request(d, "GET", f"/users/{uid}", tok)
+        if st != 200 or not isinstance(u, dict):
+            raise _Fail(_trig_failure(st, u, h, f"user {uid}"))
+        bot = bool(u.get("bot"))
+        st, m, h = request(d, "GET", f"/projects/{p['project_id']}/members/all/{uid}", tok)
+        if st == 404:
+            level = 0
+        elif st != 200 or not isinstance(m, dict):
+            raise _Fail(_trig_failure(st, m, h, "the project's members"))
+        else:
+            level = int(m.get("access_level") or 0) if str(m.get("state") or "active") == "active" else 0
+        _who_cache[key] = (time.time(), bot, level)
+    return ("Bot" if bot else "User"), ("MEMBER" if level >= DEVELOPER else "NONE")
+
+
+def _state(i):
+    if i.get("state") == "opened":
+        return "open", None
+    if i.get("moved_to_id"):
+        return "closed", "moved"
+    if (i.get("_links") or {}).get("closed_as_duplicate_of") or i.get("duplicated_to_id"):
+        return "closed", "duplicate"
+    return "closed", "completed"
+
+
+def _issue_view(ctx, i, who=True):
+    body = i.get("description") or ""
+    state, reason = _state(i)
+    user = i.get("author") or {}
+    a_type, a_assoc = _who(ctx, user) if who else (None, None)
+    return {"number": i.get("iid"), "title": (i.get("title") or "")[:300], "body": body[:ISSUE_BODY_MAX],
+            "body_truncated": len(body) > ISSUE_BODY_MAX, "url": i.get("web_url"), "state": state, "state_reason": reason,
+            "labels": [x if isinstance(x, str) else (x or {}).get("name") for x in i.get("labels") or []],
+            "author": user.get("username"), "author_type": a_type, "author_association": a_assoc, "is_pr": False,
+            "created_at": i.get("created_at"), "milestone": (i.get("milestone") or {}).get("iid"),
+            "sub_issues": 0, "blocked_by_total": 0}
+
+
+def _children(ctx, iids):
+    """{iid: number of child work items} for a project's issues (a tracking issue has children). GraphQL only."""
+    d, _p, tok, path = ctx
+    out = {}
+    iids = sorted({int(x) for x in iids})
+    q = ("query($p: ID!, $i: [String!]) { project(fullPath: $p) { workItems(iids: $i, first: 100) { nodes { iid "
+         "widgets { ... on WorkItemWidgetHierarchy { hasChildren children { count } } } } } } }")
+    for k in range(0, len(iids), 100):
+        part = iids[k:k + 100]
+        st, j, h = request(d, "POST", "/api/graphql", tok, {"query": q, "variables": {"p": path, "i": [str(x) for x in part]}})
+        if st != 200 or not isinstance(j, dict) or j.get("errors") or not ((j.get("data") or {}).get("project")):
+            if st != 200:
+                raise _Fail(_trig_failure(st, j, h, path))
+            raise _Fail({"status": "error", "error": "GitLab couldn't say which issues have child items (GraphQL)"})
+        for n in ((j["data"]["project"].get("workItems") or {}).get("nodes") or []):
+            for w in n.get("widgets") or []:
+                if isinstance(w, dict) and "hasChildren" in w:
+                    c = ((w.get("children") or {}).get("count"))
+                    out[int(n["iid"])] = int(c) if isinstance(c, int) else (1 if w.get("hasChildren") else 0)
+    return out
+
+
+def _blockers(ctx, view, known, text):
+    """Fill blocked_by (each with repo, number, state, state_reason) from the issue's Blocked by lines, or
+    blocked_by_error. known: {iid: issue view} already read; issues of this project are read when not known."""
+    d, p, tok, path = ctx
+    refs, err = parse_blocked_by(text, path)
+    view["blocked_by_total"] = len(refs)
+    if err:
+        view["blocked_by"], view["blocked_by_error"] = None, err
+        return
+    out = []
+    for rp, n in refs:
+        b = {"repo": PREFIX + rp, "number": n, "state": None, "state_reason": None}
+        if rp.lower() == path.lower():
+            v = known.get(n)
+            if v is None:
+                st, j, h = request(d, "GET", f"/projects/{p['project_id']}/issues/{n}", tok)
+                if st == 404:
+                    v = {"state": "missing", "state_reason": None}
+                elif st != 200 or not isinstance(j, dict):
+                    f = _trig_failure(st, j, h, path)
+                    if f["status"] == "rate":
+                        raise _Fail(f)
+                    view["blocked_by"], view["blocked_by_error"] = None, f"couldn't read #{n}: {f['error']}"
+                    return
+                else:
+                    s_, r_ = _state(j)
+                    v = {"state": s_, "state_reason": r_}
+                known[n] = v
+            b["state"], b["state_reason"] = v.get("state"), v.get("state_reason")
+        out.append(b)
+    view["blocked_by"] = out
+
+
+def poll(repo, what, etag=None, since_id=None, since_time=None, labels=None):
+    """What changed in a project since the cursor, for workflow triggers (bt-github.poll's answer).
+    what "issues": new issues (tasks excluded), key = iid. what "labels": label-added events for the given labels,
+    key = the event id (global, increasing); GitLab has no project-wide list of them, so the issues that have one of the
+    labels and changed since the cursor are read, then each one's label events. since_id None: only the baseline."""
+    if what not in ("issues", "labels"):
+        return {"status": "error", "error": "what must be labels or issues"}
+    if not (etag is None or (isinstance(etag, str) and len(etag) < 200)) or not all(
+            v is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 0) for v in (since_id, since_time)):
+        return {"status": "error", "error": "bad cursor"}
+    if what == "labels" and (not isinstance(labels, list) or not 0 < len(labels) <= 20
+                             or not all(isinstance(x, str) and LABEL_RE.match(x) for x in labels)):
+        return {"status": "error", "error": "labels: 1 to 20 label names"}
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    pid = ctx[1]["project_id"]
+    try:
+        if what == "issues":
+            return _poll_issues(ctx, pid, etag, since_id, since_time)
+        return _poll_labels(ctx, pid, labels, since_id, since_time)
+    except _Fail as e:
+        return e.answer
+    except GitLabError as e:
+        return _err(e)
+
+
+def _poll_issues(ctx, pid, etag, since_id, since_time):
+    items, top, top_time, new_etag, complete = [], None, None, None, False
+    floor = (since_time or 0) - TRIG_OVERLAP_S
+    for page in range(1, TRIG_PAGES + 1):
+        st, data, h = _get(ctx, f"/projects/{pid}/issues", {"issue_type": "issue", "order_by": "created_at", "sort": "desc",
+                                                            "per_page": 100, "page": page}, etag if page == 1 else None)
+        if st == 304:
+            return {"status": "unchanged", "etag": etag}
+        if not isinstance(data, list):
+            return {"status": "error", "error": "GitLab's issue list wasn't a list"}
+        if page == 1:
+            new_etag = h.get("etag")
+            if data:
+                top, top_time = data[0].get("iid"), _ts(data[0].get("created_at"))
+        if since_id is None:
+            complete = True
+            break
+        for x in data:
+            key = x.get("iid")
+            if not isinstance(key, int):
+                continue
+            if key <= since_id and _ts(x.get("created_at")) < floor:
+                complete = True
+                break
+            items.append({"key": key, "issue": _issue_view(ctx, x)})
+        if complete or len(data) < 100:
+            complete = True
+            break
+    return {"status": "ok", "etag": new_etag, "top": top if top is not None else since_id, "top_time": top_time,
+            "items": items, "complete": complete}
+
+
+def _label_events(ctx, pid, iid):
+    out = []
+    for page in range(1, TRIG_PAGES + 1):
+        _st, ev, _h = _get(ctx, f"/projects/{pid}/issues/{iid}/resource_label_events", {"per_page": 100, "page": page})
+        ev = ev if isinstance(ev, list) else []
+        out += [e for e in ev if isinstance(e, dict)]
+        if len(ev) < 100:
+            break
+    return out
+
+
+def _poll_labels(ctx, pid, labels, since_id, since_time):
+    now = int(time.time())
+    want = {x.lower() for x in labels}
+    floor = (since_time or 0) - TRIG_OVERLAP_S
+    items, top, complete, seen = [], since_id or 0, True, set()
+    for lab in labels:
+        q = {"issue_type": "issue", "labels": lab, "order_by": "updated_at", "sort": "desc", "per_page": 100}
+        if since_id is not None:
+            q["updated_after"] = _iso(floor)
+        for page in range(1, TRIG_PAGES + 1):
+            _st, data, _h = _get(ctx, f"/projects/{pid}/issues", {**q, "page": page})
+            data = data if isinstance(data, list) else []
+            for x in data:
+                iid = x.get("iid")
+                if not isinstance(iid, int) or iid in seen:
+                    continue
+                seen.add(iid)
+                view = None
+                for e in _label_events(ctx, pid, iid):
+                    eid, name = e.get("id"), ((e.get("label") or {}).get("name") or "")
+                    if not isinstance(eid, int) or e.get("action") != "add" or name.lower() not in want:
+                        continue
+                    top = max(top, eid)
+                    if since_id is None or (eid <= since_id and _ts(e.get("created_at")) < floor):
+                        continue
+                    view = view or _issue_view(ctx, x)
+                    a_type, a_assoc = _who(ctx, e.get("user"))
+                    items.append({"key": eid, "label": name, "created_at": e.get("created_at"),
+                                  "actor": (e.get("user") or {}).get("username"), "actor_type": a_type,
+                                  "actor_association": a_assoc, "issue": view})
+            if len(data) < 100:
+                break
+            if page == TRIG_PAGES:
+                complete = False
+    items.sort(key=lambda x: -x["key"])   # newest first, as GitHub's list
+    return {"status": "ok", "etag": None, "top": top, "top_time": now, "items": items, "complete": complete}
+
+
+def issue(repo, number, blockers=False):
+    """One issue as it is now (the check when an automatic run reaches the front of the line). blockers: also its
+    Blocked by issues and whether it has child items (a project's issue). Returns {status: ok|gone|auth|rate|error, issue}."""
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        return {"status": "error", "error": "bad issue number"}
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    d, p, tok, path = ctx
+    try:
+        st, j, h = request(d, "GET", f"/projects/{p['project_id']}/issues/{number}", tok)
+        if st == 404:
+            return {"status": "gone"}
+        if st != 200 or not isinstance(j, dict):
+            return _trig_failure(st, j, h, path)
+        view = _issue_view(ctx, j)
+        if j.get("issue_type") not in (None, "issue"):
+            view["is_pr"] = True   # a task or another work item type: never a run (central skips it like a pull request)
+        if blockers:
+            view["sub_issues"] = _children(ctx, [number]).get(number, 0)
+            _blockers(ctx, view, {}, j.get("description") or "")
+        return {"status": "ok", "issue": view}
+    except _Fail as e:
+        return e.answer
+    except GitLabError as e:
+        return _err(e)
+
+
+def label_exists(repo, label):
+    """Whether a label exists for a project (its own or its groups'). Returns {status: ok|auth|rate|error, exists}."""
+    if not isinstance(label, str) or not LABEL_RE.match(label):
+        return {"status": "error", "error": "bad label"}
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    d, p, tok, path = ctx
+    try:
+        st, j, h = request(d, "GET", f"/projects/{p['project_id']}/labels/{enc(label)}", tok, query={"include_ancestor_groups": "true"})
+    except GitLabError as e:
+        return _err(e)
+    if st == 200:
+        return {"status": "ok", "exists": True}
+    if st == 404:
+        return {"status": "ok", "exists": False}
+    return _trig_failure(st, j, h, path)
+
+
+def _milestone(ctx, iid):
+    d, p, tok, path = ctx
+    _st, j, _h = _get(ctx, f"/projects/{p['project_id']}/milestones", [("iids[]", iid)])
+    m = next((x for x in j or [] if isinstance(x, dict) and x.get("iid") == iid), None)
+    if not m:
+        return {"exists": False}
+    return {"exists": True, "title": str(m.get("title") or "")[:200], "state": "open" if m.get("state") == "active" else "closed"}
+
+
+def project_check(repo, milestone=None, label=None):
+    """Before a project trigger is turned on: can the project be read, does its scope exist (a project milestone by its
+    number, or a label), and can Box Turtle update its issues (its turtle bot is Developer or above)."""
+    if (milestone is None) == (label is None):
+        return {"status": "error", "error": "give a milestone or a label"}
+    if milestone is not None and (not isinstance(milestone, int) or isinstance(milestone, bool) or not 1 <= milestone <= 1000000):
+        return {"status": "error", "error": "bad milestone number"}
+    out = {"status": "ok", "milestone": None, "label_exists": None}
+    if label is not None:
+        r = label_exists(repo, label)
+        if r["status"] != "ok":
+            return r
+        out["label_exists"] = r["exists"]
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    d, p, tok, path = ctx
+    try:
+        if milestone is not None:
+            out["milestone"] = _milestone(ctx, milestone)
+        bot = (p.get("turtle") or {}).get("bot")
+        level = _member_level(d, p["project_id"], bot, tok) if isinstance(bot, int) else DEVELOPER
+        if (level or 0) >= DEVELOPER:
+            out["can_update_issues"], out["update_error"] = True, None
+        else:
+            out["can_update_issues"], out["update_error"] = False, f"its turtle token is {_role_name(level or 0)[:-1]}, below Developer"
+    except _Fail as e:
+        return e.answer
+    except GitLabError as e:
+        return _err(e)
+    return out
+
+
+def project_read(repo, milestone=None, label=None, etags=None, full=False):
+    """The issues of a project trigger's scope and what blocks each open one (bt-github.project_read's answer). Read with
+    ETags page by page; every page unchanged and not full gives "unchanged". Each open issue gets its child count
+    (GraphQL), its author's facts and its Blocked by issues. Never issue bodies, never tokens."""
+    if (milestone is None) == (label is None):
+        return {"status": "error", "error": "give a milestone or a label"}
+    if milestone is not None and (not isinstance(milestone, int) or isinstance(milestone, bool) or not 1 <= milestone <= 1000000):
+        return {"status": "error", "error": "bad milestone number"}
+    if label is not None and (not isinstance(label, str) or not LABEL_RE.match(label)):
+        return {"status": "error", "error": "bad label"}
+    etags = etags or []
+    if not isinstance(etags, list) or len(etags) > TRIG_PAGES or not all(e is None or (isinstance(e, str) and len(e) < 200) for e in etags):
+        return {"status": "error", "error": "bad etags"}
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    pid = ctx[1]["project_id"]
+    try:
+        q = {"issue_type": "issue", "state": "all", "order_by": "created_at", "sort": "asc", "per_page": 100}
+        if milestone is not None:
+            m = _milestone(ctx, milestone)
+            if not m["exists"]:
+                return {"status": "auth", "error": f"the project has no milestone {milestone} any more"}
+            q["milestone"] = m["title"]
+        else:
+            q["labels"] = label
+        pages, new_etags, changed, complete = {}, [], bool(full), False
+        for page in range(1, TRIG_PAGES + 1):
+            old = etags[page - 1] if page - 1 < len(etags) and not full else None
+            st, data, h = _get(ctx, f"/projects/{pid}/issues", {**q, "page": page}, old)
+            if st == 304:
+                pages[page] = None
+                new_etags.append(old)
+                if page == len(etags):
+                    complete = True
+                    break
+                continue
+            if not isinstance(data, list):
+                return {"status": "error", "error": "GitLab's issue list wasn't a list"}
+            changed = True
+            pages[page] = data
+            new_etags.append(h.get("etag"))
+            if len(data) < 100:
+                complete = True
+                break
+        if len(new_etags) != len(etags):
+            changed = True
+        if not changed:
+            return {"status": "unchanged", "etags": new_etags}
+        for page, data in list(pages.items()):
+            if data is None:
+                _st, data, h = _get(ctx, f"/projects/{pid}/issues", {**q, "page": page})
+                pages[page] = data if isinstance(data, list) else []
+                new_etags[page - 1] = h.get("etag")
+        raw = [x for page in sorted(pages) for x in pages[page] if isinstance(x, dict) and isinstance(x.get("iid"), int)]
+        known = {}
+        for x in raw:
+            s_, r_ = _state(x)
+            known[x["iid"]] = {"state": s_, "state_reason": r_}
+        open_ = [x["iid"] for x in raw if x.get("state") == "opened"]
+        kids = _children(ctx, open_) if open_ else {}
+        issues = []
+        for x in raw:
+            is_open = x.get("state") == "opened"
+            v = _issue_view(ctx, x, who=is_open)
+            i = {k: v[k] for k in ("number", "title", "url", "state", "state_reason", "author", "author_type",
+                                   "author_association", "is_pr")}
+            i.update({"sub_issues": kids.get(x["iid"], 0), "blocked_by_total": 0, "blocked_by": []})
+            if is_open:
+                _blockers(ctx, v, known, x.get("description") or "")
+                i["blocked_by_total"], i["blocked_by"] = v["blocked_by_total"], v["blocked_by"]
+                if "blocked_by_error" in v:
+                    i["blocked_by_error"] = v["blocked_by_error"]
+            issues.append(i)
+    except _Fail as e:
+        return e.answer
+    except GitLabError as e:
+        return _err(e)
+    return {"status": "ok", "etags": new_etags, "issues": issues, "complete": complete}
+
+
+def issue_update(repo, number, comment=None, close=False, remove_label=None):
+    """Keep the issue that started a run up to date: add a comment, remove the trigger's label, close it. Each part is
+    tried on its own; the answer says which worked. Never reopens or edits anything else. Turtle token."""
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        return {"status": "error", "error": "bad issue number"}
+    if comment is not None and (not isinstance(comment, str) or not comment.strip()):
+        return {"status": "error", "error": "bad comment"}
+    if remove_label is not None and (not isinstance(remove_label, str) or not LABEL_RE.match(remove_label)):
+        return {"status": "error", "error": "bad label"}
+    if not isinstance(close, bool):
+        return {"status": "error", "error": "close: true or false"}
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    d, p, tok, path = ctx
+    base = f"/projects/{p['project_id']}/issues/{number}"
+    done, errors = [], []
+
+    def call(part, method, sub, body):
+        try:
+            st, j, _h = request(d, method, base + sub, tok, body)
+        except GitLabError as e:
+            errors.append(f"{part}: {e}")
+            return
+        if 200 <= st < 300:
+            done.append(part)
+        else:
+            msg = (j or {}).get("message") if isinstance(j, dict) else None
+            errors.append(f"{part}: GitLab answered {st}{': ' + str(msg)[:200] if msg else ''}")
+
+    if comment:
+        call("comment", "POST", "/notes", {"body": comment[:ISSUE_NOTE_MAX]})
+    if remove_label:
+        call("label", "PUT", "", {"remove_labels": remove_label})
+    if close:
+        call("close", "PUT", "", {"state_event": "close"})
+    return {"status": "error" if errors and not done else "ok", "done": done, **({"error": "; ".join(errors)[:600]} if errors else {})}
 
 
 # ---------- the proxy ----------

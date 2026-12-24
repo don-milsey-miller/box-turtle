@@ -18,6 +18,12 @@ const FULL_MS = 15 * 60 * 1000;
 const BACKOFF_MS = [60, 120, 300, 900].map((s) => s * 1000);
 const AUTH_RETRY_MS = 15 * 60 * 1000;
 const TRUSTED_AUTHORS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+const R = require('./repoid.js');
+const prov = (repo) => (R.isGitLab(repo) ? 'GitLab' : 'GitHub');
+// How a closed issue ended (#158: GitLab has no close reason, so closed counts as completed unless it was moved or
+// marked a duplicate)
+const closedHow = (reason) => (reason === 'moved' ? 'moved to another project' : reason === 'duplicate' ? 'marked a duplicate'
+  : `closed as ${String(reason || 'not planned').replace(/_/g, ' ')}`);
 const STATES = ['ready', 'blocked', 'unknown', 'held', 'tracking', 'not_eligible', 'done', 'closed'];
 
 // What each issue of a read is, and the ready ones in order (lowest number first). Pure: the same read gives the same
@@ -49,9 +55,11 @@ function readiness(repo, issues, { held = [], complete = true } = {}) {
   const items = list.map((i) => {
     const it = { repo, number: i.number, title: i.title || '', url: i.url || null, state: 'ready', reasons: [], blockers: [] };
     const set = (state, reason) => { it.state = state; if (reason) it.reasons.push(reason); return it; };
-    if (i.state !== 'open') return set(i.state_reason === 'completed' ? 'done' : 'closed', i.state_reason === 'completed' ? null : `closed as ${String(i.state_reason || 'not planned').replace(/_/g, ' ')}`);
+    if (i.state !== 'open') return set(i.state_reason === 'completed' ? 'done' : 'closed', i.state_reason === 'completed' ? null : closedHow(i.state_reason));
     if (i.author_type !== 'User') return set('not_eligible', `opened by an app (${i.author || 'unknown'}), not a person`);
-    if (!TRUSTED_AUTHORS.includes(i.author_association)) return set('not_eligible', `${i.author || 'its author'} isn't the owner, a member or a collaborator of ${repo}`);
+    if (!TRUSTED_AUTHORS.includes(i.author_association)) {
+      return set('not_eligible', `${i.author || 'its author'} ${R.isGitLab(repo) ? `isn't a member of ${R.label(repo)} with at least the Developer role` : `isn't the owner, a member or a collaborator of ${repo}`}`);
+    }
     if (i.sub_issues > 0) return set('tracking', `a tracking issue (${i.sub_issues} sub-issue${i.sub_issues === 1 ? '' : 's'})`);
     if (heldMap.has(i.number)) {
       const h = heldMap.get(i.number);
@@ -65,8 +73,9 @@ function readiness(repo, issues, { held = [], complete = true } = {}) {
       it.blockers.push(bl);
       if (!sameRepo(b)) it.reasons.push(`blocked by ${ref}, outside this project's repository (Box Turtle only reads ${repo})`);
       else if (b.number === i.number) it.reasons.push('marked as blocked by itself');
+      else if (b.state === 'missing') it.reasons.push(`${ref} doesn't exist`);   // #158: a Blocked by line names no such issue
       else if (b.state === 'open') it.reasons.push(`waiting for ${ref}`);
-      else if (b.state_reason !== 'completed') it.reasons.push(`${ref} was closed as ${String(b.state_reason || 'not planned').replace(/_/g, ' ')}, not completed`);
+      else if (b.state_reason !== 'completed') it.reasons.push(`${ref} was ${closedHow(b.state_reason)}, not completed`);
       else bl.done = true;
     }
     const hidden = (i.blocked_by_total || 0) - i.blocked_by.length;
@@ -122,7 +131,7 @@ module.exports = function projects({ db, sup, ev = () => {}, held = () => [] }) 
     const full = force || !st.issues || now - (st.last_full || 0) >= FULL_MS;
     let r;
     try {
-      r = await sup({ op: 'github_project_read', repo: t.repo, ...(t.milestone ? { milestone: t.milestone } : { label: t.label }),
+      r = await sup({ op: `${R.isGitLab(t.repo) ? 'gitlab' : 'github'}_project_read`, repo: t.repo, ...(t.milestone ? { milestone: t.milestone } : { label: t.label }),
         etags: full ? [] : json(st.etags, []), full }, 300000);
     } catch (e) { r = { ok: false, status: 'error', error: String(e.message || e) }; }
     const after = Date.now();
@@ -139,7 +148,7 @@ module.exports = function projects({ db, sup, ev = () => {}, held = () => [] }) 
       if (st.status !== status) {
         const why = String(r.error || status).replace(/[.?!]+$/, '');
         ev('connection', status === 'auth' ? `Box Turtle can't read the project ${name(t)}: ${why}. It keeps what it read last and checks again every 15 minutes.`
-          : status === 'rate' ? `GitHub's rate limit was reached; the project ${name(t)} is read again after ${new Date(r.reset_at * 1000).toISOString().slice(11, 16)} UTC.`
+          : status === 'rate' ? `${prov(t.repo)}'s rate limit was reached; the project ${name(t)} is read again after ${new Date(r.reset_at * 1000).toISOString().slice(11, 16)} UTC.`
             : `Couldn't read the project ${name(t)} (${why}); trying again in ${Math.round(wait / 60000)} min. What it read last stands.`,
         { level: status === 'auth' ? 'attention' : 'info', ref: `trigger:${t.id}` });
       }

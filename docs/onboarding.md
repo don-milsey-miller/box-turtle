@@ -90,7 +90,12 @@ GitLab's own Maintainers and Owners can still merge in GitLab's pages, which Box
 Edition. When one of them merges a run's merge request at the tested commit, the run ends as done, recorded as merged
 outside your approval, and Box Turtle merges nothing; merged at another commit, the run keeps waiting for you to check
 main and reject it. GitLab approvals mean nothing to Box Turtle: any member, turtles' tokens included, can give one on
-GitLab Free, so only your **Approve and merge** counts. Triggers and backups of GitLab projects come in later updates.
+GitLab Free, so only your **Approve and merge** counts.
+
+Workflow triggers work on GitLab projects too: a new issue, a label added, or a project (a milestone's or a label's
+issues in order). On GitLab only members with at least the Developer role start runs, and a project's order comes
+from a `Blocked by: #12, #15` line in each issue's description; see
+[Running a backlog](projects.md#on-gitlab). Backups of GitLab projects come in a later update.
 
 Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
 each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.

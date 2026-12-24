@@ -487,19 +487,19 @@
     <form id="trig-form" novalidate>
       <h2 id="trig-dialog-title" class="wide">Add a trigger</h2>
       <label class="wide">Where events come from <select name="source"></select>
-        <span class="hint">GitHub, or a connected service that one of this workflow's turtles already has a permission for.</span></label>
+        <span class="hint">A repository (GitHub or GitLab), or a connected service that one of this workflow's turtles already has a permission for.</span></label>
       <div class="wide trig-part" id="trig-github">
       <label class="wide">Repository <select name="repo"></select>
         <span class="hint">Only repositories this workflow's turtles can already reach. A trigger never adds access.</span></label>
       <fieldset class="wide"><legend>What starts a run</legend>
         <label class="inline"><input type="radio" name="kind" value="label" checked> A label is added to an issue</label>
         <label class="inline"><input type="radio" name="kind" value="issue"> A new issue is opened</label>
-        <label class="inline"><input type="radio" name="kind" value="project"> A project: a milestone's or a label's issues, one at a time, in the order GitHub's "blocked by" links set</label></fieldset>
+        <label class="inline"><input type="radio" name="kind" value="project"> A project: a milestone's or a label's issues, one at a time, in the order <span id="trig-order-src">GitHub's "blocked by" links</span> set</label></fieldset>
       <fieldset class="wide" id="trig-scope-wrap" hidden><legend>The project's issues</legend>
         <label class="inline"><input type="radio" name="scope" value="milestone" checked> In a milestone</label>
         <label class="inline"><input type="radio" name="scope" value="label"> With a label</label>
         <label id="trig-milestone-wrap">Milestone number <input name="milestone" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 3">
-          <span class="hint">From the milestone's address on GitHub: …/milestone/3.</span></label></fieldset>
+          <span class="hint" id="trig-milestone-hint">From the milestone's address on GitHub: …/milestone/3.</span></label></fieldset>
       <label class="wide" id="trig-label-wrap">Label <input name="label" maxlength="50" placeholder="e.g. box-turtle"></label>
       <p class="wide hint" id="trig-people-hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
         a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.</p>

@@ -40,6 +40,13 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | **Lock main** says a protected-branch rule `'*'` (or another) lets others push or merge | That rule isn't Box Turtle's, so it leaves it alone. Change or remove it in GitLab (Settings → Repository → Protected branches), then **Lock main** again |
 | `GitLab won't merge !N yet: its pipeline must pass first` (or conflicts, or must be rebased) | GitLab's own rules. Wait for the pipeline, or **Send back** so the turtle fixes the branch; Approve merges only the tested commit |
 | A GitLab run ended as "Merged outside Box Turtle's approval" | Someone merged its merge request in GitLab at the tested commit. Nothing more was merged. GitLab Maintainers can do this; Box Turtle can't stop it on the Community Edition |
+| A GitLab trigger won't turn on: `Box Turtle has no turtle token for …` or `GitLab refused access …` | Triggers read the project with its turtle token. Approve a profile that uses the project, check **Connections** → **GitLab**, then turn the trigger on again |
+| A GitLab project won't turn on: `has no milestone #3` | Use the number in the project milestone's address (…/-/milestones/3). A group milestone can't be used; choose the project's issues by a label instead |
+| A GitLab issue didn't start a run: `isn't a member of … with at least the Developer role` | Only members with the Developer role or above start runs (opening the issue, or adding the label). Give the person that role in GitLab, or have a Developer add the label |
+| A GitLab issue didn't start: `opened by an app` / `added by an app` | Bots never start runs, Box Turtle's own tokens included. A person opens the issue or adds the label |
+| A GitLab project's issue is **Can't tell**: `can't read the Blocked by line` | Write the line exactly as `Blocked by: #12, #15` (or `group/project#12`), with nothing else on it. Box Turtle reads the issue again within a minute |
+| A GitLab project's issue is blocked: `#77 doesn't exist` | The `Blocked by:` line names an issue number the project doesn't have. Fix the number |
+| A GitLab project's issue is blocked: `#12 was moved to another project` (or `marked a duplicate`) | GitLab moved or closed its blocker as a duplicate, so it isn't done. Edit the `Blocked by:` line to name the issue that does the work |
 
 ## Dashboard
 | Problem | Fix |

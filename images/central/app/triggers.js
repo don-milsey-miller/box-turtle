@@ -36,6 +36,11 @@ const SVC_POLL_MS = 10 * 1000;                   // a service's outbox is on thi
 const SVC_PAGES = 10;                            // pages of events read per tick at most; the rest next tick
 const EXT_CACHE_MS = 10 * 1000;
 const isSvc = (t) => !!t && (t.source || 'github') !== 'github';
+// #158: a GitLab project's trigger asks the host's gitlab_ operations (same requests and answers as the github_ ones)
+const opFor = (name, repo) => `${R.isGitLab(repo) ? 'gitlab' : 'github'}_${name}`;
+const prov = (repo) => (R.isGitLab(repo) ? 'GitLab' : 'GitHub');
+const memberWords = (repo) => (R.isGitLab(repo) ? `isn't a member of ${R.label(repo)} with at least the Developer role`
+  : `isn't the owner, a member or a collaborator of ${repo}`);
 
 module.exports = function triggers({ db, sup, P, q, T, W, ev = () => {} }) {
   db.exec(`
@@ -114,18 +119,19 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const out = [];
     for (const [n, r] of last) {
       if ((retried.get(n) || 0) >= (r.finished || 0)) continue;
-      out.push({ number: n, run: r.id, why: heldWhy(r, PJ.lastOk(t.id)) });
+      out.push({ number: n, run: r.id, why: heldWhy(r, PJ.lastOk(t.id), t.repo) });
     }
     return out;
   }
   const MERGE_SETTLE_MS = 3 * 60000;
-  function heldWhy(r, lastRead = 0) {
+  function heldWhy(r, lastRead = 0, repo = '') {
     const tail = ': retry it to run it again';
     if (r.state === 'done' && W.runMerged(r)) {
       // #133: right after the merge the reads can still have the issue open (GitHub's milestone list lags a little), so for a
       // few minutes it is "merged just now", not a close that failed
-      if (lastRead <= (r.finished || 0) + MERGE_SETTLE_MS) return `its run ${r.id} merged a pull request just now: Box Turtle reads GitHub again in a moment to see the issue closed`;
-      return `its run ${r.id} merged a pull request, but the issue is still open: close it on GitHub as completed, or retry it to run it again`;
+      const gl = R.isGitLab(repo), what = gl ? 'a merge request' : 'a pull request', where = gl ? 'GitLab' : 'GitHub';
+      if (lastRead <= (r.finished || 0) + MERGE_SETTLE_MS) return `its run ${r.id} merged ${what} just now: Box Turtle reads ${where} again in a moment to see the issue closed`;
+      return `its run ${r.id} merged ${what}, but the issue is still open: close it on ${where}${gl ? '' : ' as completed'}, or retry it to run it again`;
     }
     if (r.state === 'cancelled') return `${r.note === 'removed from the line by you' ? `you removed its run ${r.id} from the line` : `its run ${r.id} was cancelled${r.note ? ` (${r.note})` : ''}`}${tail}`;
     return `its run ${r.id} ended without a merge${r.note ? ` (${r.note})` : ''}${tail}`;
@@ -322,15 +328,17 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const t = s.get.get(id);
     if (!t || isSvc(t) || (t.kind !== 'label' && t.kind !== PROJECT) || !t.label) { if (t && t.label_missing) s.setLabelMissing.run(0, Date.now(), id); return; }
     let r;
-    try { r = await sup({ op: 'github_label', repo: t.repo, label: t.label }, 30000); } catch { return; }
+    try { r = await sup({ op: opFor('label', t.repo), repo: t.repo, label: t.label }, 30000); } catch { return; }
     if (!r || !r.ok || r.status !== 'ok') return;
     s.setLabelMissing.run(r.exists ? 0 : 1, Date.now(), id);
     if (!r.exists && !t.label_missing) {
-      ev('workflow', `The trigger ${label(t)} for ${wfName(t.workflow_id)} ${t.kind === PROJECT ? 'finds its issues by' : 'waits for'} the label "${t.label}", which ${t.repo} doesn't have yet: create it on GitHub`,
-        { level: 'attention', ref: `trigger:${id}`, url: `https://github.com/${t.repo}/labels` });
+      ev('workflow', `The trigger ${label(t)} for ${wfName(t.workflow_id)} ${t.kind === PROJECT ? 'finds its issues by' : 'waits for'} the label "${t.label}", which ${t.repo} doesn't have yet: create it on ${prov(t.repo)}`,
+        { level: 'attention', ref: `trigger:${id}`, url: labelsUrl(t.repo) });
     }
   }
   const wantsSvc = (b) => b && b.source != null && b.source !== 'github';
+  const glBase = () => String((q.metaGet.get('gitlab_url') || {}).value || '').replace(/\/+$/, '');
+  const labelsUrl = (repo) => (R.isGitLab(repo) ? (glBase() ? `${glBase()}/${repo.slice(7)}/-/labels` : null) : `https://github.com/${repo}/labels`);
 
   // GitHub's is checked at once (as before); a service's asks the host, so it returns a promise
   function create(workflowId, b) {
@@ -409,14 +417,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       }
       return { ok: true };
     }
-    // GitLab triggers (ADR 0045) come with #158
-    if (R.isGitLab(t.repo)) throw new TriggerError(`GitLab triggers aren't available yet on this Box Turtle, so the trigger on ${R.label(t.repo)} can't turn on.`, 409);
     if (isProject(t)) return enableProject(t, quiet);
     check(t, t.workflow_id);   // still allowed?
     const what = KINDS[t.kind];
-    const r = await sup({ op: 'github_poll', repo: t.repo, what }, 60000);
+    const r = await sup({ op: opFor('poll', t.repo), repo: t.repo, what, ...(R.isGitLab(t.repo) && t.kind === 'label' ? { labels: [t.label] } : {}) }, 60000);
     if (!r.ok || r.status !== 'ok') {
-      throw new TriggerError(`Couldn't read ${t.repo} on GitHub: ${r.error || r.status}${r.status === 'auth' ? '' : '. Try again in a minute.'}`, 502);
+      throw new TriggerError(`Couldn't read ${t.repo} on ${prov(t.repo)}: ${r.error || r.status}${r.status === 'auth' ? '' : '. Try again in a minute.'}`, 502);
     }
     const now = Date.now();
     s.seenDelTrigger.run(id);
@@ -433,29 +439,32 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     const c = check(t, t.workflow_id);
     conflicts(c, t.id);
     let r;
-    try { r = await sup({ op: 'github_project_check', repo: t.repo, ...(t.milestone ? { milestone: t.milestone } : { label: t.label }) }, 60000); }
+    try { r = await sup({ op: opFor('project_check', t.repo), repo: t.repo, ...(t.milestone ? { milestone: t.milestone } : { label: t.label }) }, 60000); }
     catch (e) { r = { ok: false, error: String(e.message || e) }; }
     if (!r.ok || r.status !== 'ok') {
-      throw new TriggerError(`Couldn't read ${t.repo} on GitHub: ${r.error || r.status}${r.status === 'auth' ? '' : '. Try again in a minute.'}`, 502);
+      throw new TriggerError(`Couldn't read ${t.repo} on ${prov(t.repo)}: ${r.error || r.status}${r.status === 'auth' ? '' : '. Try again in a minute.'}`, 502);
     }
+    const P_ = prov(t.repo);
     if (t.milestone) {
       const m = r.milestone || {};
-      if (!m.exists) throw new TriggerError(`${t.repo} has no milestone #${t.milestone}. Check its number in the milestone's address on GitHub.`);
-      if (m.state !== 'open') throw new TriggerError(`The milestone "${m.title}" on ${t.repo} is closed. Reopen it on GitHub, or choose an open one.`);
+      if (!m.exists) throw new TriggerError(`${t.repo} has no milestone #${t.milestone}. Check its number in the milestone's address on ${P_}${R.isGitLab(t.repo) ? ' (…/-/milestones/3; a group milestone can\'t be used)' : ''}.`);
+      if (m.state !== 'open') throw new TriggerError(`The milestone "${m.title}" on ${t.repo} is closed. Reopen it on ${P_}, or choose an open one.`);
       s.setMilestone.run(t.milestone, m.title, t.id);
     } else if (!r.label_exists) {
       s.setLabelMissing.run(1, Date.now(), t.id);
-      throw new TriggerError(`${t.repo} has no label "${t.label}". Create it on GitHub, then turn the project on.`);
+      throw new TriggerError(`${t.repo} has no label "${t.label}". Create it on ${P_}, then turn the project on.`);
     } else s.setLabelMissing.run(0, Date.now(), t.id);
     if (!r.can_update_issues) {
-      throw new TriggerError(`Box Turtle can't update issues on ${t.repo} (${String(r.update_error || 'refused').replace(/[.?!]+$/, '')}). A project needs it: closing an issue is how the issues that wait for it can start. Accept the GitHub App's issue permission on GitHub, then try again.`);
+      throw new TriggerError(`Box Turtle can't update issues on ${t.repo} (${String(r.update_error || 'refused').replace(/[.?!]+$/, '')}). A project needs it: closing an issue is how the issues that wait for it can start. ${R.isGitLab(t.repo)
+        ? 'Check Connections → GitLab: approve a profile that uses the project so Box Turtle makes its tokens, then try again.'
+        : "Accept the GitHub App's issue permission on GitHub, then try again."}`);
     }
     s.seenDelTrigger.run(t.id);
     s.on.run(0, Date.now(), t.id);
     PJ.reset(t.id);
     PJ.read(s.get.get(t.id), true).catch(() => {});   // the first read at once, in the background
     if (!quiet) {
-      ev('workflow', `Turned on the project trigger ${label(s.get.get(t.id))} for ${wfName(t.workflow_id)}. Issues already in it count; tracking issues and issues opened by apps never run.`);
+      ev('workflow', `Turned on the project trigger ${label(s.get.get(t.id))} for ${wfName(t.workflow_id)}. Issues already in it count; tracking issues and issues opened by apps never run.${R.isGitLab(t.repo) ? ' Their order comes from each issue\'s "Blocked by:" line.' : ''}`);
     }
     return { ok: true };
   }
@@ -596,10 +605,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     if (t.kind === 'label') {
       if (String(x.label || '').toLowerCase() !== t.label.toLowerCase()) return 'other label';
       if (x.actor_type !== 'User') return `the label was added by an app (${x.actor || 'unknown'}), not a person`;
+      // #158: on GitLab Reporters and Guests can add labels; the person who added it must be a Developer or above
+      if (R.isGitLab(t.repo) && x.actor_association !== 'MEMBER') return `the label was added by ${x.actor || 'someone'}, who ${memberWords(t.repo)}`;
       return null;
     }
     if (i.author_type !== 'User') return `it was opened by an app (${i.author || 'unknown'}), not a person`;
-    if (!TRUSTED_AUTHORS.includes(i.author_association)) return `${i.author || 'its author'} isn't the owner, a member or a collaborator of ${t.repo}`;
+    if (!TRUSTED_AUTHORS.includes(i.author_association)) return `${i.author || 'its author'} ${memberWords(t.repo)}`;
     return null;
   }
   const QUIET = new Set(['pull request', 'other label']);
@@ -672,12 +683,13 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
 
   async function pollOne(p, list) {
     let r;
-    try { r = await sup({ op: 'github_poll', repo: p.repo, what: p.what, etag: p.etag, since_id: p.since_id, since_time: p.since_time }, 120000); }
+    const labels = R.isGitLab(p.repo) && p.what === 'labels' ? [...new Set(list.map((t) => t.label).filter(Boolean))] : null;
+    try { r = await sup({ op: opFor('poll', p.repo), repo: p.repo, what: p.what, etag: p.etag, since_id: p.since_id, since_time: p.since_time, ...(labels ? { labels } : {}) }, 120000); }
     catch (e) { r = { ok: false, status: 'error', error: String(e.message || e) }; }
     const now = Date.now();
     const recovered = () => {
       if (p.status && p.status !== 'ok' && !s.pollAll.all().some((o) => o.repo === p.repo && o.what !== p.what && o.status === 'ok' && o.last_ok > now - 5000)) {
-        ev('connection', `Triggers on ${p.repo} can read GitHub again`);
+        ev('connection', `Triggers on ${p.repo} can read ${prov(p.repo)} again`);
       }
     };
     if (r.ok && r.status === 'unchanged') { s.pollOk.run(p.etag, p.since_id, p.since_time, now + POLL_MS, now, p.repo, p.what); recovered(); return; }
@@ -690,9 +702,9 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       const sibling = s.pollAll.all().some((o) => o.repo === p.repo && o.what !== p.what && o.status === status);
       if (p.status !== status && !sibling) {
         const why = String(r.error || status).replace(/[.?!]+$/, '');
-        const words = status === 'auth' ? `Box Turtle can't read ${p.repo} on GitHub: ${why}. Triggers on it wait until that's fixed (checked every 15 minutes).`
-          : status === 'rate' ? `GitHub's rate limit was reached; triggers on ${p.repo} wait until ${new Date(r.reset_at * 1000).toISOString().slice(11, 16)} UTC.`
-          : `Couldn't check ${p.repo} on GitHub (${why}); trying again in ${Math.round(wait / 60000)} min.`;
+        const words = status === 'auth' ? `Box Turtle can't read ${p.repo} on ${prov(p.repo)}: ${why}. Triggers on it wait until that's fixed (checked every 15 minutes).`
+          : status === 'rate' ? `${prov(p.repo)}'s rate limit was reached; triggers on ${p.repo} wait until ${new Date(r.reset_at * 1000).toISOString().slice(11, 16)} UTC.`
+          : `Couldn't check ${p.repo} on ${prov(p.repo)} (${why}); trying again in ${Math.round(wait / 60000)} min.`;
         ev('connection', words, { level: status === 'auth' ? 'attention' : 'info' });
       }
       return;
@@ -715,7 +727,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     }
     if (!r.complete) {
       for (const t of list) s.missed.run(now, t.id);
-      ev('workflow', `Triggers on ${p.repo} may have missed GitHub events: more happened since the last check than Box Turtle reads at once. Check the repository's recent issues.`, { level: 'attention', ref: list[0] ? `trigger:${list[0].id}` : null });
+      ev('workflow', `Triggers on ${p.repo} may have missed ${prov(p.repo)} events: more happened since the last check than Box Turtle reads at once. Check the repository's recent issues.`, { level: 'attention', ref: list[0] ? `trigger:${list[0].id}` : null });
     }
     s.pollOk.run(r.etag || null, Math.max(r.top || 0, p.since_id || 0), r.top_time || p.since_time, now + POLL_MS, now, p.repo, p.what);
   }
