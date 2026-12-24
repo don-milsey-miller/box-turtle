@@ -6,6 +6,7 @@
 #   bt-task rework "what must change" [HAND-OFF]  (workflow steps) send the work back to the earlier step
 # HAND-OFF (workflow steps; checked by Box Turtle and passed to the next turtle):
 #   --repo OWNER/NAME --branch BRANCH --commit SHA   code: the full commit SHA you pushed (git rev-parse HEAD)
+#   (a GitLab project: --repo gitlab:GROUP/PROJECT, groups may be nested)
 #   --file NAME[@VERSION]                            a shared file you published (bt-artifact); repeatable
 # The report goes to Box Turtle central command, which shows it to the person.
 set -e

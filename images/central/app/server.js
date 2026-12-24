@@ -289,7 +289,9 @@ setInterval(() => T.collectCalls().catch(() => {}), 3000);
 setInterval(() => T.drain().catch(() => {}), 10000);
 // Workflows (#10, ADR 0022): runs reserve turtles, carry hand-offs, and deliver messages between their turtles
 const X = require('./extensions.js')({ sup, P, q, T, ev: E.ev });
-const W = require('./workflows.js')({ db, sup, P, q, T, ev: E.ev, extEnabled: () => X.enabledIds() });
+// BT_OUTSIDE_EVERY_MS: how often a run waiting to merge on GitLab looks for a merge made in GitLab (#157; tests shorten it)
+const W = require('./workflows.js')({ db, sup, P, q, T, ev: E.ev, extEnabled: () => X.enabledIds(),
+  outsideEveryMs: Number(process.env.BT_OUTSIDE_EVERY_MS) || 60000 });
 T.setWorkflows(W);
 setInterval(() => W.collectMessages().catch((e) => console.log(`BT-MGMT: messages: ${e.message}`)), 3000);
 setInterval(() => W.tick().catch((e) => console.log(`BT-MGMT: workflow runs: ${e.message}`)), 5000);
@@ -492,6 +494,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/gitlab/sync') {
       const r = await syncGitlab();
       return send(res, r ? 200 : 400, r || { ok: false, error: "GitLab isn't connected" });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/gitlab/protection') {   // the lock of main per project (#157)
+      const repos = (url.searchParams.get('repos') || '').split(',').filter((r) => r.startsWith('gitlab:')).slice(0, 20);
+      if (!repos.length) return send(res, 200, { ok: true, repos: [] });
+      return send(res, 200, await sup({ op: 'gitlab_protection', repos }, 60000));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gitlab/lock') {   // Lock main on GitLab (#157): the owner pressed it
+      const b = await readJson(req);
+      const r = await sup({ op: 'gitlab_lock', repo: String(b.repo || '') }, 60000);
+      const name = String(b.repo || '').replace(/^gitlab:/, '').slice(0, 140);
+      E.ev('connection', r.ok ? `Locked ${r.branch} in GitLab ${name}: only merges you approve here (and GitLab Maintainers in GitLab) can update it`
+        : `Couldn't lock main in GitLab ${name}: ${r.error}`, { level: r.ok ? 'info' : 'problem' });
+      return send(res, r.ok ? 200 : 400, r);
     }
     if (req.method === 'POST' && url.pathname === '/api/gitlab/disconnect') {
       const r = await sup({ op: 'gitlab_disconnect' }, 300000);

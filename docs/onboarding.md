@@ -76,9 +76,21 @@ No GitLab token ever goes into a turtle: turtles reach GitLab through this compu
 token and allows only the projects and the access their profile has. A turtle's projects are cloned into `/work`, and
 it uses git and `glab` as usual: it can push branches, open and update merge requests and comment on issues, but
 can't approve or merge, and can't push to main where main is protected in GitLab (the default; a guard in the turtle
-blocks it too). GitLab's own Maintainers and Owners can still merge in GitLab's pages, which Box
-Turtle can't prevent on the Community Edition. Hand-offs of GitLab work between workflow steps, merging from Box
-Turtle, triggers and backups of GitLab projects come in later updates.
+blocks it too). Workflow steps hand off GitLab work as they do GitHub work, and the run waits for your **Approve and
+merge**, which merges the exact tested commit with the merging token.
+
+**Lock main on GitLab before you approve.** Box Turtle merges on GitLab only while main is *locked*: every
+protected-branch rule covering main (wildcards such as `*` included) lets no one push and only Maintainers merge, force
+push is off, the merging token is a Maintainer and the turtle token isn't. It checks this again right before each
+merge and refuses if it doesn't hold or can't be checked. Choosing read and write for a GitLab project in the profile
+editor shows whether main is locked, with **Lock main** to set it. A rule Box Turtle didn't make that lets more people
+push or merge is named, and you change it in GitLab (Settings → Repository → Protected branches).
+
+GitLab's own Maintainers and Owners can still merge in GitLab's pages, which Box Turtle can't prevent on the Community
+Edition. When one of them merges a run's merge request at the tested commit, the run ends as done, recorded as merged
+outside your approval, and Box Turtle merges nothing; merged at another commit, the run keeps waiting for you to check
+main and reject it. GitLab approvals mean nothing to Box Turtle: any member, turtles' tokens included, can give one on
+GitLab Free, so only your **Approve and merge** counts. Triggers and backups of GitLab projects come in later updates.
 
 Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
 each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.

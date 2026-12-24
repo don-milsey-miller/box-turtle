@@ -35,7 +35,11 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | `… uses GitLab projects, and GitLab isn't connected on this Box Turtle` | Connect GitLab (**Connections** → **GitLab**), then start the turtle again |
 | `Box Turtle has no GitLab tokens for … yet` | Approving the profile makes them; if that failed, **Connections** → **GitLab** → **Manage** shows why. Fix it, then **Make tokens again** |
 | A turtle's `git push` or `glab` says `Box Turtle: …` (403) | The proxy refused it: the project isn't in the turtle's profile, the profile is read only, or the action (approve, merge, main) is never allowed for turtles. Change the profile if the turtle should have it, then restart the turtle |
-| `Hand-offs of GitLab branches aren't supported yet` | Expected for now: a workflow step can't hand off GitLab work yet. Let the turtle open a merge request and merge it in GitLab |
+| `main isn't locked on GitLab (…)` when approving | Open the turtle's profile, keep read and write for the project, and press **Lock main**; then approve again. The reason says which rule or token stops it |
+| `Box Turtle couldn't verify that main is locked` | GitLab didn't answer, or the merging token was revoked. Check **Connections** → **GitLab**; Box Turtle never merges on GitLab without checking the lock |
+| **Lock main** says a protected-branch rule `'*'` (or another) lets others push or merge | That rule isn't Box Turtle's, so it leaves it alone. Change or remove it in GitLab (Settings → Repository → Protected branches), then **Lock main** again |
+| `GitLab won't merge !N yet: its pipeline must pass first` (or conflicts, or must be rebased) | GitLab's own rules. Wait for the pipeline, or **Send back** so the turtle fixes the branch; Approve merges only the tested commit |
+| A GitLab run ended as "Merged outside Box Turtle's approval" | Someone merged its merge request in GitLab at the tested commit. Nothing more was merged. GitLab Maintainers can do this; Box Turtle can't stop it on the Community Edition |
 
 ## Dashboard
 | Problem | Fix |
