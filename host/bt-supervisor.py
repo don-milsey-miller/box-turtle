@@ -45,6 +45,7 @@ BT_CRED = os.environ.get("BT_CRED") or os.path.join(HERE, "bt-cred.py")
 BT_GITHUB = os.environ.get("BT_GITHUB") or os.path.join(HERE, "bt-github.py")
 BT_INFERENCE = os.environ.get("BT_INFERENCE") or os.path.join(HERE, "bt-inference.py")
 BT_EXT = os.environ.get("BT_EXT") or os.path.join(HERE, "bt-ext.py")
+BT_GITLAB = os.environ.get("BT_GITLAB") or os.path.join(HERE, "bt-gitlab.py")
 
 MB, GB = 1024 * 1024, 1024 * 1024 * 1024
 MGMT_MEM_MB, MGMT_VCPUS = 384, 2
@@ -84,7 +85,7 @@ BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 # (#155), which aren't built yet, so every operation that names a GitLab project is refused here, before any provider
 # code runs. This is the one place a GitLab provider plugs in.
 GITLAB_PREFIX = "gitlab:"
-GITLAB_OFF = "GitLab isn't connected on this Box Turtle."
+GITLAB_OFF = "Turtles can't use GitLab projects yet on this Box Turtle."
 
 
 def repo_provider(repo):
@@ -181,6 +182,7 @@ def host_secrets():
     except (OSError, ValueError):
         pass
     out += [k.encode() for k in btinf.keys() if len(k) >= 16]   # model connection API keys (ADR 0033)
+    out += [k.encode() for k in btgitlab.secrets() if len(k) >= 16]   # GitLab setup and made tokens (ADR 0045)
     for name in ("github-app.pem", "github-merger.pem", "github-backup.pem"):
         try:
             with open(os.path.join(cred_dir, name), "rb") as f:
@@ -222,6 +224,8 @@ btcred = load_module("btcred", BT_CRED)
 btgithub = load_module("btgithub", BT_GITHUB)
 btinf = load_module("btinf", BT_INFERENCE)
 btext = load_module("btext", BT_EXT)
+btgitlab = load_module("btgitlab", BT_GITLAB)
+SECRET_PATTERNS.append(("GitLab token", re.compile(btgitlab.TOKEN_FORMAT.encode())))
 
 
 class Refused(Exception):
@@ -589,6 +593,8 @@ class Turtle:
         self.inbox, self.handed, self.msg_times = [], set(), []   # messages for this turtle (workflow runs)
         self.gh_token, self.gh_tokens = None, []   # this VM's own GitHub tokens, revoked when it stops
         self.model_conn, self.model = None, None    # an OpenAI-compatible connection id and model (ADR 0033)
+        self.gitlab = None                          # {gitlab: identity: "read"|"write"}: its GitLab grant (ADR 0045)
+        self.gl_conns = set()                       # its open GitLab proxy connections, closed when it stops
         self.model_wait = False                     # a model call is waiting for a free stream of its server
         self.probe_token = None                     # Check model: what the model must read back
         # Capabilities (ADR 0034): the live grant table, action id -> {extension, permission, params}; the checked
@@ -1197,7 +1203,7 @@ class Supervisor:
             t.cfg = os.path.join(RT, f"vm-{tid}.json")
             t.vsock = os.path.join(RT, f"tv-{tid}.sock")
             t.api = os.path.join(RT, f"api-{tid}.sock")
-            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032)]
+            t.paths = [t.secrets, t.cfg, t.vsock, t.api] + [t.vsock + f"_{p}" for p in (1025, 1026, 1027, 1028, 1029, 1030, 1031, 1032, 1033)]
             seed_mb = 8 + 2 * (sum(len(d) for _, d in decoded) + dir_bytes(os.path.join(sdir, "extensions"))) // MB
             await asyncio.to_thread(make_disk, t.secrets, "bt-secrets", sdir, f"{seed_mb}M")
             if inst is not None:
@@ -1246,6 +1252,8 @@ class Supervisor:
                 handlers.append((1025, self.handle_token))        # fresh ChatGPT access token
             if t.github:
                 handlers.append((1026, self.handle_gh_token))     # GitHub token for this turtle's repositories
+            if t.gitlab:
+                handlers.append((1033, self.handle_gitlab))       # its GitLab projects, through the host proxy
             if t.group:
                 handlers.append((1027, self.handle_artifact))     # shared files of this turtle's group
             if t.task:
@@ -1333,6 +1341,76 @@ class Supervisor:
             return
         await btinf.proxy(c, t.model, self.streams, reader, writer, log, t.id,
                           on_wait=lambda w: setattr(t, "model_wait", w))
+
+    async def handle_gitlab(self, t, reader, writer):
+        """A turtle's request to GitLab (ADR 0045). The grant is read for each request: a stopped turtle or a
+        narrowed grant applies at once, and stopping closes the connections still open."""
+        t.gl_conns.add(writer)
+        try:
+            await btgitlab.proxy(lambda: (t.gitlab or None) if t.ended is None else None,
+                                 f"http://127.0.0.1:{btgitlab.GUEST_PORT}", reader, writer, log, t.id)
+        finally:
+            t.gl_conns.discard(writer)
+
+    def gitlab_close(self, t):
+        for w in list(t.gl_conns):
+            try:
+                w.transport.abort()
+            except Exception:
+                pass
+        t.gl_conns.clear()
+
+    async def gitlab_rotation_loop(self):
+        """Rotate GitLab tokens before they expire (ADR 0045): soon after start, then twice a day."""
+        await asyncio.sleep(90)
+        while True:
+            try:
+                r = await asyncio.to_thread(btgitlab.rotate_due)
+                if r["rotated"]:
+                    log(f"GitLab: rotated {', '.join(r['rotated'])}")
+                for f in r["failed"]:
+                    log(f"GitLab: rotation failed: {f}")
+            except btgitlab.GitLabError as e:
+                log(f"GitLab: rotation check failed: {e}")
+            except Exception as e:
+                log(f"GitLab: rotation error {e!r}")
+            await asyncio.sleep(12 * 3600)
+
+    async def gitlab_control(self, op, req):
+        """Connections → GitLab: status, connect, sync (make or revoke project tokens), disconnect."""
+        try:
+            if op == "gitlab_status":
+                return await asyncio.to_thread(btgitlab.status)
+            if op == "gitlab_connect":
+                r = await asyncio.to_thread(btgitlab.connect, {k: req[k] for k in ("url", "ca", "ip", "setup_token") if k in req})
+                if r.get("address_changed"):   # nothing made at the old address may be used again
+                    for t in self.turtles.values():
+                        if t.gitlab:
+                            t.gitlab = None
+                            self.gitlab_close(t)
+                log(f"GitLab: connected to {r['url']}{' (address changed: old tokens forgotten)' if r.get('address_changed') else ''}")
+                return r
+            if op == "gitlab_sync":
+                repos = req.get("repos")
+                if not isinstance(repos, list) or not all(isinstance(x, str) and x.startswith(GITLAB_PREFIX) for x in repos):
+                    return {"ok": False, "error": "repos: a list of gitlab: projects"}
+                r = await asyncio.to_thread(btgitlab.sync, repos)
+                for t in self.turtles.values():   # a project no longer approved: its turtles lose it now
+                    if t.gitlab and any(x not in repos for x in t.gitlab):
+                        t.gitlab = {k: v for k, v in t.gitlab.items() if k in repos} or None
+                        self.gitlab_close(t)
+                return r
+            if op == "gitlab_disconnect":
+                for t in self.turtles.values():
+                    if t.gitlab:
+                        t.gitlab = None
+                        self.gitlab_close(t)
+                r = await asyncio.to_thread(btgitlab.disconnect)
+                log("GitLab: disconnected")
+                return r
+        except btgitlab.GitLabError as e:
+            return {"ok": False, "error": str(e), "kind": e.kind}
+        return {"ok": False, "error": "unknown GitLab request"}
 
     async def handle_gh_token(self, t, reader, writer):
         """Answer a turtle's GitHub token request: a token limited to the turtle's own repositories and access."""
@@ -1716,6 +1794,7 @@ class Supervisor:
         shutil.rmtree(group_dir(t.group), ignore_errors=True)
 
     def cleanup(self, t):
+        self.gitlab_close(t)
         if t.gh_tokens:   # this VM's GitHub tokens stop working now, not when they expire (ADR 0022)
             toks, t.gh_tokens = t.gh_tokens, []
             asyncio.get_running_loop().create_task(self.revoke_tokens(t.id, toks))
@@ -2416,6 +2495,8 @@ class Supervisor:
                 self.cred_problem = None
                 log("model sign-in removed from this host" if removed else "model sign-in: nothing to remove")
                 resp = {"ok": True, "removed": removed}
+            elif op in ("gitlab_status", "gitlab_connect", "gitlab_sync", "gitlab_disconnect"):   # ADR 0045
+                resp = await self.gitlab_control(op, req)
             elif op == "github_status":
                 try:
                     resp = {"ok": True, **(await asyncio.to_thread(btgithub.status_info))}
@@ -2592,6 +2673,7 @@ class Supervisor:
         mgmt = asyncio.create_task(self.mgmt_loop())
         asyncio.create_task(self.expire())
         asyncio.create_task(self.idle_loop())
+        asyncio.create_task(self.gitlab_rotation_loop())
         await done.wait()
         log("shutting down")
         self.stopping = True

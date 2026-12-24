@@ -62,7 +62,7 @@ const q = {
                     substr(answer, 1, 300) AS answer FROM runs ORDER BY created DESC LIMIT 200`),
   get: db.prepare('SELECT id, turtle, mode, task, status, created, finished, exit_code, answer, console, files_list, note FROM runs WHERE id = ?'),
   tar: db.prepare('SELECT files_tar FROM runs WHERE id = ?'),
-  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools, p.capabilities, p.model, p.model_conn,
+  profList: db.prepare(`SELECT p.id, p.name, p.description, p.role, p.kind, p.example_id, p.github_repos, p.github_access, p.mem_mb, p.updated, p.tools, p.capabilities, p.model, p.model_conn, p.gitlab_instance,
       (SELECT count(*) FROM profile_files f WHERE f.profile_id = p.id) AS file_count
     FROM profiles p ORDER BY p.name COLLATE NOCASE`),
   profGet: db.prepare('SELECT * FROM profiles WHERE id = ?'),
@@ -203,7 +203,40 @@ const groupOf = (pid) => 'p-' + pid.slice(0, 38);
 // Model connections and which model each turtle uses (models.js, ADR 0033)
 const M = require('./models.js')({ db, sup, q, ev: E.ev });
 P.useModelNames({ idByName: (n) => M.idByName(n), nameOf: (id) => M.nameOf(id) });   // files name model servers, not ids
-P.useGitlabUrl(() => (q.metaGet.get('gitlab_url') || {}).value || '');   // the GitLab address (ADR 0045; set by #155)
+P.useGitlabUrl(() => (q.metaGet.get('gitlab_url') || {}).value || '');   // the GitLab address (ADR 0045)
+// The host makes project tokens for the GitLab projects approved profiles use, and revokes the rest (#155). Runs after
+// every approved change, debounced; a project it can't make tokens for is reported once per new reason.
+let glTimer = null, glLast = {};
+const R = require('./repoid.js');
+// What uses each provider (warnings only when used, ADR 0045): profiles, repository triggers, the backup repository
+function providerUses() {
+  const u = { github: { profiles: [], triggers: 0, backup: false }, gitlab: { profiles: [], triggers: 0, backup: false } };
+  for (const p of db.prepare('SELECT name, github_repos FROM profiles ORDER BY name COLLATE NOCASE').all()) {
+    const rs = (p.github_repos || '').split('\n').filter(Boolean);
+    if (rs.some((r) => !R.isGitLab(r))) u.github.profiles.push(p.name);
+    if (rs.some(R.isGitLab)) u.gitlab.profiles.push(p.name);
+  }
+  try {
+    for (const t of db.prepare("SELECT repo FROM wf_triggers WHERE source IS NULL OR source = 'github'").all()) u[R.isGitLab(t.repo) ? 'gitlab' : 'github'].triggers++;
+  } catch { /* triggers table not made yet */ }
+  if ((q.metaGet.get('backup_enabled') || {}).value === '1') u.github.backup = true;   // GitLab as a destination: #159
+  return u;
+}
+async function syncGitlab() {
+  const st = await sup({ op: 'gitlab_status' }).catch(() => null);
+  if (!st || !st.ok || !['connected', 'attention'].includes(st.state)) return null;
+  const r = await sup({ op: 'gitlab_sync', repos: P.gitlabWanted(db) }, 300000).catch((e) => ({ ok: false, error: e.message }));
+  const now = {};
+  for (const [repo, err] of Object.entries(r.projects || {})) {
+    if (err) now[repo] = err;
+    if (err && glLast[repo] !== err) E.ev('connection', `GitLab: Box Turtle couldn't make the tokens for ${R.label(repo)}: ${err}`, { level: 'problem' });
+  }
+  if (!r.projects && r.error) E.ev('connection', `GitLab: Box Turtle couldn't update its project tokens: ${r.error}`, { level: 'problem' });
+  glLast = now;
+  q.metaSet.run('gitlab_sync', JSON.stringify({ at: Date.now(), errors: now, error: r.projects ? null : r.error || null }));
+  return r;
+}
+P.useGitlabHook(() => { clearTimeout(glTimer); glTimer = setTimeout(() => syncGitlab().catch(() => {}), 1000); });
 setInterval(() => { try { M.prune(); } catch { /* next hour */ } }, 3600 * 1000);
 const T = require('./turtles.js')({ db, sup, P, M, q, slug, DEFAULT_MEM, WORKSPACE_GB, ev: E.ev });
 
@@ -219,7 +252,12 @@ async function watchConnections() {
     const g = await sup({ op: 'github_status' }, 60000);
     states.github = !g.ok ? 'attention' : g.state === 'connected' ? 'connected' : g.state === 'not_installed' ? 'not installed' : 'not connected';
   } catch { /* GitHub slow */ }
-  const label = { model: 'ChatGPT', github: 'GitHub' };
+  try {
+    const g = await sup({ op: 'gitlab_status' }, 60000);
+    states.gitlab = !g.ok || g.state === 'attention' ? 'attention' : g.state === 'connected' ? 'connected' : g.state === 'unfinished' ? 'unfinished' : 'not connected';
+    if (g.ok && g.token_prefix) E.useTokenPrefix(g.token_prefix);
+  } catch { /* GitLab slow */ }
+  const label = { model: 'ChatGPT', github: 'GitHub', gitlab: 'GitLab' };
   for (const [k, v] of Object.entries(states)) {
     const before = connLast[k] ?? (q.metaGet.get(`conn_${k}`) || {}).value;
     if (before && before !== v) {
@@ -272,7 +310,7 @@ E.needs((key) => {
     const t = db.prepare('SELECT workflow_id, enabled, off_reason, missed_at FROM wf_triggers WHERE id = ?').get(id);
     return t && ((!t.enabled && t.off_reason) || t.missed_at) ? { href: `#workflow/${t.workflow_id}/triggers` } : null;
   }
-  if (what === 'conn') return connLast.model === 'attention' || connLast.github === 'attention' ? { href: '#connections' } : null;
+  if (what === 'conn') return connLast.model === 'attention' || connLast.github === 'attention' || connLast.gitlab === 'attention' ? { href: '#connections' } : null;
   if (what === 'backup') return (q.metaGet.get('backup_error') || {}).value ? { href: '#connections' } : null;
   return null;
 });
@@ -323,6 +361,7 @@ const STATIC = {
   '/canvas.js': ['canvas.js', 'text/javascript'],
   '/workflows-ui.js': ['workflows-ui.js', 'text/javascript'],
   '/models-ui.js': ['models-ui.js', 'text/javascript'],
+  '/gitlab-ui.js': ['gitlab-ui.js', 'text/javascript'],
   '/extensions-ui.js': ['extensions-ui.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
   '/logo.png': ['logo.png', 'image/png'],
@@ -429,6 +468,42 @@ const server = http.createServer(async (req, res) => {
       if (r.ok) E.ev('connection', app === 'merger' ? 'Disconnected the GitHub merging app on this computer' : app === 'backup' ? 'Disconnected the backup app on this computer' : 'Disconnected GitHub on this computer');
       return send(res, 200, r);
     }
+    // ----- GitLab CE (ADR 0045, #155): the setup token goes to the host and never comes back -----
+    if (req.method === 'GET' && url.pathname === '/api/gitlab') {
+      const r = await sup({ op: 'gitlab_status' });
+      const s = (q.metaGet.get('gitlab_sync') || {}).value;
+      return send(res, 200, { ...r, sync: s ? JSON.parse(s) : null, uses: providerUses() });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gitlab/connect') {
+      const b = await readJson(req);
+      const r = await sup({ op: 'gitlab_connect', url: b.url, ca: typeof b.ca === 'string' ? b.ca : undefined, ip: b.ip || '', setup_token: b.setup_token || '' }, 120000);
+      if (!r.ok) return send(res, 400, r);
+      const before = (q.metaGet.get('gitlab_url') || {}).value || '';
+      P.setGitlabUrl(db, r.url);
+      const suspended = r.address_changed || (before && before !== r.url)
+        ? q.profList.all().filter((p) => P.gitlabSuspended(p)).map((p) => p.name) : [];
+      E.ev('connection', `GitLab connected: ${r.url}, setup token of ${r.setup_user}${r.setup_is_admin ? ' (an administrator)' : ''}`
+        + (suspended.length ? `. The address changed: Box Turtle forgot every token for the old one, and GitLab access of ${suspended.join(', ')} needs your approval again` : ''));
+      if (r.not_revoked && r.not_revoked.length) E.ev('connection', `GitLab: couldn't revoke at the old address: ${r.not_revoked.join('; ').slice(0, 600)}. Revoke them in GitLab.`, { level: 'problem' });
+      await syncGitlab().catch(() => {});
+      watchConnections().catch(() => {});
+      return send(res, 200, { ...r, suspended });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gitlab/sync') {
+      const r = await syncGitlab();
+      return send(res, r ? 200 : 400, r || { ok: false, error: "GitLab isn't connected" });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/gitlab/disconnect') {
+      const r = await sup({ op: 'gitlab_disconnect' }, 300000);
+      if (r.ok) {
+        E.ev('connection', 'Disconnected GitLab on this computer: the tokens Box Turtle made were revoked');
+        if (r.not_revoked && r.not_revoked.length) E.ev('connection', `GitLab: couldn't revoke ${r.not_revoked.join('; ').slice(0, 600)}. Revoke them in GitLab.`, { level: 'problem' });
+        q.metaSet.run('gitlab_sync', JSON.stringify({ at: Date.now(), errors: {}, error: null }));
+        glLast = {};
+      }
+      watchConnections().catch(() => {});
+      return send(res, 200, r);
+    }
     if (req.method === 'POST' && url.pathname === '/api/cred/disconnect') {
       const r = await sup({ op: 'cred_disconnect' });
       if (r.ok) E.ev('connection', 'Disconnected ChatGPT on this computer');
@@ -445,7 +520,8 @@ const server = http.createServer(async (req, res) => {
           waiting: ov.active.filter((k) => k.state === 'blocked' || k.wait_kind === 'unreported').length + runs_need_you.length,
           working: ov.active.filter((k) => ['working', 'starting'].includes(k.state)).length, queued: ov.active.filter((k) => k.state === 'queued').length },
         recent: E.list({ limit: 8 }),
-        checklist: { model: !!(c.ok && c.stored && !c.needs_attention), github: connLast.github === 'connected', turtle: tlist.length > 0, task: ov.anyDone,
+        checklist: { model: !!(c.ok && c.stored && !c.needs_attention), github: connLast.github === 'connected' || connLast.gitlab === 'connected',
+          code_host: connLast.github === 'connected' || connLast.gitlab === 'connected', turtle: tlist.length > 0, task: ov.anyDone,
           hidden: setting('getting_started_hidden', false) } });
     }
     if (req.method === 'POST' && url.pathname === '/api/overview/hide-checklist') { q.metaSet.run('getting_started_hidden', '1'); return send(res, 200, { ok: true }); }
@@ -649,6 +725,7 @@ const server = http.createServer(async (req, res) => {
         for (const tu of T.ofProfile(id)) await T.remove(tu.id);
         await sup({ op: 'artifact_delete', group: groupOf(id) });
         q.filesDeleteAll.run(id); q.profDelete.run(id);
+        P.gitlabChanged();
         E.ev('profile', `Deleted the profile ${prof.name}`);
         return send(res, 200, { ok: true });
       }

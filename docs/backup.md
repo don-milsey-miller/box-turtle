@@ -44,7 +44,7 @@ This is a third GitHub App, separate from the turtle app and the merging app. It
 once a day if something changed. **Back up now** backs up at once. Untick it to stop automatic backups; Box Turtle
 remembers that until you disconnect the backup app. Each backup is one commit in the repository, so every earlier version is kept.
 
-Before anything is uploaded, Box Turtle scans the backup for secrets (keys, tokens, this computer's own sign-ins).
+Before anything is uploaded, Box Turtle scans the backup for secrets (keys, GitHub and GitLab tokens, and this computer's own sign-ins and tokens).
 If it finds one, nothing is uploaded and the message names the file, for example `profiles/developer.json`. Remove
 the secret from that profile (usually an input file or the instructions) and back up again.
 

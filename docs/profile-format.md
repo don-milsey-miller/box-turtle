@@ -53,8 +53,9 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 - Importing GitLab access needs your approval, like any new access. GitLab projects are approved for one GitLab
   address: if that address changes, the profile's GitLab projects need your approval again before its turtles can
   use them. GitHub repositories of the same profile are not affected.
-- **GitLab connection isn't available yet.** Profiles can hold GitLab projects, but a turtle whose repositories include
-  one doesn't start, and says why, until GitLab can be connected.
+- **Turtles can't use GitLab projects yet.** GitLab can be connected (Connections → GitLab), and approving a profile's
+  GitLab projects makes their tokens, but a turtle whose repositories include one doesn't start, and says why, until
+  turtle access to GitLab is added.
 
 ## A model on a model server (version 2)
 ```json

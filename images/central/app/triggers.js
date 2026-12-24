@@ -409,8 +409,8 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       }
       return { ok: true };
     }
-    // GitLab triggers (ADR 0045) poll through the GitLab connection, which isn't built yet (#155, #158)
-    if (R.isGitLab(t.repo)) throw new TriggerError(`GitLab isn't connected on this Box Turtle, so the trigger on ${R.label(t.repo)} can't turn on yet.`, 409);
+    // GitLab triggers (ADR 0045) come with #158
+    if (R.isGitLab(t.repo)) throw new TriggerError(`GitLab triggers aren't available yet on this Box Turtle, so the trigger on ${R.label(t.repo)} can't turn on.`, 409);
     if (isProject(t)) return enableProject(t, quiet);
     check(t, t.workflow_id);   // still allowed?
     const what = KINDS[t.kind];

@@ -1,0 +1,868 @@
+#!/usr/bin/env python3
+"""bt-gitlab.py: the GitLab CE connection and the host proxy for turtles. See dev ADR 0045.
+
+The owner gives Box Turtle one GitLab address, an optional private CA, an optional IP to connect to, and one setup
+token: a personal access token with the api scope, best from a group Owner. Box Turtle uses the setup token only to
+make, rotate and revoke project access tokens: for each project a profile is approved for, a turtle token
+(Developer) and a merger token (Maintainer). No token leaves the host. A turtle reaches GitLab only through the proxy
+below, which adds the project's turtle token itself and allows only the routes and projects of the turtle's grant.
+
+  python3 -I bt-gitlab.py status        # the connection (tokens are never printed)
+
+Store: $XDG_CONFIG_HOME/box-turtle/credentials/gitlab.json (default ~/.config/...), mode 600.
+"""
+import asyncio, base64, datetime, fcntl, http.client, json, os, re, socket, ssl, sys, time, urllib.parse
+
+STORE_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "box-turtle", "credentials")
+STORE = os.path.join(STORE_DIR, "gitlab.json")
+MIN_VERSION = (19, 7)                 # ADR 0045: the version the spike tested
+TOKEN_DAYS = 30                       # made tokens last this long, then are rotated
+ROTATE_DAYS = 7                       # rotate when this many days or fewer are left
+MIN_DAYS = 2                          # a token dated D stops at 00:00 UTC on D: refuse anything sooner than today + 2
+PREFIX = "gitlab:"
+GUEST_PORT = 11433                    # the guest's 127.0.0.1 port bridged to vsock 1033 (#156)
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+TOKEN_RE = re.compile(r"^[\x21-\x7e]{16,4096}$")
+IP_RE = re.compile(r"^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$")
+ROLES = {"turtle": (30, ["api", "read_repository", "write_repository"]),   # Developer: branches and MRs
+         "merger": (40, ["api"])}                                          # Maintainer: merges main (#157)
+ROLE_NAME = {10: "Guest", 15: "Planner", 20: "Reporter", 30: "Developer", 40: "Maintainer", 50: "Owner"}
+TIMEOUT_S = 30
+# GitLab token formats (scrubbed from logs, events and reports; dev ADR 0045)
+TOKEN_FORMAT = r"\bgl(?:pat|dt|cbt|rtr|rt|ptt|ft|imt|agent|oas|soat|ffct|wt)-[A-Za-z0-9_.-]{16,}"
+
+
+class GitLabError(Exception):
+    """A problem the person can act on. kind: unreachable, certificate, auth, refused, invalid, not_connected."""
+    def __init__(self, msg, kind="invalid", status=None):
+        super().__init__(msg)
+        self.kind = kind
+        self.status = status
+
+
+# ---------- store ----------
+def _load():
+    try:
+        with open(STORE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise GitLabError(f"{STORE} can't be read ({e}); fix or remove it")
+
+
+def _save(d):
+    os.makedirs(STORE_DIR, mode=0o700, exist_ok=True)
+    tmp = STORE + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
+        json.dump(d, fh, indent=1)
+    os.replace(tmp, STORE)
+
+
+class _Lock:
+    def __enter__(self):
+        os.makedirs(STORE_DIR, mode=0o700, exist_ok=True)
+        self.fd = os.open(STORE + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def __exit__(self, *a):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+
+
+def today():
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def _date(s):
+    try:
+        return datetime.date.fromisoformat(str(s)[:10]) if s else None
+    except ValueError:
+        return None
+
+
+# ---------- checks on what the owner gives ----------
+def check_url(url):
+    """https://host[:port][/relative/root], cleaned. No user, query or fragment."""
+    if not isinstance(url, str) or not 0 < len(url.strip()) <= 500 or CONTROL.search(url):
+        raise GitLabError("GitLab address: up to 500 characters, like https://gitlab.example.com")
+    u = urllib.parse.urlsplit(url.strip())
+    if u.scheme != "https" or not u.hostname:
+        raise GitLabError("GitLab address: must start with https:// and name a host")
+    if u.username or u.password or u.query or u.fragment:
+        raise GitLabError("GitLab address: no user name, password, ? or #")
+    try:
+        u.port
+    except ValueError:
+        raise GitLabError("GitLab address: bad port")
+    path = u.path.rstrip("/")
+    if path and not re.match(r"^(/[A-Za-z0-9._~-]+)+$", path):
+        raise GitLabError("GitLab address: the part after the host may only be a folder, like /gitlab")
+    return urllib.parse.urlunsplit(("https", u.netloc.lower(), path, "", ""))
+
+
+def check_ca(ca):
+    """PEM certificate text, or '' for the system's trusted CAs. Checked by loading it."""
+    if not ca:
+        return ""
+    if not isinstance(ca, str) or len(ca) > 200_000 or "-----BEGIN CERTIFICATE-----" not in ca:
+        raise GitLabError("Private CA: paste the CA certificate in PEM form (-----BEGIN CERTIFICATE-----)")
+    if "PRIVATE KEY" in ca:
+        raise GitLabError("Private CA: that text has a private key in it. Paste only the CA certificate")
+    try:
+        ssl.create_default_context(cadata=ca)
+    except (ssl.SSLError, ValueError) as e:
+        raise GitLabError(f"Private CA: it isn't a certificate Box Turtle can use ({e})")
+    return ca.strip() + "\n"
+
+
+def check_ip(ip):
+    if not ip:
+        return ""
+    if not isinstance(ip, str) or not IP_RE.match(ip.strip()):
+        raise GitLabError("Connect to IP: an IPv4 or IPv6 address, or leave it empty")
+    return ip.strip()
+
+
+def parse_version(v):
+    m = re.match(r"^(\d+)\.(\d+)", str(v or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+# ---------- talking to GitLab (host side) ----------
+def ssl_context(ca):
+    """Certificate checks are always on. A private CA replaces the system's list; never skipped."""
+    ctx = ssl.create_default_context(cadata=ca) if ca else ssl.create_default_context()
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+def _target(conf):
+    u = urllib.parse.urlsplit(conf["url"])
+    return u.hostname, u.port or 443, u.path, conf.get("ip") or u.hostname
+
+
+def _tls_error(e, host):
+    s = str(e)
+    if isinstance(e, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in s or "certificate" in s.lower():
+        why = getattr(e, "verify_message", "") or s
+        return GitLabError(f"GitLab's certificate for {host} was refused ({why}). Box Turtle never skips this check: "
+                           "add the right private CA, or fix the certificate on the GitLab server", "certificate")
+    return GitLabError(f"can't reach GitLab at {host} ({type(e).__name__}: {e})", "unreachable")
+
+
+def request(conf, method, path, token, body=None, query=None):
+    """One API call. path is under /api/v4 (or /api/graphql). Returns (status, parsed JSON or None, headers).
+    Never follows a redirect."""
+    host, port, root, addr = _target(conf)
+    p = root + (path if path.startswith("/api/") else "/api/v4" + path)
+    if query:
+        p += "?" + urllib.parse.urlencode(query)
+    data = json.dumps(body).encode() if body is not None else None
+    try:
+        sock = socket.create_connection((addr, port), TIMEOUT_S)
+        try:
+            tls = ssl_context(conf.get("ca") or "").wrap_socket(sock, server_hostname=host)
+        except Exception:
+            sock.close()
+            raise
+        c = http.client.HTTPConnection(host, port, timeout=TIMEOUT_S)
+        c.sock = tls
+        hdrs = {"PRIVATE-TOKEN": token, "User-Agent": "box-turtle", "Accept": "application/json",
+                "Host": f"{host}:{port}" if port != 443 else host}
+        if data is not None:
+            hdrs["Content-Type"] = "application/json"
+        c.request(method, p, body=data, headers=hdrs)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+    except (ssl.SSLError, ssl.CertificateError) as e:
+        raise _tls_error(e, host)
+    except (OSError, http.client.HTTPException) as e:
+        raise _tls_error(e, host) if isinstance(e, ssl.SSLError) else GitLabError(
+            f"can't reach GitLab at {host} ({type(e).__name__}: {e})", "unreachable")
+    try:
+        j = json.loads(raw) if raw else None
+    except ValueError:
+        j = None
+    return r.status, j, {k.lower(): v for k, v in r.getheaders()}
+
+
+def _ok(conf, method, path, token, body=None, query=None, what="GitLab"):
+    st, j, _ = request(conf, method, path, token, body, query)
+    if 300 <= st < 400:
+        raise GitLabError(f"{what}: GitLab answered with a redirect (HTTP {st}). Use the address GitLab itself "
+                          "uses (its external_url)", "invalid", st)
+    if st == 401:
+        raise GitLabError(f"{what}: GitLab refused the token (401): it's revoked, expired or mistyped", "auth", st)
+    if st >= 400:
+        msg = (j or {}).get("message") or (j or {}).get("error") if isinstance(j, dict) else None
+        raise GitLabError(f"{what}: GitLab answered {st}{': ' + str(msg)[:300] if msg else ''}",
+                          "refused" if st in (403, 404, 400) else "invalid", st)
+    return j
+
+
+def enc(path):
+    return urllib.parse.quote(path, safe="")
+
+
+# ---------- the connection ----------
+def _check_setup_token(conf, token):
+    """The setup token: a person's personal access token with api, at least MIN_DAYS left. Returns its facts."""
+    if not isinstance(token, str) or not TOKEN_RE.match(token.strip()):
+        raise GitLabError("Setup token: paste the personal access token (no spaces)")
+    token = token.strip()
+    v = _ok(conf, "GET", "/version", token, what="Checking the version")
+    ver = parse_version((v or {}).get("version"))
+    if not ver or ver < MIN_VERSION:
+        raise GitLabError(f"GitLab {(v or {}).get('version') or '(unknown version)'} is older than "
+                          f"{MIN_VERSION[0]}.{MIN_VERSION[1]}, the oldest version Box Turtle supports", "invalid")
+    me = _ok(conf, "GET", "/user", token, what="Checking the setup token's user")
+    if not isinstance(me, dict) or me.get("bot"):
+        raise GitLabError("Setup token: this is a project, group or bot token. Use a personal access token of a "
+                          "person who is Owner of the group (or Maintainer of the projects) turtles will use")
+    pat = _ok(conf, "GET", "/personal_access_tokens/self", token, what="Checking the setup token")
+    if not isinstance(pat, dict) or not pat.get("active", True) or pat.get("revoked"):
+        raise GitLabError("Setup token: GitLab says it's revoked or inactive", "auth")
+    if pat.get("granular_scopes") or pat.get("granular"):
+        raise GitLabError("Setup token: fine-grained tokens aren't supported yet (ADR 0045). Make a classic personal "
+                          "access token with the api scope")
+    if "api" not in (pat.get("scopes") or []):
+        raise GitLabError("Setup token: it needs the api scope, to make and rotate project access tokens")
+    exp = _date(pat.get("expires_at"))
+    if exp and (exp - today()).days < MIN_DAYS:
+        raise GitLabError(f"Setup token: it expires on {exp}, too soon. Give it at least {MIN_DAYS} days; "
+                          "Box Turtle rotates it before it runs out")
+    prefix = "glpat-"
+    try:
+        st, s, _ = request(conf, "GET", "/application/settings", token)
+        if st == 200 and isinstance(s, dict) and s.get("personal_access_token_prefix"):
+            prefix = str(s["personal_access_token_prefix"])[:20]
+    except GitLabError:
+        pass
+    return token, {"version": v.get("version"), "user": me.get("username"), "user_id": me.get("id"),
+                   "is_admin": bool(me.get("is_admin")), "expires": str(exp) if exp else None,
+                   "token_id": pat.get("id"), "prefix": prefix}
+
+
+def connect(req):
+    """Save the address, CA, IP and setup token. A different address first revokes what Box Turtle made at the old
+    one (best effort) and forgets every token, so no old credential is ever sent to the new address."""
+    url = check_url(req.get("url"))
+    ip = check_ip(req.get("ip") or "")
+    with _Lock():
+        d = _load()
+        changed = bool(d.get("url")) and d["url"] != url
+        # no "ca" at all: keep the stored one for the same address; "" removes it
+        ca = check_ca(req.get("ca") or "") if req.get("ca") is not None or changed or not d.get("url") else d.get("ca") or ""
+        conf = {"url": url, "ca": ca, "ip": ip}
+        given = req.get("setup_token")
+        if not given and not changed and (d.get("setup") or {}).get("token"):
+            given = d["setup"]["token"]         # same address, new CA or IP: check the stored token through them
+        token, facts = _check_setup_token(conf, given)   # the new address and token work before anything changes
+        notes = []
+        if changed:
+            notes = _revoke_all(d)              # at the old address, with the old setup token
+            d = {}
+        d.update(conf)
+        d["setup"] = {"token": token, **facts}
+        d["prefix"] = facts["prefix"]
+        d.setdefault("projects", {})
+        d["checked"] = int(time.time())
+        d.pop("problem", None)
+        _save(d)
+    return {"ok": True, "address_changed": changed, "not_revoked": notes, **public(d)}
+
+
+def disconnect():
+    """Revoke every token Box Turtle made (best effort), then forget everything."""
+    with _Lock():
+        d = _load()
+        notes = _revoke_all(d) if d.get("url") else []
+        try:
+            os.unlink(STORE)
+        except FileNotFoundError:
+            pass
+    return {"ok": True, "not_revoked": notes}
+
+
+def _revoke_all(d):
+    """Revoke every made token at d's address. Returns what couldn't be revoked (never raises)."""
+    notes = []
+    setup = (d.get("setup") or {}).get("token")
+    for pid, p in list((d.get("projects") or {}).items()):
+        for role in ROLES:
+            t = p.get(role)
+            if not t:
+                continue
+            try:
+                if not setup:
+                    raise GitLabError("no setup token")
+                _revoke_token(d, p["project_id"], t["id"], setup)
+            except (GitLabError, KeyError) as e:
+                notes.append(f"{pid} {role} token: {e}")
+    return notes
+
+
+def _revoke_token(conf, project_id, token_id, setup):
+    st, j, _ = request(conf, "DELETE", f"/projects/{project_id}/access_tokens/{token_id}", setup)
+    if st not in (204, 200, 404):
+        raise GitLabError(f"GitLab answered {st} to revoking it", "refused", st)
+
+
+def public(d=None):
+    """The connection as central command may see it: never a token."""
+    d = _load() if d is None else d
+    if not d.get("url"):
+        return {"state": "not_connected"}
+    s = d.get("setup") or {}
+    projects = []
+    for pid, p in sorted((d.get("projects") or {}).items()):
+        projects.append({"repo": pid, "path": p.get("path"), "project_id": p.get("project_id"),
+                         "tokens": {r: {"bot": (p.get(r) or {}).get("bot"), "role": ROLE_NAME.get((p.get(r) or {}).get("access_level")),
+                                        "expires": (p.get(r) or {}).get("expires"), "made": (p.get(r) or {}).get("made"),
+                                        "rotated": (p.get(r) or {}).get("rotated")} for r in ROLES if p.get(r)},
+                         "error": p.get("error")})
+    state = "connected" if s.get("token") else "unfinished"
+    if d.get("problem"):
+        state = "attention"
+    return {"state": state, "url": d["url"], "ca_set": bool(d.get("ca")), "ip": d.get("ip") or "",
+            "version": s.get("version"), "setup_user": s.get("user"), "setup_is_admin": bool(s.get("is_admin")),
+            "setup_expires": s.get("expires"), "token_prefix": d.get("prefix") or "glpat-",
+            "problem": d.get("problem"), "projects": projects}
+
+
+def status():
+    return {"ok": True, **public()}
+
+
+def token_prefix():
+    try:
+        return _load().get("prefix") or "glpat-"
+    except GitLabError:
+        return "glpat-"
+
+
+def secrets():
+    """Every token this host holds for GitLab (for the backup secret scan). Never logged."""
+    try:
+        d = _load()
+    except GitLabError:
+        return []
+    out = [(d.get("setup") or {}).get("token")]
+    for p in (d.get("projects") or {}).values():
+        out += [(p.get(r) or {}).get("token") for r in ROLES]
+    return [t for t in out if isinstance(t, str) and t]
+
+
+# ---------- making, rotating and revoking project tokens ----------
+def _project_path(repo):
+    if not isinstance(repo, str) or not repo.startswith(PREFIX):
+        raise GitLabError(f"{repo!r} isn't a GitLab project (gitlab:group/project)")
+    return repo[len(PREFIX):]
+
+
+def _make_token(d, project_id, role, setup, path):
+    level, scopes = ROLES[role]
+    exp = str(today() + datetime.timedelta(days=TOKEN_DAYS))
+    j = _ok(d, "POST", f"/projects/{project_id}/access_tokens", setup,
+            {"name": f"box-turtle {role}", "access_level": level, "scopes": scopes, "expires_at": exp},
+            what=f"Making the {role} token for {path}")
+    if not isinstance(j, dict) or not j.get("token") or not j.get("id"):
+        raise GitLabError(f"Making the {role} token for {path}: GitLab's answer had no token")
+    # read it back: a write's status isn't proof (ADR 0045)
+    back = _ok(d, "GET", f"/projects/{project_id}/access_tokens/{j['id']}", setup, what=f"Checking the {role} token for {path}")
+    if (not isinstance(back, dict) or back.get("access_level") != level or sorted(back.get("scopes") or []) != sorted(scopes)
+            or str(back.get("expires_at") or "")[:10] != exp or back.get("revoked") or not back.get("active", True)):
+        try:
+            _revoke_token(d, project_id, j["id"], setup)
+        except GitLabError:
+            pass
+        raise GitLabError(f"Making the {role} token for {path}: GitLab made it with a different role, scopes or date "
+                          "than asked, so Box Turtle revoked it")
+    return {"token": j["token"], "id": j["id"], "bot": j.get("user_id"), "access_level": level, "scopes": scopes,
+            "expires": exp, "made": int(time.time())}
+
+
+def sync(repos):
+    """Make the tokens for each wanted GitLab project that has none, and revoke them for projects no longer wanted.
+    repos: the gitlab: identities that approved profiles use. Returns {ok, projects: {repo: error or None}}."""
+    want = []
+    for r in repos or []:
+        path = _project_path(r)
+        if r not in want:
+            want.append(r)
+    with _Lock():
+        d = _load()
+        if not (d.get("setup") or {}).get("token"):
+            raise GitLabError("GitLab isn't connected on this Box Turtle", "not_connected")
+        setup = d["setup"]["token"]
+        projects = d.setdefault("projects", {})
+        result = {}
+        for r in list(projects):
+            if r in want:
+                continue
+            p = projects[r]
+            left = {}
+            for role in ROLES:
+                if p.get(role):
+                    try:
+                        _revoke_token(d, p["project_id"], p[role]["id"], setup)
+                    except GitLabError as e:
+                        left[role] = p[role]
+                        result[r] = f"couldn't revoke the {role} token: {e}"
+            if left:
+                projects[r] = {**p, **{k: None for k in ROLES}, **left}
+            else:
+                del projects[r]
+        for r in want:
+            p = projects.get(r) or {}
+            if all(p.get(role) for role in ROLES):
+                result.setdefault(r, None)
+                continue
+            path = _project_path(r)
+            try:
+                info = _ok(d, "GET", f"/projects/{enc(path)}", setup, what=f"Finding {path}")
+                if not isinstance(info, dict) or not info.get("id"):
+                    raise GitLabError(f"Finding {path}: GitLab's answer had no project")
+                p = {**p, "project_id": info["id"], "path": info.get("path_with_namespace") or path}
+                for role in ROLES:
+                    if not p.get(role):
+                        p[role] = _make_token(d, info["id"], role, setup, path)
+                p.pop("error", None)
+                projects[r] = p
+                result[r] = None
+            except GitLabError as e:
+                why = str(e)
+                if e.status in (403, 404) or e.kind == "refused":
+                    why += (". The setup token's user must be Maintainer of the project (or Owner of its group) "
+                            "for Box Turtle to make its tokens")
+                if p:
+                    p["error"] = why
+                    projects[r] = p
+                result[r] = why
+        _save(d)
+    return {"ok": all(v is None for v in result.values()), "projects": result}
+
+
+def rotate_due(now_date=None):
+    """Rotate each made token and the setup token that has ROTATE_DAYS or fewer left. A failed rotation keeps the old
+    token and records the problem. Returns {"rotated": [...], "failed": [...]}."""
+    t0 = now_date or today()
+    new_exp = str(t0 + datetime.timedelta(days=TOKEN_DAYS))
+    rotated, failed = [], []
+    with _Lock():
+        d = _load()
+        s = d.get("setup") or {}
+        if not s.get("token"):
+            return {"rotated": rotated, "failed": failed}
+        for r, p in (d.get("projects") or {}).items():
+            for role in ROLES:
+                t = p.get(role)
+                exp = _date((t or {}).get("expires"))
+                if not t or not exp or (exp - t0).days > ROTATE_DAYS:
+                    continue
+                try:
+                    j = _ok(d, "POST", f"/projects/{p['project_id']}/access_tokens/{t['id']}/rotate", s["token"],
+                            {"expires_at": new_exp}, what=f"Rotating the {role} token for {p.get('path') or r}")
+                    if not isinstance(j, dict) or not j.get("token"):
+                        raise GitLabError("GitLab's answer had no token")
+                    p[role] = {**t, "token": j["token"], "id": j.get("id") or t["id"],
+                               "expires": str(j.get("expires_at") or new_exp)[:10], "rotated": int(time.time())}
+                    rotated.append(f"{r} {role}")
+                except GitLabError as e:
+                    failed.append(f"{r} {role} token: {e}")
+        exp = _date(s.get("expires"))
+        if exp and (exp - t0).days <= ROTATE_DAYS:
+            try:
+                j = _ok(d, "POST", "/personal_access_tokens/self/rotate", s["token"], {"expires_at": new_exp},
+                        what="Rotating the setup token")
+                if not isinstance(j, dict) or not j.get("token"):
+                    raise GitLabError("GitLab's answer had no token")
+                d["setup"] = {**s, "token": j["token"], "token_id": j.get("id") or s.get("token_id"),
+                              "expires": str(j.get("expires_at") or new_exp)[:10], "rotated": int(time.time())}
+                rotated.append("setup")
+            except GitLabError as e:
+                failed.append(f"setup token: {e}")
+        if failed:
+            d["problem"] = "Couldn't rotate: " + "; ".join(failed)[:900]
+        elif rotated:
+            d.pop("problem", None)
+        _save(d)
+    return {"rotated": rotated, "failed": failed}
+
+
+def role_token(repo, role):
+    """The made token for a project and role, or None. Only the proxy (turtle) and #157/#159 callers use this."""
+    p = (_load().get("projects") or {}).get(repo) or {}
+    return (p.get(role) or {}).get("token")
+
+
+# ---------- the proxy ----------
+# Deny by default. Each rule: (method, route regex after /api/v4/projects/:p, needs write).
+API_PROJECT_RULES = [
+    ("GET", r"", False),
+    ("GET", r"/issues", False),
+    ("GET", r"/issues/\d+", False),
+    ("GET", r"/issues/\d+/notes", False),
+    ("POST", r"/issues/\d+/notes", True),
+    ("GET", r"/merge_requests", False),
+    ("POST", r"/merge_requests", True),
+    ("GET", r"/merge_requests/\d+", False),
+    ("PUT", r"/merge_requests/\d+", True),
+    ("GET", r"/merge_requests/\d+/notes", False),
+    ("POST", r"/merge_requests/\d+/notes", True),
+    ("GET", r"/repository/branches", False),
+]
+API_PLAIN = {("GET", "/api/v4/user"), ("GET", "/api/v4/version")}
+MR_EDIT_KEYS = {"title", "description", "labels", "add_labels", "remove_labels"}
+REFUSED_NOTE = {
+    "approve": "turtles can't approve merge requests: GitLab approvals aren't review in Box Turtle",
+    "unapprove": "turtles can't approve merge requests: GitLab approvals aren't review in Box Turtle",
+    "merge": "turtles can't merge: you approve and merge in the Box Turtle dashboard",
+}
+GIT_RE = re.compile(r"^/(?P<p>[A-Za-z0-9_.\-/]+?)(?:\.git)?/(?P<op>info/refs|git-upload-pack|git-receive-pack)$")
+API_PROJ_RE = re.compile(r"^/api/v4/projects/(?P<p>[^/]+)(?P<rest>(/[^/]+)*)$")
+DROP_IN = {"authorization", "private-token", "job-token", "cookie", "proxy-authorization", "host", "connection",
+           "keep-alive", "te", "upgrade", "proxy-connection", "x-forwarded-for", "x-forwarded-host",
+           "x-forwarded-proto", "forwarded", "expect"}
+DROP_OUT = {"connection", "keep-alive", "set-cookie", "proxy-connection", "transfer-encoding", "content-length"}
+IDLE_S, CONNECT_S, HEAD_MAX = 600, 30, 64 * 1024
+
+
+class Refusal(Exception):
+    def __init__(self, status, msg):
+        super().__init__(msg)
+        self.status = status
+
+
+def _reply(writer, status, msg):
+    body = json.dumps({"message": f"Box Turtle: {msg}"}).encode()
+    reason = {400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 502: "Bad Gateway",
+              503: "Service Unavailable", 504: "Gateway Timeout"}.get(status, "Error")
+    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+                 "Connection: close\r\n\r\n".encode() + body)
+
+
+async def _read_head(reader):
+    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 60)
+    if len(head) > HEAD_MAX:
+        raise ValueError("headers too large")
+    lines = head.decode("latin-1").split("\r\n")
+    first = lines[0].split(" ")
+    if len(first) != 3 or not first[2].startswith("HTTP/1."):
+        raise ValueError("not HTTP/1.x")
+    hdrs = []
+    for l in lines[1:]:
+        if ":" in l:
+            k, v = l.split(":", 1)
+            hdrs.append((k.strip(), v.strip()))
+    return first[0], first[1], hdrs
+
+
+def _hget(hdrs, name):
+    name = name.lower()
+    return next((v for k, v in hdrs if k.lower() == name), None)
+
+
+def _match_project(raw, grant, d):
+    """The granted gitlab: identity a path or numeric id names, or None."""
+    projects = d.get("projects") or {}
+    name = urllib.parse.unquote(raw)
+    for repo in grant:
+        p = projects.get(repo) or {}
+        if raw.isdigit() and str(p.get("project_id")) == raw:
+            return repo
+        if not raw.isdigit() and name.lower() in {_project_path(repo).lower(), str(p.get("path") or "").lower()}:
+            return repo
+    return None
+
+
+def decide(method, target, grant, d, body=None):
+    """What one turtle request may do. grant: {gitlab: identity: "read" | "write"}. Returns (repo, kind) with kind
+    "git" or "api"; raises Refusal. body: the request body when the route needs it checked (PUT/POST on MRs)."""
+    u = urllib.parse.urlsplit(target)
+    path, query = u.path, urllib.parse.parse_qs(u.query, keep_blank_values=True)
+    if ".." in path or "//" in path:
+        raise Refusal(400, "bad path")
+    m = GIT_RE.match(path)
+    if m and not path.startswith("/api/"):
+        repo = _match_project(m.group("p"), grant, d)
+        if not repo:
+            raise Refusal(403, f"this turtle has no access to {m.group('p')}")
+        svc = (query.get("service") or [""])[0] if m.group("op") == "info/refs" else m.group("op")
+        if (m.group("op") == "info/refs" and method != "GET") or (m.group("op") != "info/refs" and method != "POST"):
+            raise Refusal(405, "only git's own requests reach the repository")
+        if svc == "git-upload-pack":
+            return repo, "git"
+        if svc == "git-receive-pack":
+            if grant[repo] != "write":
+                raise Refusal(403, f"this turtle may only read {_project_path(repo)}, not push to it")
+            return repo, "git"
+        raise Refusal(403, "only git fetch and push reach the repository")
+    if (method, path) in API_PLAIN:
+        if not grant:
+            raise Refusal(403, "this turtle has no GitLab projects")
+        return next(iter(grant)), "api"
+    m = API_PROJ_RE.match(path)
+    if not m:
+        if path.startswith("/api/v4/usage_data") or path == "/api/v4/metadata":
+            raise Refusal(403, "glab telemetry is off for turtles")
+        if path.startswith("/api/graphql"):
+            raise Refusal(403, "turtles use GitLab's REST API through Box Turtle, not GraphQL")
+        raise Refusal(403, f"turtles can't use {method} {path}")
+    repo = _match_project(m.group("p"), grant, d)
+    if not repo:
+        raise Refusal(403, f"this turtle has no access to {urllib.parse.unquote(m.group('p'))}")
+    rest = m.group("rest")
+    last = rest.rsplit("/", 1)[-1] if rest else ""
+    if re.match(r"^/merge_requests/\d+/(approve|unapprove|merge)$", rest):
+        raise Refusal(403, REFUSED_NOTE[last])
+    rule = next((r for r in API_PROJECT_RULES if r[0] == method and re.fullmatch(r[1], rest)), None)
+    if not rule:
+        raise Refusal(403, f"turtles can't use {method} {rest or '/'} on a project")
+    if rule[2] and grant[repo] != "write":
+        raise Refusal(403, f"this turtle may only read {_project_path(repo)}")
+    if method in ("PUT", "POST") and "merge_requests" in rest and not rest.endswith("/notes"):
+        keys = _body_keys(body) | set(query)
+        if method == "PUT" and keys - MR_EDIT_KEYS:
+            raise Refusal(403, "a turtle may change a merge request's title, description and labels only "
+                               f"(not {', '.join(sorted(keys - MR_EDIT_KEYS))})")
+        if method == "POST" and {"target_project_id", "merge_when_pipeline_succeeds", "auto_merge"} & keys:
+            raise Refusal(403, "a turtle opens merge requests in its own project, without automatic merging")
+    return repo, "api"
+
+
+def _body_keys(body):
+    if not body:
+        return set()
+    try:
+        j = json.loads(body)
+        if isinstance(j, dict):
+            return set(j)
+    except ValueError:
+        pass
+    try:
+        return {k.split("[", 1)[0] for k in urllib.parse.parse_qs(body.decode("latin-1"), keep_blank_values=True)}
+    except Exception:
+        return {"?"}
+
+
+async def _read_body(reader, hdrs):
+    """The whole request body (only for routes that check it). Content-Length or chunked."""
+    if "chunked" in (_hget(hdrs, "transfer-encoding") or "").lower():
+        out = b""
+        while True:
+            line = await asyncio.wait_for(reader.readline(), IDLE_S)
+            n = int(line.split(b";")[0].strip() or b"0", 16)
+            if n == 0:
+                await reader.readline()
+                return out
+            out += await asyncio.wait_for(reader.readexactly(n), IDLE_S)
+            await reader.readline()
+    n = int(_hget(hdrs, "content-length") or 0)
+    return await asyncio.wait_for(reader.readexactly(n), IDLE_S) if n > 0 else b""
+
+
+async def _pipe_body(reader, uw, hdrs):
+    """Stream a request body to the upstream as it arrives, keeping its framing (git pushes are chunked)."""
+    if "chunked" in (_hget(hdrs, "transfer-encoding") or "").lower():
+        while True:
+            line = await asyncio.wait_for(reader.readline(), IDLE_S)
+            uw.write(line)
+            n = int(line.split(b";")[0].strip() or b"0", 16)
+            if n == 0:
+                while True:   # trailers, then the blank line
+                    t = await asyncio.wait_for(reader.readline(), IDLE_S)
+                    uw.write(t)
+                    if t in (b"\r\n", b"\n", b""):
+                        break
+                await uw.drain()
+                return
+            left = n + 2
+            while left:
+                chunk = await asyncio.wait_for(reader.read(min(left, 64 * 1024)), IDLE_S)
+                if not chunk:
+                    raise ConnectionError("body ended early")
+                uw.write(chunk)
+                left -= len(chunk)
+                await uw.drain()
+    else:
+        left = int(_hget(hdrs, "content-length") or 0)
+        while left > 0:
+            chunk = await asyncio.wait_for(reader.read(min(left, 64 * 1024)), IDLE_S)
+            if not chunk:
+                raise ConnectionError("body ended early")
+            uw.write(chunk)
+            left -= len(chunk)
+            await uw.drain()
+
+
+async def _read_resp_head(ur):
+    head = await asyncio.wait_for(ur.readuntil(b"\r\n\r\n"), IDLE_S)
+    lines = head.decode("latin-1").split("\r\n")
+    parts = lines[0].split(" ", 2)
+    if len(parts) < 2 or not parts[0].startswith("HTTP/1."):
+        raise ValueError("not HTTP/1.x")
+    hdrs = []
+    for l in lines[1:]:
+        if ":" in l:
+            k, v = l.split(":", 1)
+            hdrs.append((k.strip(), v.strip()))
+    return int(parts[1]), parts[2] if len(parts) > 2 else "", hdrs
+
+
+async def _read_resp_body(ur, hdrs):
+    if "chunked" in (_hget(hdrs, "transfer-encoding") or "").lower():
+        return await _read_body(ur, hdrs)
+    n = _hget(hdrs, "content-length")
+    if n is not None:
+        return await asyncio.wait_for(ur.readexactly(int(n)), IDLE_S) if int(n) > 0 else b""
+    out = b""
+    while True:
+        c = await asyncio.wait_for(ur.read(64 * 1024), IDLE_S)
+        if not c:
+            return out
+        out += c
+
+
+async def proxy(get_grant, base, reader, writer, log, tag):
+    """Forward one turtle request to GitLab. get_grant() -> {gitlab: identity: "read"|"write"} or None, read fresh
+    for this request (None: the turtle stopped). base: the URL the turtle uses for the proxy, written into responses
+    in place of GitLab's own address. One request per connection."""
+    t0, status, what = time.time(), None, "-"
+    try:
+        try:
+            method, target, hdrs = await _read_head(reader)
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, ValueError, UnicodeError):
+            _reply(writer, 400, "bad request")
+            status = 400
+            return
+        what = f"{method} {urllib.parse.urlsplit(target).path[:200]}"
+        grant = get_grant()
+        if grant is None:
+            _reply(writer, 403, "this turtle has stopped")
+            status = 403
+            return
+        try:
+            d = _load()
+        except GitLabError:
+            d = {}
+        if not (d.get("setup") or {}).get("token"):
+            _reply(writer, 503, "GitLab isn't connected on this Box Turtle")
+            status = 503
+            return
+        needs_body = method in ("PUT", "POST") and "/merge_requests" in target and not target.split("?")[0].endswith("/notes")
+        body = await _read_body(reader, hdrs) if needs_body else None
+        try:
+            repo, kind = decide(method, target, grant, d, body)
+        except Refusal as e:
+            _reply(writer, e.status, str(e))
+            status = e.status
+            return
+        token = (((d.get("projects") or {}).get(repo) or {}).get("turtle") or {}).get("token")
+        if not token:
+            _reply(writer, 503, f"Box Turtle has no token for {_project_path(repo)} yet: approve the profile again "
+                                "in the dashboard, or see Connections")
+            status = 503
+            return
+        host, port, root, addr = _target(d)
+        try:
+            ur, uw = await asyncio.wait_for(asyncio.open_connection(
+                addr, port, ssl=ssl_context(d.get("ca") or ""), server_hostname=host, limit=HEAD_MAX), CONNECT_S)
+        except (OSError, asyncio.TimeoutError, ssl.SSLError) as e:
+            err = _tls_error(e, host) if isinstance(e, ssl.SSLError) else GitLabError(f"can't reach GitLab ({e})")
+            _reply(writer, 502, str(err))
+            status = 502
+            return
+        try:
+            out = [f"{method} {root}{target} HTTP/1.1", f"Host: {host}" + (f":{port}" if port != 443 else ""),
+                   "Connection: close"]
+            for k, v in hdrs:
+                kl = k.lower()
+                if kl in DROP_IN or (kind == "api" and kl == "accept-encoding"):
+                    continue
+                if body is not None and kl in ("content-length", "transfer-encoding"):
+                    continue
+                out.append(f"{k}: {v}")
+            if kind == "git":
+                out.append("Authorization: Basic " + base64.b64encode(f"oauth2:{token}".encode()).decode())
+            else:
+                out.append(f"PRIVATE-TOKEN: {token}")
+            if body is not None:
+                out.append(f"Content-Length: {len(body)}")
+            uw.write(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
+            if body is not None:
+                uw.write(body)
+            else:
+                await _pipe_body(reader, uw, hdrs)
+            await uw.drain()
+            try:
+                status, reason, rh = await _read_resp_head(ur)
+            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, ValueError):
+                _reply(writer, 502, "GitLab sent no valid answer")
+                status = 502
+                return
+            if 300 <= status < 400:
+                _reply(writer, 502, f"GitLab answered with a redirect (HTTP {status}); Box Turtle doesn't follow redirects")
+                return
+            mine = d["url"]
+            if kind == "api":
+                rb = await _read_resp_body(ur, rh)
+                rb = rb.replace(mine.encode(), base.encode()).replace(mine.replace("/", "\\/").encode(),
+                                                                      base.replace("/", "\\/").encode())
+                writer.write(f"HTTP/1.1 {status} {reason}\r\n".encode("latin-1"))
+                for k, v in rh:
+                    if k.lower() not in DROP_OUT:
+                        writer.write(f"{k}: {v.replace(mine, base)}\r\n".encode("latin-1"))
+                writer.write(f"Content-Length: {len(rb)}\r\nConnection: close\r\n\r\n".encode() + rb)
+                await writer.drain()
+            else:   # git: the pack stream passes through untouched, framing and all
+                writer.write(f"HTTP/1.1 {status} {reason}\r\n".encode("latin-1"))
+                for k, v in rh:
+                    if k.lower() not in ("connection", "keep-alive", "set-cookie", "proxy-connection"):
+                        writer.write(f"{k}: {v}\r\n".encode("latin-1"))
+                writer.write(b"Connection: close\r\n\r\n")
+                await writer.drain()
+                while True:
+                    chunk = await asyncio.wait_for(ur.read(64 * 1024), IDLE_S)
+                    if not chunk:
+                        break
+                    writer.write(chunk)
+                    await writer.drain()
+        finally:
+            uw.close()
+    except asyncio.TimeoutError:
+        if status is None:
+            _reply(writer, 504, "GitLab took too long")
+        status = status or 504
+    except (ConnectionError, OSError):
+        pass
+    except Exception as e:
+        log(f"{tag}: GitLab proxy error {e!r}")
+    finally:
+        try:
+            await writer.drain()
+        except Exception:
+            pass
+        writer.close()
+        log(f"{tag}: GitLab {what} -> {status} in {time.time() - t0:.1f}s")
+
+
+def main(argv):
+    try:
+        if argv[1:2] == ["status"]:
+            print(json.dumps(status(), indent=1))
+        else:
+            print(__doc__)
+            return 2
+    except GitLabError as e:
+        print(f"bt-gitlab: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

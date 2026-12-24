@@ -182,7 +182,19 @@ function gitlabSuspended(row, url = gitlabUrl()) {
 function stampGitlab(db, id) {
   const row = db.prepare('SELECT github_repos FROM profiles WHERE id = ?').get(id);
   db.prepare('UPDATE profiles SET gitlab_instance = ? WHERE id = ?').run(row && hasGitLab(row) ? gitlabUrl() || '' : null, id);
+  gitlabChanged();
 }
+// The GitLab projects approved profiles may use now (not suspended): the host makes their tokens and revokes the rest
+function gitlabWanted(db) {
+  const out = new Set();
+  for (const row of db.prepare('SELECT github_repos, gitlab_instance FROM profiles').all()) {
+    if (hasGitLab(row) && !gitlabSuspended(row)) reposOf(row).filter(R.isGitLab).forEach((r) => out.add(r));
+  }
+  return [...out].sort();
+}
+let gitlabHook = () => {};
+const useGitlabHook = (fn) => { gitlabHook = fn; };
+const gitlabChanged = () => { try { gitlabHook(); } catch { /* the hook reports its own problems */ } };
 // The owner set or changed the GitLab address (#155 calls this). The first address adopts approvals made before any was
 // set; a change suspends every profile approved for the old one.
 function setGitlabUrl(db, url) {
@@ -210,7 +222,7 @@ function describeExpansion(e, access) {
   const named = e.added.concat(e.toWrite), github = named.some((r) => !R.isGitLab(r));
   if (e.caps && e.caps.length) parts.push(e.caps.map(capText).join(', '));
   // GitLab projects (ADR 0045) are reached only through the host proxy (#155, #156)
-  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle's GitLab connection, which isn't available yet." : '';
+  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle's GitLab proxy, which turtles can't use yet." : '';
   // #13: write tokens can merge through GitHub's API; say so instead of promising they can't
   const note = !github ? gitlabNote : access === 'write' || e.toWrite.length
     ? ' They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
@@ -394,4 +406,4 @@ function parseProfile(p, where, version = 1) {
 }
 
 module.exports = { InputError, migrate, check, parseProfile, checkCaps, capsOf, paramsNarrower, capsWider, intersectCaps, capText, capKey, useModelNames, modelForFile, onlyKeys, expansion, describeExpansion, composeSystem, settingsOf, loadExamples, toExport, parseExport,
-  reposOf, hasGitLab, gitlabSuspended, stampGitlab, setGitlabUrl, useGitlabUrl, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };
+  reposOf, hasGitLab, gitlabSuspended, stampGitlab, setGitlabUrl, useGitlabUrl, gitlabWanted, useGitlabHook, gitlabChanged, TOOLS, THINKING, DEFAULT_TOOLS, DEFAULT_MEM, DEFAULT_WORKSPACE_GB, FORMAT, FORMAT_VERSION };

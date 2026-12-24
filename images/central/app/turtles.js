@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
       if (P.gitlabSuspended(prof)) {
         return { ok: false, reason: 'access', error: `The GitLab address changed after ${prof.name}'s GitLab projects were approved. Open the profile and approve them again.` };
       }
-      return { ok: false, reason: 'gitlab', error: `${prof.name} uses GitLab projects, and GitLab isn't connected on this Box Turtle.` };
+      return { ok: false, reason: 'gitlab', error: `${prof.name} uses GitLab projects, and turtles can't use GitLab projects yet on this Box Turtle.` };
     }
     const instance = ctx ? ctx.instance : await ensureInstance(tu, prof);
     const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));

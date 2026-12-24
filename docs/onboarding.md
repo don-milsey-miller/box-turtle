@@ -9,7 +9,7 @@ done, and re-running it is also how you update.
 - **Hardware virtualization** turned on in the firmware settings (Intel VT-x or AMD-V), so `/dev/kvm` exists.
 - 8 GB RAM, a 64-bit x86-64-v3 CPU, **60 GB free disk** (a running turtle's workspace can grow to 10 GB).
 - An account with `sudo`, used **once** for the system step.
-- A ChatGPT subscription for the model, and a GitHub account.
+- A ChatGPT subscription for the model, and a GitHub account or your own GitLab Community Edition server (19.7 or newer).
 
 ## Set up
 ```bash
@@ -40,7 +40,7 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
    doesn't load (`http://127.0.0.1:1455/…`): that's expected. Copy that whole address, paste it into the terminal,
    then type `/quit`. The dashboard takes you back to Connections and says whether the sign-in was saved. The
    sign-in is stored on this computer, never in central command.
-4. **Connect GitHub** (required) on the same page: on the GitHub card, **Turtle access** → **Set up**, then **Connect GitHub**. GitHub opens with the Box Turtle app's
+4. **Connect GitHub or GitLab** (one of the two is required). For GitLab see [below](#connecting-gitlab). For GitHub, on the same page: on the GitHub card, **Turtle access** → **Set up**, then **Connect GitHub**. GitHub opens with the Box Turtle app's
    settings filled in; choose **Create GitHub App**. Back in Box Turtle, choose **Install the app on GitHub** and pick
    the repositories turtles may use (**Only select repositories** sets a hard limit). The app's key goes to this
    computer only. (Command-line alternative: `python3 -I ~/.local/share/box-turtle/host/bt-github.py setup --app-id
@@ -52,6 +52,33 @@ Run it as your normal user, not with `sudo`. It asks for your password once if t
 6. Run `./onboard.sh` again to run the self-test.
    **Your own model server** (optional, instead of or as well as ChatGPT): see [below](#using-your-own-model-server).
 7. **Backups** (optional): on the GitHub card, **Backups** → **Set up**. See [backup.md](backup.md).
+
+Box Turtle only warns about a code host you use: with GitLab only, you see no GitHub warnings, and the other way
+round.
+
+## Connecting GitLab
+Box Turtle works with one self-managed GitLab Community Edition server, version 19.7 or newer (ADR 0045). GitLab.com
+and the paid editions aren't supported.
+
+1. In GitLab, as a person who is **Owner of the group** your turtles will work in (or Maintainer of each project),
+   make a personal access token with the **api** scope. Give it at least a few days; Box Turtle renews it before it
+   runs out. Don't use an administrator's token unless you must: a copy of the setup token can do anything its user
+   can.
+2. In Box Turtle, **Connections** → **GitLab** → **Set up GitLab**. Enter the server's address (its `external_url`,
+   `https://` only), the setup token and, if the server's certificate comes from your own CA, that CA's certificate.
+   If this computer can't find the server by name, enter its IP in **Connect to IP**; the certificate is still checked
+   for the name, never skipped.
+3. Give a profile GitLab projects (`gitlab:group/project` in its file) and approve them. Box Turtle then makes two
+   project access tokens on each project, a turtle token (Developer) and a merging token (Maintainer), and revokes
+   them when no profile uses the project. It renews every token when 7 days or fewer are left.
+
+No GitLab token ever goes into a turtle: turtles will reach GitLab through this computer, which adds the project's
+token and allows only the projects and the access their profile has. Turtles can't use GitLab projects yet (that comes
+next); for now the connection, the tokens and the approvals work. GitLab's own Maintainers and Owners can still merge
+in GitLab's pages, which Box Turtle can't prevent on the Community Edition.
+
+Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
+each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.
 
 ## Using your own model server
 Turtles can use models from an OpenAI-compatible server: Ollama, vLLM, llama.cpp's `llama-server`, or a hosted
@@ -90,7 +117,7 @@ addresses themselves. The key stays on this computer.
 | `~/.local/share/box-turtle/instances/` | Each turtle's durable workspace (`work.ext4`, 10 GB reserved, sparse) |
 | `~/.local/share/box-turtle/artifacts/` | Files turtles shared with their group |
 | `~/.local/share/box-turtle/limits.json`, `capacity.json` | Adjusted limits; daily peaks and refused launches |
-| `~/.config/box-turtle/credentials/` | Model sign-in, model servers and their keys (`inference.json`), and the two GitHub App keys (only readable by you) |
+| `~/.config/box-turtle/credentials/` | Model sign-in, model servers and their keys (`inference.json`), the GitHub App keys, and the GitLab address, setup token and project tokens (`gitlab.json`) (only readable by you) |
 | `~/.config/systemd/user/bt-supervisor.service` | The service |
 
 Problems: see [troubleshooting.md](troubleshooting.md).
