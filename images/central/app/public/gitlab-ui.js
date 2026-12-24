@@ -10,6 +10,7 @@ async function refreshGitlab() {
     gitlab = await fetch('/api/gitlab').then((r) => r.json());
     if (!gitlab.ok) throw new Error(gitlab.error || 'unknown error');
     providerUse = gitlab.uses || null;
+    if (typeof pdialog !== 'undefined' && pdialog.open) renderGlPicker(selectedRepos());   // keep the editor's ticks
     const s = gitlab.state;
     const syncErr = gitlab.sync && gitlab.sync.errors && Object.keys(gitlab.sync.errors).length;
     connState.gitlab = s === 'connected' ? (syncErr ? 'tokens' : 'ok') : s === 'attention' ? 'attention' : s === 'unfinished' ? 'unfinished' : 'off';

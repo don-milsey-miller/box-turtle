@@ -152,9 +152,18 @@
         <div id="gh-repos-box">
           <b>GitHub repositories</b> <span class="hint">cloned into /work; 1-hour passes for these repositories only</span>
           <div id="gh-repo-list" class="repo-pick" role="group" aria-label="GitHub repositories"></div>
-          <div class="inline-group" role="radiogroup" aria-label="GitHub access">
+          <div id="gl-repos-box">
+            <b>GitLab projects</b> <span class="hint">cloned into /work; reached only through Box Turtle, never with a token</span>
+            <div id="gl-repo-list" class="repo-pick" role="group" aria-label="GitLab projects"></div>
+            <div class="inline-group" id="gl-repo-add-row">
+              <input id="gl-repo-add" type="text" placeholder="group/project" aria-label="GitLab project to add (group/project)" autocomplete="off" spellcheck="false">
+              <button type="button" id="gl-repo-add-btn" class="small secondary">Add project</button>
+              <span id="gl-repo-add-msg" class="hint" role="status"></span>
+            </div>
+          </div>
+          <div class="inline-group" role="radiogroup" aria-label="Repository access">
             <label class="inline"><input type="radio" name="github_access" value="read"> Read only</label>
-            <label class="inline"><input type="radio" name="github_access" value="write"> Read and write (branches and pull requests)</label>
+            <label class="inline"><input type="radio" name="github_access" value="write"> Read and write (branches and pull or merge requests)</label>
           </div>
           <div id="gh-protection"></div>
         </div>

@@ -81,11 +81,13 @@ MSG = dict(text_max=8000, min_interval_s=3, window_s=600, window_max=30, inbox_m
 BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 
 # Repository providers (ADR 0045). A repository identity is a bare "owner/name" (GitHub, handled by bt-github.py, as
-# it always was) or "gitlab:group/sub/project". GitLab reaches the host only through its connection and proxy
-# (#155), which aren't built yet, so every operation that names a GitLab project is refused here, before any provider
-# code runs. This is the one place a GitLab provider plugs in.
+# it always was) or "gitlab:group/sub/project" (bt-gitlab.py: the connection and the turtle proxy). A github_* request
+# that names a GitLab project is refused here, before any provider code runs; a launch carries GitLab projects in its
+# own profile.gitlab (#156).
 GITLAB_PREFIX = "gitlab:"
-GITLAB_OFF = "Turtles can't use GitLab projects yet on this Box Turtle."
+GITLAB_OFF = "That is a GitLab project: GitHub requests can't use it."
+GITLAB_HANDOFF_OFF = "Hand-offs of GitLab branches aren't supported yet on this Box Turtle (they come with merge request approval)."
+GITLAB_ID_RE = re.compile(r"^gitlab:(?!.*\.\.)(?!.*//)[A-Za-z0-9_][A-Za-z0-9_.\-/]{0,254}(?<![./])$")
 
 
 def repo_provider(repo):
@@ -623,7 +625,7 @@ class Turtle:
     def summary(self):
         return {"id": self.id, "turtle": self.turtle, "mode": self.mode, "slot": self.slot, "state": self.state,
                 "started": self.started, "ended": self.ended, "profile": self.profile, "profile_name": self.profile_name,
-                "github": self.github, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
+                "github": self.github, "gitlab": self.gitlab, "instance": self.instance, "group": self.group, "mem_mb": self.mem,
                 "idle_s": int(time.time() - self.last_activity), "task": self.task, "attached": len(self.clients),
                 "rows": self.rows, "cols": self.cols, "model_conn": self.model_conn, "model_wait": self.model_wait,
                 "capabilities": sorted(self.grants), "tools": self.tools}
@@ -1041,6 +1043,8 @@ class Supervisor:
             if gh:
                 if not isinstance(gh, dict) or gh.get("access") not in ("read", "write"):
                     return {"ok": False, "error": "github access must be read or write"}
+                if isinstance(gh.get("repos"), list) and any(repo_provider(x) == "gitlab" for x in gh["repos"]):
+                    return {"ok": False, "error": "GitLab projects go in profile.gitlab, not profile.github"}
                 try:
                     gh = {"repos": btgithub.check_repos(gh.get("repos")), "access": gh["access"]}
                 except btgithub.GitHubError as e:
@@ -1054,7 +1058,16 @@ class Supervisor:
                 cap_run = check_cap_run(profile.get("capability_run"))
             except ValueError as e:
                 return {"ok": False, "error": f"capabilities: {e}"}
-            profile = {**profile, "github": gh or None, "pi_settings": settings, "model_conn": model_conn,
+            gl = profile.get("gitlab")
+            if gl:
+                if not isinstance(gl, dict) or gl.get("access") not in ("read", "write"):
+                    return {"ok": False, "error": "gitlab access must be read or write"}
+                repos = gl.get("repos")
+                if (not isinstance(repos, list) or not 0 < len(repos) <= 20
+                        or not all(isinstance(x, str) and GITLAB_ID_RE.match(x) and not x.endswith(".git") for x in repos)):
+                    return {"ok": False, "error": "gitlab repos: 1 to 20 gitlab:group/project identities"}
+                gl = {"repos": list(dict.fromkeys(repos)), "access": gl["access"]}
+            profile = {**profile, "github": gh or None, "gitlab": gl or None, "pi_settings": settings, "model_conn": model_conn,
                        "grants": grants, "cap_ext": cap_ext, "cap_run": cap_run, "cap_skipped": skipped}
         assignment = req.get("assignment")
         if assignment is not None:
@@ -1169,6 +1182,7 @@ class Supervisor:
                     with open(os.path.join(sdir, "models.json"), "w") as fh:
                         json.dump(model_conn["models_json"], fh)
                     t.model_conn, t.model = model_conn["conn"]["id"], model_conn["model"]
+                gitconfig = ""
                 if profile.get("github"):   # a token of this VM's own, for exactly these repositories (revoked at stop)
                     gh = profile["github"]
                     try:
@@ -1182,10 +1196,24 @@ class Supervisor:
                         fh.write(tok["token"])
                     with open(os.path.join(sdir, "github-repos"), "w") as fh:
                         fh.write("\n".join(gh["repos"]) + "\n")
+                    gitconfig += (f"[user]\n\tname = {ident['name']}\n\temail = {ident['email']}\n"
+                                  "[credential \"https://github.com\"]\n\thelper = bt\n")
+                if profile.get("gitlab"):   # GitLab through the host proxy: the turtle never holds a token (ADR 0045)
+                    gl = profile["gitlab"]
+                    try:
+                        seed = await asyncio.to_thread(btgitlab.turtle_seed, gl["repos"], gl["access"])
+                    except btgitlab.GitLabError as e:
+                        raise RuntimeError(f"GitLab: {e}")
+                    t.gitlab = seed["grant"]
+                    with open(os.path.join(sdir, "gitlab-repos"), "w") as fh:
+                        fh.write(seed["repos"])
+                    for name, text in seed["files"].items():
+                        with open(os.path.join(sdir, name), "w") as fh:
+                            fh.write(text)
+                    gitconfig += seed["gitconfig"]
+                if gitconfig:
                     with open(os.path.join(sdir, "gitconfig"), "w") as fh:
-                        fh.write(f"[user]\n\tname = {ident['name']}\n\temail = {ident['email']}\n"
-                                 "[credential \"https://github.com\"]\n\thelper = bt\n"
-                                 "[init]\n\tdefaultBranch = main\n[push]\n\tautoSetupRemote = true\n")
+                        fh.write(gitconfig + "[init]\n\tdefaultBranch = main\n[push]\n\tautoSetupRemote = true\n")
             if probe:   # Check model: Pi's settings and models.json as a turtle would get them, and the token to read
                 with open(os.path.join(sdir, "settings.json"), "w") as fh:
                     json.dump(probe["pi_settings"], fh)
@@ -1228,7 +1256,7 @@ class Supervisor:
         cfg = {
             "boot-source": {"kernel_image_path": KERNEL, "boot_args":
                 f"console=ttyS0 reboot=k panic=1 pci=off quiet ip=10.200.{slot}.2::10.200.{slot}.1:255.255.255.252::eth0:off "
-                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} "
+                f"bt_dns=8.8.8.8 bt_mode={bt_mode} bt_cred={bt_cred} bt_tokens={int(mode not in ('login', 'probe'))} bt_model={int(bool(t.model_conn))} bt_gitlab={int(bool(t.gitlab))} "
                 f"bt_rows={rows} bt_cols={cols} init=/init-turtle.sh"
                 + (f" bt_netcheck={','.join(netcheck)}" if netcheck else "")},
             "drives": [
@@ -1400,6 +1428,20 @@ class Supervisor:
                         t.gitlab = {k: v for k, v in t.gitlab.items() if k in repos} or None
                         self.gitlab_close(t)
                 return r
+            if op == "gitlab_narrow":   # a profile's GitLab grant changed: its running turtles keep only what both allow
+                pid, repos, access = req.get("profile"), req.get("repos"), req.get("access")
+                if not isinstance(pid, str) or not isinstance(repos, list) or access not in ("read", "write", None):
+                    return {"ok": False, "error": "profile, repos and access (read, write or none)"}
+                narrowed = []
+                for t in self.turtles.values():
+                    if t.profile != pid or t.ended is not None or not t.gitlab:
+                        continue
+                    new = btgitlab.narrow(t.gitlab, repos, access)
+                    if new != t.gitlab:
+                        t.gitlab = new or None
+                        self.gitlab_close(t)
+                        narrowed.append(t.id)
+                return {"ok": True, "narrowed": narrowed}
             if op == "gitlab_disconnect":
                 for t in self.turtles.values():
                     if t.gitlab:
@@ -1539,7 +1581,7 @@ class Supervisor:
         if any(h.get(k) for k in ("repo", "branch", "commit")):
             repo, branch, commit = h.get("repo"), h.get("branch"), h.get("commit")
             if repo_provider(repo) == "gitlab":
-                raise ValueError(GITLAB_OFF)
+                raise ValueError(GITLAB_HANDOFF_OFF)
             if not t.github:
                 raise ValueError("this turtle has no GitHub repositories")
             if repo not in t.github["repos"]:
@@ -2383,8 +2425,8 @@ class Supervisor:
                 op, req = None, {}
             if op == "attach":
                 return await self.attach(req, reader, writer)
-            if isinstance(op, str) and (op.startswith("github_") or op == "launch") and gitlab_named(req):
-                resp = {"ok": False, "error": GITLAB_OFF}   # ADR 0045: no GitLab provider yet
+            if isinstance(op, str) and op.startswith("github_") and gitlab_named(req):
+                resp = {"ok": False, "error": GITLAB_OFF}   # ADR 0045: GitLab projects go through bt-gitlab
             elif op == "list":
                 resp = {"ok": True, "turtles": turtle_names(),
                         "vms": [t.summary() for t in self.turtles.values() if t.ended is None],
@@ -2495,7 +2537,7 @@ class Supervisor:
                 self.cred_problem = None
                 log("model sign-in removed from this host" if removed else "model sign-in: nothing to remove")
                 resp = {"ok": True, "removed": removed}
-            elif op in ("gitlab_status", "gitlab_connect", "gitlab_sync", "gitlab_disconnect"):   # ADR 0045
+            elif op in ("gitlab_status", "gitlab_connect", "gitlab_sync", "gitlab_disconnect", "gitlab_narrow"):   # ADR 0045
                 resp = await self.gitlab_control(op, req)
             elif op == "github_status":
                 try:

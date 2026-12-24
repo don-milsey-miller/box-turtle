@@ -53,9 +53,15 @@ coding agent (or a person) can draft a profile as a file. Examples: [`images/cen
 - Importing GitLab access needs your approval, like any new access. GitLab projects are approved for one GitLab
   address: if that address changes, the profile's GitLab projects need your approval again before its turtles can
   use them. GitHub repositories of the same profile are not affected.
-- **Turtles can't use GitLab projects yet.** GitLab can be connected (Connections → GitLab), and approving a profile's
-  GitLab projects makes their tokens, but a turtle whose repositories include one doesn't start, and says why, until
-  turtle access to GitLab is added.
+- **How turtles use GitLab projects.** Connect GitLab (Connections → GitLab); approving a profile's GitLab projects
+  makes their tokens. A turtle's GitLab projects are cloned into `/work/<last part of the path>` (`gitlab:grp/sub/app`
+  goes to `/work/app`, like GitHub repositories, so avoid two with the same last part), and it uses git and `glab`
+  through Box Turtle: it holds a placeholder, never a token. `access` applies to both providers: `read` can fetch and
+  read issues and merge requests; `write` can also push branches, open and edit merge requests (title, description,
+  labels) and comment. Approving and merging are refused by Box Turtle. Pushing to main is blocked by a guard in the
+  turtle and, where main is protected in GitLab (the default), by GitLab, since the turtle token is a Developer.
+  Commits are made as the project's turtle token bot. A turtle doesn't start if GitLab isn't connected or a project has no tokens yet, and says which. Making
+  a profile narrower (read only, or a project removed) applies to its running turtles at once.
 
 ## A model on a model server (version 2)
 ```json

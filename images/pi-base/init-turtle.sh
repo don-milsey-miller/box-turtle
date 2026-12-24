@@ -4,11 +4,12 @@
 #   bt_mode=interactive|job|probe|measure  bt_cred=inject|login  bt_tokens=1  bt_dns=<ip>  bt_rows/bt_cols
 #   bt_netcheck=<ip:port,...>  (self-test only) report whether each target accepts a TCP connection
 #   bt_model=1  the turtle's model uses an OpenAI-compatible connection: 127.0.0.1:11400 is bridged to vsock 1031
+#   bt_gitlab=1  the turtle has GitLab projects: 127.0.0.1:11433 is bridged to vsock 1033 (the host's GitLab proxy)
 # Disks (found by ext4 label): bt-work (/work: an instance's durable workspace, or a job's scratch disk),
 # bt-secrets (read-only seed: access token, prompts, GitHub token, inputs/). /agent and /tmp are RAM.
 # Host channels over vsock (CID 2): 1025 model token, 1026 GitHub token, 1027 shared files (bt-artifact),
 # 1028 task reports (bt-task), 1029 sign-in hand-back (sign-in VMs only), 1030 workflow messages (bt-message),
-# 1031 the model connection (the host's proxy; ADR 0033). The host answers only the ports it opened for this VM.
+# 1031 the model connection (the host's proxy; ADR 0033), 1033 GitLab (the host's proxy; ADR 0045). The host answers only the ports it opened for this VM.
 # Clean stop: the host sends Ctrl+Alt+Del; this script stops Pi, unmounts /work and powers off.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /tmp
@@ -50,7 +51,7 @@ if [ -n "$SECRETS_DEV" ]; then
   # granted action of a connected service. Pi loads both from /agent/extensions.
   [ -f /agent/extensions/grants.json ] && cp /opt/turtle/extensions/box-turtle-capabilities.ts /agent/extensions/
   chmod 600 /agent/auth.json /agent/github-token 2>/dev/null
-  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -f /agent/models.json ] && echo ', model connection')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -d /work/inputs ] && echo ', inputs')$( [ -f /agent/extensions/grants.json ] && echo ', capabilities')"
+  echo "BT: seed: $( [ -s /agent/auth.json ] && echo 'access token' || echo 'no token')$( [ -f /agent/APPEND_SYSTEM.md ] && echo ', profile prompt')$( [ -f /agent/AGENTS.md ] && echo ', AGENTS.md')$( [ -f /agent/models.json ] && echo ', model connection')$( [ -s /agent/github-token ] && echo ', GitHub token')$( [ -s /agent/gitlab-repos ] && echo ', GitLab projects')$( [ -d /work/inputs ] && echo ', inputs')$( [ -f /agent/extensions/grants.json ] && echo ', capabilities')"
 fi
 [ "$(arg bt_cred)" = login ] && echo "BT: sign-in mode (the new sign-in is handed back to the host when Pi exits)"
 
@@ -84,6 +85,17 @@ fi
 if [ "$(arg bt_model)" = 1 ]; then
   socat TCP-LISTEN:11400,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:2:1031 2>/dev/null &
 fi
+# GitLab (ADR 0045): git and glab talk to 127.0.0.1:11433; the host adds this turtle's token and allows only its own
+# projects and access. The turtle holds a placeholder, never a GitLab token.
+if [ "$(arg bt_gitlab)" = 1 ]; then
+  socat TCP-LISTEN:11433,bind=127.0.0.1,reuseaddr,fork VSOCK-CONNECT:2:1033 2>/dev/null &
+  export GITLAB_HOST=http://127.0.0.1:11433 GITLAB_TOKEN=bt-placeholder GLAB_SEND_TELEMETRY=0 GLAB_NO_PROMPT=1 \
+    GLAB_CHECK_UPDATE=false GLAB_CONFIG_DIR=/agent/glab
+  mkdir -p /agent/glab && chmod 700 /agent/glab
+  /opt/glab/bin/glab config set -g telemetry false >/dev/null 2>&1
+  /opt/glab/bin/glab config set -g check_update false >/dev/null 2>&1
+  for k in api_protocol git_protocol; do /opt/glab/bin/glab config set -g --host 127.0.0.1:11433 "$k" http >/dev/null 2>&1; done
+fi
 
 # Home and Pi sessions live on /work, so tool caches (npm, git) are writable and an interrupted task can be resumed
 # (Pi's /resume). Sign-in VMs keep everything in RAM.
@@ -115,6 +127,17 @@ if [ -s /agent/github-repos ] && [ -n "$WORK_DEV" ]; then
     if git clone -q "https://github.com/$repo.git" "/work/$name" 2>/tmp/clone.err; then echo "BT: github: cloned $repo"
     else echo "BT: github: could not clone $repo: $(tail -1 /tmp/clone.err)"; fi
   done < /agent/github-repos
+fi
+
+# Clone the profile's GitLab projects the same way, through the proxy (/work/<last part of the path>)
+if [ -s /agent/gitlab-repos ] && [ -n "$WORK_DEV" ]; then
+  while read -r path; do
+    [ -n "$path" ] || continue
+    name=${path##*/}
+    if [ -e "/work/$name" ]; then echo "BT: gitlab: /work/$name exists, not cloning"; continue; fi
+    if git clone -q "http://127.0.0.1:11433/$path.git" "/work/$name" 2>/tmp/clone.err; then echo "BT: gitlab: cloned $path"
+    else echo "BT: gitlab: could not clone $path: $(tail -1 /tmp/clone.err)"; fi
+  done < /agent/gitlab-repos
 fi
 
 if [ -n "$(arg bt_netcheck)" ]; then

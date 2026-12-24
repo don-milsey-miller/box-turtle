@@ -72,10 +72,13 @@ and the paid editions aren't supported.
    project access tokens on each project, a turtle token (Developer) and a merging token (Maintainer), and revokes
    them when no profile uses the project. It renews every token when 7 days or fewer are left.
 
-No GitLab token ever goes into a turtle: turtles will reach GitLab through this computer, which adds the project's
-token and allows only the projects and the access their profile has. Turtles can't use GitLab projects yet (that comes
-next); for now the connection, the tokens and the approvals work. GitLab's own Maintainers and Owners can still merge
-in GitLab's pages, which Box Turtle can't prevent on the Community Edition.
+No GitLab token ever goes into a turtle: turtles reach GitLab through this computer, which adds the project's
+token and allows only the projects and the access their profile has. A turtle's projects are cloned into `/work`, and
+it uses git and `glab` as usual: it can push branches, open and update merge requests and comment on issues, but
+can't approve or merge, and can't push to main where main is protected in GitLab (the default; a guard in the turtle
+blocks it too). GitLab's own Maintainers and Owners can still merge in GitLab's pages, which Box
+Turtle can't prevent on the Community Edition. Hand-offs of GitLab work between workflow steps, merging from Box
+Turtle, triggers and backups of GitLab projects come in later updates.
 
 Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
 each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.

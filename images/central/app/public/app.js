@@ -800,14 +800,44 @@ function renderProfileFiles(files) {
   $('#profile-files').innerHTML = files.length ? files.map((f) => `<li>${esc(f.name)} <span class="hint">(${Math.ceil(f.size / 1024)} KB)</span>
     <button type="button" class="small profile-file-del" data-name="${esc(f.name)}">remove</button></li>`).join('') : '<li class="hint">none</li>';
 }
-function selectedRepos() { return [...document.querySelectorAll('#gh-repo-list input:checked')].map((i) => i.value); }
+// Both lists feed the profile's one repository list (ADR 0045): bare owner/name is GitHub, gitlab:path is GitLab
+const isGl = (r) => r.startsWith('gitlab:');
+const repoName = (r) => (isGl(r) ? `GitLab ${r.slice(7)}` : r);
+function selectedRepos() { return [...document.querySelectorAll('#gh-repo-list input:checked, #gl-repo-list input:checked')].map((i) => i.value); }
 function renderRepoPicker(selected) {
   const box = $('#gh-repo-list');
   const installed = github && github.state === 'connected' ? github.repositories : [];
-  const all = [...new Set([...installed, ...selected])].sort();
-  if (!all.length) { box.innerHTML = '<p class="hint">Connect GitHub on the <a href="#connections">Connections</a> page to choose repositories.</p>'; return; }
-  box.innerHTML = all.map((r, i) => `<label class="inline"><input type="checkbox" value="${esc(r)}" ${selected.includes(r) ? 'checked' : ''}>
+  const all = [...new Set([...installed, ...selected.filter((r) => !isGl(r))])].sort();
+  if (!all.length) box.innerHTML = '<p class="hint">Connect GitHub on the <a href="#connections">Connections</a> page to choose repositories.</p>';
+  else box.innerHTML = all.map((r, i) => `<label class="inline"><input type="checkbox" value="${esc(r)}" ${selected.includes(r) ? 'checked' : ''}>
     ${esc(r.split('/')[1])}${installed.includes(r) ? '' : ' <span class="hint">(not installed)</span>'}</label>`).join('');
+  renderGlPicker(selected);
+}
+// GitLab: the projects Box Turtle has tokens for, the profile's own, and any added here (tokens are made on approval)
+function renderGlPicker(selected, extra = []) {
+  const on = typeof gitlab !== 'undefined' && gitlab && ['connected', 'attention'].includes(gitlab.state);
+  const known = on ? (gitlab.projects || []).map((p) => p.repo) : [];
+  const all = [...new Set([...known, ...selected.filter(isGl), ...extra])].sort();
+  const ready = new Set(on ? (gitlab.projects || []).filter((p) => p.tokens && p.tokens.turtle).map((p) => p.repo) : []);
+  $('#gl-repos-box').hidden = !on && !all.length;
+  $('#gl-repo-add-row').hidden = !on;
+  $('#gl-repo-list').innerHTML = !all.length
+    ? '<p class="hint">No GitLab projects yet. Add one by its path, such as group/project.</p>'
+    : all.map((r) => `<label class="inline" title="${esc(r.slice(7))}"><input type="checkbox" value="${esc(r)}" ${selected.includes(r) || extra.includes(r) ? 'checked' : ''}>
+    ${esc(r.slice(7).split('/').pop())}${!on ? ' <span class="hint">(GitLab not connected)</span>' : ready.has(r) ? '' : ' <span class="hint">(tokens made on approval)</span>'}</label>`).join('');
+}
+function addGlProject() {
+  const v = $('#gl-repo-add').value.trim().replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+  const msg = $('#gl-repo-add-msg');
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$/.test(v) || v.includes('..')) {
+    msg.textContent = 'Give the project path, such as group/project or group/subgroup/project.'; return;
+  }
+  const id = `gitlab:${v}`;
+  const cur = selectedRepos();
+  if (!cur.includes(id)) cur.push(id);
+  renderGlPicker(cur, [id]);
+  $('#gl-repo-add').value = ''; msg.textContent = `Added ${v}.`;
+  updateApproval();
 }
 function renderTools(tools) {
   const all = lastStatus?.tools?.length ? lastStatus.tools : ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
@@ -824,17 +854,20 @@ function updateApproval() {
   if (!added.length && !toWrite.length && !caps.length) { box.hidden = true; $('#approve-check').checked = false; }
   else {
     const parts = [];
-    if (added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to <b>${added.map(esc).join(', ')}</b>`);
-    if (toWrite.length) parts.push(`write access (push branches, open pull requests) to <b>${toWrite.map(esc).join(', ')}</b>`);
+    if (added.length) parts.push(`${access === 'write' ? 'read and write' : 'read'} access to <b>${added.map((r) => esc(repoName(r))).join(', ')}</b>`);
+    if (toWrite.length) parts.push(`write access (push branches, open pull or merge requests) to <b>${toWrite.map((r) => esc(repoName(r))).join(', ')}</b>`);
     if (caps.length) parts.push(caps.map((c) => `<b>${esc(c)}</b>`).join(', '));
-    const note = !added.length && !toWrite.length ? ''
+    const widened = [...added, ...toWrite];
+    const ghNote = 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.';
+    const glNote = "On GitLab they reach only these projects, through Box Turtle, which refuses approving and merging. Git pushes to main are blocked in the turtle, and GitLab's protection of main (on by default) refuses their Developer token. Box Turtle makes the projects' tokens when you save.";
+    const note = !widened.length ? ''
       : access === 'write' || toWrite.length
-      ? 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
-      : "Read only: they can't change anything there.";
+      ? [widened.some((r) => !isGl(r)) ? ghNote : '', widened.some(isGl) ? glNote : ''].filter(Boolean).join(' ')
+      : `Read only: they can't change anything there.${widened.some(isGl) ? " Box Turtle makes the GitLab projects' tokens when you save." : ''}`;
     $('#approve-text').innerHTML = `This gives turtles from this profile ${parts.join(' and ')}. ${note}`;
     box.hidden = false;
   }
-  checkProtection(access === 'write' ? repos : []);
+  checkProtection(access === 'write' ? repos.filter((r) => !isGl(r)) : []);
 }
 let protectionReq = 0, protectionRepos = [];
 // Main-branch lock (ADR 0024): only merges you approve can update a locked main; turtles can't merge or push to it
@@ -876,9 +909,12 @@ document.addEventListener('click', async (e) => {
   }
 });
 document.addEventListener('change', (e) => {
-  if (e.target.closest('#gh-repo-list') || e.target.name === 'github_access') updateApproval();
+  if (e.target.closest('#gh-repo-list') || e.target.closest('#gl-repo-list') || e.target.name === 'github_access') updateApproval();
 });
+$('#gl-repo-add-btn').addEventListener('click', addGlProject);
+$('#gl-repo-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addGlProject(); } });
 async function openProfile(pid) {
+  $('#gl-repo-add-msg').textContent = '';
   pform.reset(); $('#profile-msg').textContent = ''; $('#name-err').textContent = ''; pform.name.removeAttribute('aria-invalid');
   $('#profile-advanced').open = false;
   pform.mem_mb.max = lastStatus?.mem_max || 2048;
