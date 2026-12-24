@@ -297,7 +297,7 @@ ${stepsLine(wf)}
   act or to know something. Don't send thanks, acknowledgements or "no reply needed" notes, and don't reply to them.
 - When your step is done, hand off with your report, so the next turtle gets exactly what you made:
   \`bt-task done "<summary>" --repo OWNER/NAME --branch BRANCH --commit <full SHA>\` for code you pushed
-  (git rev-parse HEAD), and \`--file NAME\` for each shared file the next turtle needs. Box Turtle checks them.
+  (git rev-parse HEAD; for a GitLab project, \`--repo gitlab:GROUP/PROJECT\`), and \`--file NAME\` for each shared file the next turtle needs. Box Turtle checks them.
 - When you receive code, check out exactly the commit you were given before you look at it.
 - The run's goal says what this run is about; your step's instructions set your job and its limits. Follow both.
   If they truly conflict (the goal asks for something your instructions rule out, or the other way round), don't

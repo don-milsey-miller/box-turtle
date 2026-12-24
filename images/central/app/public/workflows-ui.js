@@ -1320,15 +1320,42 @@ $('#we-panel').addEventListener('click', (e) => {
 let run = null, runGv = null;
 // A handed-off file opens as plain text in a new tab (#111)
 const fileHref = (f) => `/api/wf-runs/${encodeURIComponent(currentRun || '')}/files/${encodeURIComponent(f.name)}?v=${encodeURIComponent(f.version || 0)}`;
+// GitHub or GitLab (#157): links, and "pull request #4" or "merge request !4"
+const glRepo = (repo) => String(repo || '').startsWith('gitlab:');
+const repoText = (repo) => (glRepo(repo) ? String(repo).slice(7) : String(repo || ''));
+const provName = (repo) => (glRepo(repo) ? 'GitLab' : 'GitHub');
+const chgName = (repo) => (glRepo(repo) ? 'merge request' : 'pull request');
+const chgRef = (repo, n) => `${chgName(repo)} ${glRepo(repo) ? '!' : '#'}${n}`;
+const ChgRef = (repo, n) => { const t = chgRef(repo, n); return t[0].toUpperCase() + t.slice(1); };
+function commitHref(repo, sha) {
+  if (!glRepo(repo)) return `https://github.com/${repo}/commit/${sha}`;
+  return typeof gitlab !== 'undefined' && gitlab && gitlab.url ? `${gitlab.url}/${repoText(repo)}/-/commit/${sha}` : null;
+}
+const commitLink = (repo, sha) => {
+  const href = commitHref(repo, sha), text = `${esc(repoText(repo))}@${esc(sha.slice(0, 10))}`;
+  return href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${text}</a>` : text;
+};
 function handoffHtml(h) {
   if (!h) return '';
   const parts = [];
-  if (h.repo) parts.push(`<a href="https://github.com/${esc(h.repo)}/commit/${esc(h.commit)}" target="_blank" rel="noopener">${esc(h.repo)}@${esc(h.commit.slice(0, 10))}</a> on ${esc(h.branch)}`);
+  if (h.repo) parts.push(`${commitLink(h.repo, h.commit)} on ${esc(h.branch)}${glRepo(h.repo) ? ' (GitLab)' : ''}`);
   if (h.files) parts.push(h.files.map((f) => `<a href="${esc(fileHref(f))}" target="_blank" rel="noopener">${esc(f.name)} v${esc(f.version)}</a>`).join(', '));
   return `<span class="sub">Hand-off: ${parts.join('; ')}</span>`;
 }
 const MERGE_STATE = { clean: 'ready to merge', locked: 'main is locked: only Approve and merge can merge it (other branch rules still apply)', blocked: 'blocked by a branch rule (for example a required review)',
   dirty: 'conflicts with main', behind: 'behind main', unstable: 'checks are failing or running', unknown: 'still checking' };
+const GL_MERGE_STATE = { clean: 'ready to merge', locked: 'ready to merge; main is locked (only Maintainers may merge, no one may push)',
+  blocked: 'blocked by a GitLab rule (for example unresolved threads, or a draft)', dirty: 'conflicts with main',
+  behind: 'must be rebased onto main first', unstable: 'its pipeline must pass first (failed or still running)', unknown: 'still checking', closed: 'not open' };
+// GitLab merges only when main reads back as locked (#157): Approve and merge stays off until it does
+const glLockOk = (c) => !glRepo(c.repo) || !c.pr || c.pr.state === 'merged' || (c.pr.lock && c.pr.lock.locked === true);
+function glLockHtml(c) {
+  if (!glRepo(c.repo) || !c.pr || c.pr.state !== 'open') return '';
+  const l = c.pr.lock || {};
+  if (l.locked === true) return `<dt>Main locked?</dt><dd><span class="badge ok">Yes</span> Box Turtle merges only what you approve; GitLab Maintainers and Owners can still merge in GitLab</dd>`;
+  if (l.locked === null || l.locked === undefined) return `<dt>Main locked?</dt><dd><span class="badge warn">Can't tell</span> ${esc(l.why || 'GitLab didn\'t answer')}. Approve and merge waits until Box Turtle can check it.</dd>`;
+  return `<dt>Main locked?</dt><dd><span class="badge bad">No</span> ${esc(l.why || '')}. Lock main in the profile editor (Profiles, this turtle's profile), then approve.</dd>`;
+}
 function gateActions(step, { label = 'Approve', merge = false, can = true, backTo = '' } = {}) {
   const ids = step ? '' : ' id';   // the final gate keeps its ids
   return `<label>Note (optional for approve; tells the turtle what to fix when you send it back) <textarea class="gate-note"${ids ? ' id="gate-note"' : ''} rows="2" maxlength="4000"></textarea></label>
@@ -1342,12 +1369,20 @@ function gateActions(step, { label = 'Approve', merge = false, can = true, backT
 // One pull request at the final gate: what you'd merge, and whether it is still the tested commit
 function prHtml(c) {
   const pr = c.pr, matches = pr && pr.head_sha === c.commit, merged = pr && pr.state === 'merged';
-  if (c.merged) return `<dt>${esc(c.repo)}</dt><dd><span class="badge ok">Merged</span> <a href="${esc(c.merged.url)}" target="_blank" rel="noopener">pull request #${esc(c.merged.number)}</a> at ${esc(c.commit.slice(0, 10))}</dd>`;
-  return `<dt data-merge-pr>Tested code</dt><dd><a href="https://github.com/${esc(c.repo)}/commit/${esc(c.commit)}" target="_blank" rel="noopener">${esc(c.repo)}@${esc(c.commit.slice(0, 10))}</a> on ${esc(c.branch)} (handed off by ${esc(c.by)})</dd>
-    <dt>Pull request</dt><dd>${pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">#${esc(pr.number)} ${esc(pr.title)}</a> · ${esc(pr.state)}${pr.draft ? ' (draft)' : ''} · into ${esc(pr.base)}` : c.pr_error ? `<span class="msg bad">Couldn't ask GitHub: ${esc(c.pr_error)}</span>` : c.pr_checking ? '<span class="hint">Checking GitHub…</span>' : `<span class="msg bad">No pull request from ${esc(c.branch)} yet</span>`}</dd>
-    ${pr && merged ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> it was merged at the tested commit' : `<span class="badge bad">No</span> it was merged at ${esc(pr.head_sha.slice(0, 10))}, which wasn't tested: check main yourself, then Reject to close this run`}</dd>` : ''}
-    ${pr && !merged ? `<dt>Same commit?</dt><dd>${matches ? '<span class="badge ok">Yes</span> the pull request is still at the tested commit' : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
-    <dt>GitHub says</dt><dd>${esc(MERGE_STATE[pr.mergeable_state] || pr.mergeable_state || 'unknown')}</dd>` : ''}`;
+  const prov = provName(c.repo), word = chgName(c.repo), gl = glRepo(c.repo);
+  if (c.merged) return `<dt>${esc(repoText(c.repo))}</dt><dd><span class="badge ok">Merged</span> <a href="${esc(c.merged.url)}" target="_blank" rel="noopener">${esc(chgRef(c.repo, c.merged.number))}</a> at ${esc(c.commit.slice(0, 10))}${c.merged.unapproved ? ` in GitLab${c.merged.by ? ` by @${esc(c.merged.by)}` : ''}, outside Box Turtle's approval` : ''}</dd>`;
+  const states = gl ? GL_MERGE_STATE : MERGE_STATE;
+  return `<dt data-merge-pr="${gl ? 'gitlab' : 'github'}">Tested code</dt><dd>${commitLink(c.repo, c.commit)} on ${esc(c.branch)}${gl ? ' (GitLab)' : ''} (handed off by ${esc(c.by)})</dd>
+    <dt>${gl ? 'Merge request' : 'Pull request'}</dt><dd>${pr ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener">${gl ? '!' : '#'}${esc(pr.number)} ${esc(pr.title)}</a> · ${esc(pr.state)}${pr.draft ? ' (draft)' : ''} · into ${esc(pr.base)}` : c.pr_error ? `<span class="msg bad">Couldn't ask ${prov}: ${esc(c.pr_error)}</span>` : c.pr_checking ? `<span class="hint">Checking ${prov}…</span>` : `<span class="msg bad">No ${word} from ${esc(c.branch)} yet</span>`}</dd>
+    ${pr && merged ? `<dt>Same commit?</dt><dd>${matches ? `<span class="badge ok">Yes</span> it was merged at the tested commit${gl && pr.merged_by && !pr.merged_by_box_turtle ? ` (in GitLab by @${esc(pr.merged_by)}, outside Box Turtle's approval)` : ''}` : `<span class="badge bad">No</span> it was merged at ${esc(pr.head_sha.slice(0, 10))}, which wasn't tested: check main yourself, then Reject to close this run`}</dd>` : ''}
+    ${pr && !merged ? `<dt>Same commit?</dt><dd>${matches ? `<span class="badge ok">Yes</span> the ${word} is still at the tested commit` : `<span class="badge bad">No</span> it is now at ${esc(pr.head_sha.slice(0, 10))}: send it back to be tested again`}</dd>
+    <dt>${prov} says</dt><dd>${esc(states[pr.mergeable_state] || pr.mergeable_state || 'unknown')}${gl && pr.pipeline ? ` · pipeline ${pr.pipeline.url ? `<a href="${esc(pr.pipeline.url)}" target="_blank" rel="noopener">${esc(pr.pipeline.status)}</a>` : esc(pr.pipeline.status)}` : ''}</dd>
+    ${glLockHtml(c)}` : ''}`;
+}
+// "pull requests", "merge requests", or both
+function chgPlural(code) {
+  const k = [...new Set(code.map((c) => chgName(c.repo)))];
+  return k.length === 1 ? `${k[0]}s` : 'pull and merge requests';
 }
 function finalGateHtml(r) {
   const g = r.gate;
@@ -1355,25 +1390,28 @@ function finalGateHtml(r) {
   const code = g.code || [];
   if (r.state !== 'approval') {
     const done = code.filter((c) => c.merged);
-    return done.length ? `<section class="card"><p>${done.map((c) => c.merged.outside
-      ? `<a href="${esc(c.merged.url)}" target="_blank" rel="noopener">Pull request #${esc(c.merged.number)}</a> was merged on GitHub at the tested commit; you approved the run (${esc(when(c.merged.time))}).`
-      : `Merged <a href="${esc(c.merged.url)}" target="_blank" rel="noopener">pull request #${esc(c.merged.number)}</a> (${esc(c.repo)}) after your approval (${esc(when(c.merged.time))}).`).join('<br>')}</p></section>` : '';
+    return done.length ? `<section class="card"><p>${done.map((c) => (c.merged.unapproved
+      ? `<a href="${esc(c.merged.url)}" target="_blank" rel="noopener">${esc(ChgRef(c.repo, c.merged.number))}</a> was merged in GitLab${c.merged.by ? ` by @${esc(c.merged.by)}` : ''} at the tested commit, outside Box Turtle's approval (${esc(when(c.merged.time))}). Box Turtle merged nothing.`
+      : c.merged.outside
+      ? `<a href="${esc(c.merged.url)}" target="_blank" rel="noopener">${esc(ChgRef(c.repo, c.merged.number))}</a> was merged on ${provName(c.repo)} at the tested commit; you approved the run (${esc(when(c.merged.time))}).`
+      : `Merged <a href="${esc(c.merged.url)}" target="_blank" rel="noopener">${esc(chgRef(c.repo, c.merged.number))}</a> (${esc(repoText(c.repo))}) after your approval (${esc(when(c.merged.time))}).`)).join('<br>')}</p></section>` : '';
   }
   const open = code.filter((c) => !c.merged);
-  const ready = (c) => c.pr && ['open', 'merged'].includes(c.pr.state) && c.pr.head_sha === c.commit;
+  const ready = (c) => c.pr && ['open', 'merged'].includes(c.pr.state) && c.pr.head_sha === c.commit && glLockOk(c);
   const canMerge = open.every(ready), allOutside = open.length && open.every((c) => c.pr && c.pr.state === 'merged');
-  if (code.length && !github) refreshGithub();   // the run page polls, so the note appears on the next refresh
-  const noMerger = code.length && github && github.merger?.state !== 'connected';
+  const ghCode = code.filter((c) => !glRepo(c.repo));
+  if (ghCode.length && !github) refreshGithub();   // the run page polls, so the note appears on the next refresh
+  const noMerger = ghCode.some((c) => !c.merged) && github && github.merger?.state !== 'connected';
   const many = open.length > 1;
   const backTo = many ? `<label>Send back to <select class="gate-target">${open.map((c) => {
     const st = r.steps.find((x) => x.key === c.step_key);
-    return `<option value="${esc(c.step_key)}">${esc(st ? st.title : c.step_key)} (${esc(c.repo)} ${esc(c.branch)})</option>`;
+    return `<option value="${esc(c.step_key)}">${esc(st ? st.title : c.step_key)} (${esc(repoText(c.repo))} ${esc(c.branch)})</option>`;
   }).join('')}</select></label>` : '';
   return `<section class="card attention gate" data-step="" aria-labelledby="gate-h"><h2 id="gate-h">${code.length ? 'Approve and merge?' : 'Your approval'}</h2>
     <dl><dt>From</dt><dd>${esc(g.from || '')}: ${esc(g.report || '')}</dd>
       ${code.length ? code.map(prHtml).join('') : '<dt>Code</dt><dd>None handed off: approving ends the run.</dd>'}</dl>
-    ${many ? `<p class="note">One Approve merges all ${open.length} pull requests, each only at its tested commit. Every one is checked first; if GitHub then refuses one, those already merged stay merged and the run keeps waiting.</p>` : ''}
-    ${allOutside && canMerge ? '<p class="note">Already merged on GitHub. Approve closes the run as done; nothing more is merged.</p>' : ''}
+    ${many ? `<p class="note">One Approve merges all ${open.length} ${chgPlural(open)}, each only at its tested commit. Every one is checked first; if ${[...new Set(open.map((c) => provName(c.repo)))].join(' or ')} then refuses one, those already merged stay merged and the run keeps waiting.</p>` : ''}
+    ${allOutside && canMerge ? `<p class="note">Already merged on ${[...new Set(open.map((c) => provName(c.repo)))].join(' and ')}. Approve closes the run as done; nothing more is merged.</p>` : ''}
     ${noMerger && !allOutside ? `<p class="note">Merging isn't set up, so Approve and merge can't merge yet. <a href="#connections">Set up merging</a> on Connections (a separate GitHub App, so turtles can never merge themselves).</p>` : ''}
     ${gateActions(null, { label: code.length && !allOutside ? 'Approve and merge' : 'Approve', merge: code.length && !allOutside, can: canMerge, backTo })}</section>`;
 }
@@ -1382,17 +1420,18 @@ function stepGateHtml(r, st) {
   const g = st.gate || {}, ins = g.inputs || [];
   // The step that ends the run merges what was tested (#112): the server says which pull requests and commits
   const code = (g.code || []).filter((c) => !c.merged);
-  const ready = (c) => c.pr && ['open', 'merged'].includes(c.pr.state) && c.pr.head_sha === c.commit;
+  const ready = (c) => c.pr && ['open', 'merged'].includes(c.pr.state) && c.pr.head_sha === c.commit && glLockOk(c);
   const can = code.every(ready);
-  if (code.length && !github) refreshGithub();
-  const noMerger = code.length && github && github.merger?.state !== 'connected';
+  const ghCode = code.filter((c) => !glRepo(c.repo));
+  if (ghCode.length && !github) refreshGithub();
+  const noMerger = ghCode.length && github && github.merger?.state !== 'connected';
   const others = r.steps.filter((x) => x.state === 'active').length;
   return `<section class="card attention gate" data-step="${esc(st.key)}" aria-labelledby="gate-h-${esc(st.key)}"><h2 id="gate-h-${esc(st.key)}">${code.length ? `${esc(st.title)}: approve and merge?` : `Your approval: ${esc(st.title)}`}</h2>
     <dl>${ins.map((x) => `<dt>From</dt><dd>${esc(x.from || '')}: ${esc(x.report || '')} ${handoffHtml(x.handoff)}</dd>`).join('') || '<dt>From</dt><dd>Nothing handed off.</dd>'}
       ${code.map(prHtml).join('')}</dl>
     ${st.instructions ? `<p class="note">${esc(st.instructions)}</p>` : ''}
     ${others ? `<p class="hint">${others} other step${others === 1 ? ' is' : 's are'} still working; only this branch waits for you.</p>` : ''}
-    ${code.length ? `<p class="hint">This step ends the run: Approve and merge checks ${code.length > 1 ? `each of these ${code.length} pull requests is` : 'the pull request is'} still at the tested commit, then merges it into main.</p>` : ''}
+    ${code.length ? `<p class="hint">This step ends the run: Approve and merge checks ${code.length > 1 ? `each of these ${code.length} ${chgPlural(code)} is` : `the ${chgName(code[0].repo)} is`} still at the tested commit, then merges it into main.</p>` : ''}
     ${noMerger ? `<p class="note">Merging isn't set up, so Approve and merge can't merge yet. <a href="#connections">Set up merging</a> on Connections.</p>` : ''}
     ${gateActions(st.key, { label: code.length ? 'Approve and merge' : 'Approve', merge: code.length > 0, can })}</section>`;
 }
@@ -1468,7 +1507,7 @@ function renderRunPanel() {
   const earlier = r.history.filter((h) => h.step_key === st.key && (!k || h.id !== k.id)).sort((a, b) => (b.created || 0) - (a.created || 0));
   setHtml(panel, `<div class="we-panel-head"><div><h2>Step ${st.n}: ${esc(st.title)}</h2><small>${st.kind === 'approval' ? 'Your approval' : 'Turtle task'}</small></div></div>
     <p><span class="badge ${kind}">${esc(label)}</span></p>
-    ${st.kind === 'approval' ? `<p class="hint">${st.state === 'approval' ? 'Waiting for your decision: see the panel above the steps.' : st.state === 'done' ? 'You approved this step.' : 'The run waits here for you when the steps before it are done.'}</p>`
+    ${st.kind === 'approval' ? `<p class="hint">${st.state === 'approval' ? 'Waiting for your decision: see the panel above the steps.' : st.state === 'done' ? (st.merged_outside ? "Merged in GitLab, outside Box Turtle's approval: nobody approved it here." : 'You approved this step.') : 'The run waits here for you when the steps before it are done.'}</p>`
     : `<dl><dt>Turtle</dt><dd><a href="#turtle/${enc(st.turtle_id)}">${esc(st.turtle_name)}</a>${st.vm ? ` · ${st.state === 'done' && st.vm.state === 'running'
         ? 'its terminal is still open (it stops by itself when idle)' : esc(VM_LABEL[st.vm.state] || st.vm.state)}` : ''}</dd>
       ${after.length ? `<dt>Comes after</dt><dd>${esc(after.join(', '))}</dd>` : '<dt>Starts</dt><dd>with the run</dd>'}
@@ -1492,10 +1531,14 @@ const runSeen = new Map();   // the state this page last showed for each run, to
 // A decision another tab or window is carrying out (#58): its panel says so, with the same words this tab would use,
 // and every choice in it is off until it is done. Merging takes about 10 seconds per pull request.
 function decisionText(d) {
+  // GitHub-only wording is unchanged; GitLab says merge request (#157)
+  const one = d.gl && !d.gh ? 'the merge request' : d.gl ? 'the change' : 'the pull request';
+  const many = d.gl && !d.gh ? 'merge requests' : d.gl ? 'pull and merge requests' : 'pull requests';
+  const with_ = d.gl && !d.gh ? 'GitLab' : d.gl ? 'GitHub and GitLab' : 'GitHub';
   if (d.kind === 'send-back') return 'Your answer was received. Sending it back…';
   if (d.kind === 'reject') return 'Your answer was received. Rejecting…';
-  if (d.phase === 'checking') return `Your approval was received. Checking ${d.total === 1 ? 'the pull request' : `${d.total} pull requests`} with GitHub before merging…`;
-  if (d.phase === 'merging') return `Your approval was received. Merging ${d.total === 1 ? 'the pull request' : `pull request ${d.n} of ${d.total}`} into main…`;
+  if (d.phase === 'checking') return `Your approval was received. Checking ${d.total === 1 ? one : `${d.total} ${many}`} with ${with_} before merging…`;
+  if (d.phase === 'merging') return `Your approval was received. Merging ${d.total === 1 ? one : `${many.replace(/s$/, '')} ${d.n} of ${d.total}`} into main…`;
   return 'Your approval was received. Approving…';
 }
 function showDecision(r) {
@@ -1656,7 +1699,11 @@ document.addEventListener('click', async (e) => {
     catch (er) { restore(); if (m) { m.className = 'msg bad gate-msg'; m.textContent = er.message; } else alert(er.message); return; }
     finally { gateBusy = false; clearInterval(tick); }
     if (!gate) b.textContent = label;   // a button in the top bar stays on the page; a panel is drawn again
-    if (sub !== 'delete') refreshRun();
+    if (sub !== 'delete') {
+      await refreshRun();
+      // the panel you answered is gone (#157 UX check): focus goes to the run's heading, not lost on the page
+      if (gate && !document.contains(b) && (!document.activeElement || document.activeElement === document.body)) $('#h-run').focus();
+    }
   };
   const note = () => (gate ? gate.querySelector('.gate-note').value : '');
   if (b.id === 'run-unqueue') {
@@ -1682,12 +1729,16 @@ document.addEventListener('click', async (e) => {
     await post('resume', { note: n }, null, { button: 'Continuing…', state: 'Continuing…' });
   }
   if (b.classList.contains('gate-approve')) {
-    if (b.dataset.merge === '1' && !confirm('Merge into main now? Only the tested commit of each pull request is merged.')) return;
-    const prs = b.dataset.merge === '1' ? gate.querySelectorAll('[data-merge-pr]').length : 0;
+    const kinds = [...gate.querySelectorAll('[data-merge-pr]')].map((x) => x.dataset.mergePr);
+    const gl = kinds.includes('gitlab'), gh = kinds.includes('github');
+    const one = gl && !gh ? 'merge request' : gl ? 'pull or merge request' : 'pull request';
+    const many = gl && !gh ? 'merge requests' : gl ? 'pull and merge requests' : 'pull requests';
+    if (b.dataset.merge === '1' && !confirm(`Merge into main now? Only the tested commit of each ${one} is merged.`)) return;
+    const prs = b.dataset.merge === '1' ? kinds.length : 0;
     await post('approve', { note: note(), step }, null, prs
       ? { button: 'Merging…', state: 'Merging…', text: prs > 1
-        ? `Your approval was received. Merging ${prs} pull requests into main: Box Turtle merges one pull request every 10 seconds, so this takes about ${prs * 10} seconds.`
-        : 'Your approval was received. Merging the pull request into main…' }
+        ? `Your approval was received. Merging ${prs} ${many} into main: Box Turtle merges one ${one} every 10 seconds, so this takes about ${prs * 10} seconds.`
+        : `Your approval was received. Merging the ${one} into main…` }
       : { button: 'Approving…', state: 'Approving…', text: 'Your approval was received. Continuing the run…' });
   }
   if (b.classList.contains('gate-back')) {

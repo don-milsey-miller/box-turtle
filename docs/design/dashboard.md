@@ -233,6 +233,11 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
   **Add project** field takes `group/project` (Enter adds it ticked; the editor stays open; a wrong form says what to
   give). The approval text for a GitLab project says Box Turtle refuses approving and merging, and that pushes to main
   are blocked in the turtle and by GitLab's protection of main; the GitHub merge warning appears only for GitHub.
+- **Main on GitLab** (#157): with read and write, the editor says per GitLab project whether main is locked
+  (**Main locked**; not locked, with why and a **Lock main** button; or **Can't tell**, with why), that Approve and
+  merge on GitLab needs it, and, always, that GitLab Maintainers and Owners can still merge in GitLab's own pages.
+  **Lock main** reads **Locking…**, then the line says "Locked main in …" and focus moves to the next **Lock main**
+  or to that line; a refusal (a rule Box Turtle didn't make) is shown beside the button, which keeps focus.
 - **Extensions** (#82, ADR 0034): under Connections, a tick box per installed guest tool ("a tool that runs inside the
   turtle") and per permission of each connected service, in the extension's own words. A ticked permission that
   declares limits shows a field per limit (a list as comma-separated words, a number, yes/no/any; empty means not
@@ -349,7 +354,11 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
   **Send back**, **Reject**) while the other branches keep working. The final approval panel lists every pull request
   (tested commit, same commit?, GitHub's merge state, merged ones marked); with several, it says one Approve merges
   them all (one every 10 seconds) and **Send back** asks which step; **Approve and merge**, **Send back** with a note, **Reject**; a pull
-  request you already merged on GitHub at the tested commit counts as merged. The page opens at once: what GitHub
+  request you already merged on GitHub at the tested commit counts as merged. A GitLab change shows as a merge
+  request (`!N`), links to GitLab, adds GitLab's pipeline and **Main locked?** (Yes; No, with why and where to lock it;
+  Can't tell), and **Approve and merge** stays off until main is locked. A merge request merged in GitLab at the tested
+  commit while the run waits ends the run as done, shown as merged in GitLab by @who, outside Box Turtle's approval
+  (never as yours). After a decision the panel goes and focus moves to the run's heading. The page opens at once: what GitHub
   says about each pull request is filled in a moment later ("Checking GitHub…", Approve off until then) and renewed
   about every 20 seconds; Approve always asks GitHub again before it merges. While a decision is carried out the panel
   says so: the pressed button reads **Merging…** (or Approving…, Sending back…, Rejecting…), the other choices are off,

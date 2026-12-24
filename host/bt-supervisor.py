@@ -86,7 +86,6 @@ BRANCH_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$")
 # own profile.gitlab (#156).
 GITLAB_PREFIX = "gitlab:"
 GITLAB_OFF = "That is a GitLab project: GitHub requests can't use it."
-GITLAB_HANDOFF_OFF = "Hand-offs of GitLab branches aren't supported yet on this Box Turtle (they come with merge request approval)."
 GITLAB_ID_RE = re.compile(r"^gitlab:(?!.*\.\.)(?!.*//)[A-Za-z0-9_][A-Za-z0-9_.\-/]{0,254}(?<![./])$")
 
 
@@ -227,6 +226,7 @@ btgithub = load_module("btgithub", BT_GITHUB)
 btinf = load_module("btinf", BT_INFERENCE)
 btext = load_module("btext", BT_EXT)
 btgitlab = load_module("btgitlab", BT_GITLAB)
+btgitlab.log = lambda m: log(f"GitLab: {m}")
 SECRET_PATTERNS.append(("GitLab token", re.compile(btgitlab.TOKEN_FORMAT.encode())))
 
 
@@ -1580,20 +1580,26 @@ class Supervisor:
         out = {}
         if any(h.get(k) for k in ("repo", "branch", "commit")):
             repo, branch, commit = h.get("repo"), h.get("branch"), h.get("commit")
-            if repo_provider(repo) == "gitlab":
-                raise ValueError(GITLAB_HANDOFF_OFF)
-            if not t.github:
+            gl = repo_provider(repo) == "gitlab"
+            if gl and not t.gitlab:
+                raise ValueError("this turtle has no GitLab projects")
+            if gl and repo not in t.gitlab:
+                raise ValueError(f"{repo!r} is not one of this turtle's GitLab projects ({', '.join(t.gitlab)})")
+            if gl and t.gitlab[repo] != "write":
+                raise ValueError(f"this turtle can only read {repo}: a hand-off of code needs write access")
+            if not gl and not t.github:
                 raise ValueError("this turtle has no GitHub repositories")
-            if repo not in t.github["repos"]:
+            if not gl and repo not in t.github["repos"]:
                 raise ValueError(f"{repo!r} is not one of this turtle's repositories ({', '.join(t.github['repos'])})")
             if not isinstance(branch, str) or not BRANCH_RE.match(branch):
                 raise ValueError("give the branch the work is on (--branch NAME)")
             if not isinstance(commit, str) or not SHA_RE.match(commit):
                 raise ValueError("give the full 40-character commit SHA (git rev-parse HEAD)")
             try:
-                ok, why = await asyncio.wait_for(asyncio.to_thread(btgithub.commit_exists, repo, commit, branch), 40)
-            except (btgithub.GitHubError, asyncio.TimeoutError) as e:
-                raise ValueError(f"couldn't check the commit with GitHub ({e or 'timeout'}); try again")
+                mod = btgitlab if gl else btgithub
+                ok, why = await asyncio.wait_for(asyncio.to_thread(mod.commit_exists, repo, commit, branch), 40)
+            except (btgithub.GitHubError, btgitlab.GitLabError, asyncio.TimeoutError) as e:
+                raise ValueError(f"couldn't check the commit with {'GitLab' if gl else 'GitHub'} ({e or 'timeout'}); try again")
             if not ok:
                 raise ValueError(why)
             out.update(repo=repo, branch=branch, commit=commit)
@@ -2116,6 +2122,70 @@ class Supervisor:
         log(f"merged {repo}#{number} at {sha[:12]} ({r['method']}) after the owner's approval")
         return {"ok": True, **r}
 
+    async def gitlab_merge(self, req):
+        """Merge the GitLab merge request the owner approved (#157): the exact tested commit, only into the default
+        branch, only when main reads back as locked right now; shares github_merge's one-per-10-seconds pace."""
+        repo, number, sha = req.get("repo"), req.get("number"), req.get("commit")
+        if repo_provider(repo) != "gitlab":
+            return {"ok": False, "error": "not a GitLab project"}
+        if not isinstance(number, int) or isinstance(number, bool) or not 0 < number < 10**9:
+            return {"ok": False, "error": "bad merge request number"}
+        if not isinstance(sha, str) or not SHA_RE.match(sha):
+            return {"ok": False, "error": "give the full 40-character commit SHA"}
+        now = time.time()
+        if now - getattr(self, "merge_last", 0) < 10:
+            return {"ok": False, "error": "one merge at a time; try again in a few seconds"}
+        self.merge_last = now
+        try:
+            r = await asyncio.to_thread(btgitlab.merge, repo, number, sha)
+        except btgitlab.GitLabError as e:
+            log(f"merge of {repo}!{number} refused: {e}")
+            return {"ok": False, "error": str(e), "kind": e.kind}
+        log(f"merged {repo}!{number} at {sha[:12]} ({r['method']}) after the owner's approval")
+        return {"ok": True, **r}
+
+    async def gitlab_lock(self, req):
+        """Lock main on GitLab: only when the owner pressed Lock main. At most one every 5 seconds; logged."""
+        repo = req.get("repo")
+        if repo_provider(repo) != "gitlab":
+            return {"ok": False, "error": "not a GitLab project"}
+        now = time.time()
+        if now - getattr(self, "lock_last", 0) < 5:
+            return {"ok": False, "error": "one at a time; try again in a few seconds"}
+        self.lock_last = now
+        try:
+            r = await asyncio.to_thread(btgitlab.lock_main, repo)
+        except btgitlab.GitLabError as e:
+            log(f"lock of main in {str(repo)[:140]} refused: {e}")
+            return {"ok": False, "error": str(e)}
+        log(f"locked {r['branch']} in {r['repo']}: only approved merges update it")
+        return {"ok": True, **r}
+
+    async def gitlab_review(self, op, req):
+        """The approval gate's read-only GitLab requests and the tidy-up after a merge (#157). Merger token only."""
+        repo = req.get("repo")
+        try:
+            if op == "gitlab_protection":
+                repos = req.get("repos")
+                if not isinstance(repos, list) or not 0 < len(repos) <= 20 or not all(repo_provider(x) == "gitlab" for x in repos):
+                    return {"ok": False, "error": "repos: 1 to 20 gitlab: projects"}
+                return {"ok": True, "repos": await asyncio.to_thread(btgitlab.protection, repos)}
+            if repo_provider(repo) != "gitlab":
+                return {"ok": False, "error": "not a GitLab project"}
+            if op == "gitlab_mr":
+                branch = req.get("branch")
+                if not isinstance(branch, str) or not BRANCH_RE.match(branch):
+                    return {"ok": False, "error": "bad branch"}
+                return {"ok": True, "pr": await asyncio.to_thread(btgitlab.merge_request, repo, branch)}
+            if op == "gitlab_branches_cleanup":
+                brs = req.get("branches")
+                if not isinstance(brs, list) or not all(isinstance(x, str) and BRANCH_RE.match(x) for x in brs):
+                    return {"ok": False, "error": "bad branch names"}
+                return {"ok": True, **(await asyncio.to_thread(btgitlab.branches_cleanup, repo, req.get("merged"), brs))}
+        except btgitlab.GitLabError as e:
+            return {"ok": False, "error": str(e), "kind": e.kind}
+        return {"ok": False, "error": "unknown GitLab request"}
+
     async def notify(self, req):
         """A desktop notification for the owner (central command asks when no dashboard tab is open).
         Plain text only, bounded, at most one every 5 seconds and 30 an hour."""
@@ -2539,6 +2609,12 @@ class Supervisor:
                 resp = {"ok": True, "removed": removed}
             elif op in ("gitlab_status", "gitlab_connect", "gitlab_sync", "gitlab_disconnect", "gitlab_narrow"):   # ADR 0045
                 resp = await self.gitlab_control(op, req)
+            elif op in ("gitlab_mr", "gitlab_protection", "gitlab_branches_cleanup"):   # the approval gate (#157)
+                resp = await self.gitlab_review(op, req)
+            elif op == "gitlab_merge":   # only after the owner pressed Approve in the dashboard (#157)
+                resp = await self.gitlab_merge(req)
+            elif op == "gitlab_lock":   # only when the owner pressed Lock main (#157)
+                resp = await self.gitlab_lock(req)
             elif op == "github_status":
                 try:
                     resp = {"ok": True, **(await asyncio.to_thread(btgithub.status_info))}

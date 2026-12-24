@@ -38,7 +38,7 @@ const AUTO_CHECK_MS = 60 * 1000;                 // the front-of-line check on G
 const ISSUE_TEXT_MAX = 8000;
 
 // The host merges at most once every 10 s (ADR 0023), so one Approve with several pull requests waits between them
-module.exports = function workflows({ db, sup, P, q, T, ev = () => {}, mergeGapMs = 10500, extEnabled = async () => null }) {
+module.exports = function workflows({ db, sup, P, q, T, ev = () => {}, mergeGapMs = 10500, outsideEveryMs = 60000, extEnabled = async () => null }) {
   const I = T.internals;
   const tt = I.t;
   const ACTIVE = T.ACTIVE;
@@ -818,7 +818,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     for (const c of g.code || []) prCache.delete(`${c.repo} ${c.branch}`);   // a new hand-off: what was seen before is stale
     s.runGate.run('approval', JSON.stringify(gate), null, run.id);
     let url = null;   // the pull request, so Activity can open it (best effort: the gate works without it)
-    if (gate.code.length === 1) try { const pr = await sup({ op: 'github_pr', repo: gate.code[0].repo, branch: gate.code[0].branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
+    if (gate.code.length === 1) try { const pr = await sup({ op: prOp(gate.code[0].repo), repo: gate.code[0].repo, branch: gate.code[0].branch }); url = pr.ok && pr.pr ? pr.pr.url : null; } catch { /* no link */ }
     ev('workflow', `${run.name} needs your approval: merge ${gate.code.map((c) => `${c.repo} ${c.branch} (tested at ${c.commit.slice(0, 10)})`).join(', ')}`,
       { level: 'attention', url, ref: `run:${run.id}` });
     issueNote(run, `the work is ready for review${url ? ` in ${url}` : ''}: the run waits for the person's approval before anything is merged.`);
@@ -867,8 +867,11 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     if (!code.length) { await finish(run, 'done', `Approved by you${n ? `: ${n}` : ''}`); return { ok: true }; }
     // Recorded at once (#58): asking GitHub about every pull request first takes a few seconds each
     const open = code.filter((c) => !c.merged).length;
-    decided(run.id, { phase: 'checking', total: open, step: stepKey || null });
-    ev('workflow', `You approved ${run.name}: checking ${open === 1 ? 'its pull request' : `its ${open} pull requests`} with GitHub, then merging`);
+    decided(run.id, { phase: 'checking', total: open, step: stepKey || null,
+      gl: code.some((c) => !c.merged && R.isGitLab(c.repo)), gh: code.some((c) => !c.merged && !R.isGitLab(c.repo)) });
+    const provs = [...new Set(code.filter((c) => !c.merged).map((c) => PROV(c.repo)))].join(' and ');
+    const kinds = [...new Set(code.filter((c) => !c.merged).map((c) => R.changeName(c.repo)))];
+    ev('workflow', `You approved ${run.name}: checking ${open === 1 ? `its ${kinds[0]}` : `its ${open} ${kinds.length === 1 ? `${kinds[0]}s` : 'pull and merge requests'}`} with ${provs}, then merging`);
     let link = null;
     // A refused merge is recorded in Activity (D12) as well as shown to you
     const refuse = (msg, status) => {
@@ -881,18 +884,18 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     for (const c of code) {
       if (c.merged) continue;
       let pr;
-      try { pr = await sup({ op: 'github_pr', repo: c.repo, branch: c.branch }); } catch (e) { throw refuse(`${where(c)}GitHub couldn't be reached: ${e.message || e}`, 502); }
-      if (!pr.ok) throw refuse(`${where(c)}GitHub: ${pr.error}`, 502);
+      try { pr = await sup({ op: prOp(c.repo), repo: c.repo, branch: c.branch }); } catch (e) { throw refuse(`${where(c)}${PROV(c.repo)} couldn't be reached: ${e.message || e}`, 502); }
+      if (!pr.ok) throw refuse(`${where(c)}${PROV(c.repo)}: ${pr.error}`, 502);
       link = pr.pr ? pr.pr.url : link;
-      // Already merged on GitHub (for example by you, as an admin of a locked repository): it counts, but only if what
-      // was merged is exactly the tested commit. Nothing more is merged for it.
+      // Already merged on GitHub or GitLab (for example by you, as an admin of a locked repository): it counts, but only
+      // if what was merged is exactly the tested commit. Nothing more is merged for it.
       if (pr.pr && pr.pr.state === 'merged') {
-        if (pr.pr.head_sha !== c.commit) throw refuse(`${where(c)}Pull request #${pr.pr.number} was merged on GitHub at ${pr.pr.head_sha.slice(0, 10)}, which wasn't tested (tested ${c.commit.slice(0, 10)}). Check main yourself, then Reject to close this run.`, 409);
-        c.merged = { number: pr.pr.number, url: pr.pr.url, sha: c.commit, method: 'outside', outside: true, base: pr.pr.base, time: Date.now() };
+        if (pr.pr.head_sha !== c.commit) throw refuse(`${where(c)}${Chg(c.repo, pr.pr.number)} was merged on ${PROV(c.repo)} at ${pr.pr.head_sha.slice(0, 10)}, which wasn't tested (tested ${c.commit.slice(0, 10)}). Check main yourself, then Reject to close this run.`, 409);
+        c.merged = { number: pr.pr.number, url: pr.pr.url, sha: c.commit, method: 'outside', outside: true, by: pr.pr.merged_by || null, base: pr.pr.base, time: Date.now() };
         continue;
       }
-      if (!pr.pr || pr.pr.state !== 'open') throw refuse(`${where(c)}There is no open pull request from ${c.branch} in ${c.repo}. Send it back asking for one, or reject the run.`, 409);
-      if (pr.pr.head_sha !== c.commit) throw refuse(`${where(c)}The pull request changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
+      if (!pr.pr || pr.pr.state !== 'open') throw refuse(`${where(c)}There is no open ${R.changeName(c.repo)} from ${c.branch} in ${R.label(c.repo)}. Send it back asking for one, or reject the run.`, 409);
+      if (pr.pr.head_sha !== c.commit) throw refuse(`${where(c)}The ${R.changeName(c.repo)} changed after it was tested (now ${pr.pr.head_sha.slice(0, 10)}, tested ${c.commit.slice(0, 10)}). Send it back to be tested again.`, 409);
       todo.push({ c, pr: pr.pr });
     }
     save();
@@ -901,15 +904,15 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     for (const [i, { c, pr }] of todo.entries()) {
       if (i > 0) await pause(mergeGapMs);
       decided(run.id, { phase: 'merging', total: todo.length, n: i + 1 });
-      const sofar = code.filter((x) => x.merged).map((x) => `#${x.merged.number}`);
+      const sofar = code.filter((x) => x.merged).map((x) => R.changeRef(x.repo, x.merged.number));
       const partly = sofar.length ? ` Merged so far: ${sofar.join(', ')}. Approve again to merge the rest.` : '';
       let m;
       try {
-        m = await sup({ op: 'github_merge', repo: c.repo, number: pr.number, commit: c.commit });
+        m = await sup({ op: mergeOp(c.repo), repo: c.repo, number: pr.number, commit: c.commit });
         // Something else merged a moment ago (another run): wait once and try again
-        if (busy(m)) { await pause(mergeGapMs); m = await sup({ op: 'github_merge', repo: c.repo, number: pr.number, commit: c.commit }); }
-      } catch (e) { throw refuse(`${where(c)}GitHub couldn't be reached: ${e.message || e}.${partly}`, 502); }
-      if (!m.ok) throw refuse(`${where(c)}GitHub didn't merge it: ${m.error}${partly}`, 409);
+        if (busy(m)) { await pause(mergeGapMs); m = await sup({ op: mergeOp(c.repo), repo: c.repo, number: pr.number, commit: c.commit }); }
+      } catch (e) { throw refuse(`${where(c)}${PROV(c.repo)} couldn't be reached: ${e.message || e}.${partly}`, 502); }
+      if (!m.ok) throw refuse(`${where(c)}${PROV(c.repo)} didn't merge it: ${m.error}${partly}`, 409);
       c.merged = { number: m.number, url: m.url, sha: m.sha, method: m.method, base: pr.base, time: Date.now() };
       save();
     }
@@ -919,13 +922,13 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     if (code.length === 1) {
       const c = code[0], mm = c.merged;
       if (mm.outside) {
-        await finish(fresh, 'done', `You approved; pull request #${mm.number} was already merged on GitHub at the tested commit (${c.commit.slice(0, 10)})${extra}`, mm.url);
+        await finish(fresh, 'done', `You approved; ${chg(c.repo, mm.number)} was already merged on ${PROV(c.repo)} at the tested commit (${c.commit.slice(0, 10)})${extra}`, mm.url);
         return { ok: true, already_merged: mm.number, url: mm.url };
       }
-      await finish(fresh, 'done', `You approved; merged pull request #${mm.number} into ${mm.base} (${c.commit.slice(0, 10)})${extra}`, mm.url);
+      await finish(fresh, 'done', `You approved; merged ${chg(c.repo, mm.number)} into ${mm.base} (${c.commit.slice(0, 10)})${extra}`, mm.url);
       return { ok: true, merged: mm.number, url: mm.url };
     }
-    await finish(fresh, 'done', `You approved; ${code.map((c) => `pull request #${c.merged.number} (${c.repo} ${c.branch}, ${c.commit.slice(0, 10)}) ${c.merged.outside ? 'was already merged' : 'merged'}`).join('; ')}${extra}`, code[0].merged.url);
+    await finish(fresh, 'done', `You approved; ${code.map((c) => `${chg(c.repo, c.merged.number)} (${c.repo} ${c.branch}, ${c.commit.slice(0, 10)}) ${c.merged.unapproved ? 'was merged outside Box Turtle' : c.merged.outside ? 'was already merged' : 'merged'}`).join('; ')}${extra}`, code[0].merged.url);
     return { ok: true, merged: code.map((c) => c.merged.number) };
   }
   // After the run's code is merged (#120): its branches whose every commit is part of what was merged go (the merged
@@ -941,8 +944,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       }
       const uniq = [...new Set(brs)].slice(0, 20);
       try {
-        const r = await sup({ op: 'github_branches_cleanup', repo: c.repo, merged: c.commit, branches: uniq }, 60000);
-        if (!r || !r.ok) { words.push(`branches kept (${(r && r.error) || "GitHub didn't answer"})`); continue; }
+        const r = await sup({ op: cleanupOp(c.repo), repo: c.repo, merged: c.commit, branches: uniq }, 60000);
+        if (!r || !r.ok) { words.push(`branches kept (${(r && r.error) || `${PROV(c.repo)} didn't answer`})`); continue; }
         if (r.deleted.length) words.push(`deleted the merged branch${r.deleted.length > 1 ? 'es' : ''} ${r.deleted.join(', ')}`);
         if (r.kept.length) words.push(`kept ${r.kept.map((x) => `${x.branch} (${x.why})`).join(', ')}`);
       } catch (e) { words.push(`branches kept (${e.message || e})`); }
@@ -1292,6 +1295,78 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     await deliverMessages();
     try { await releaseFinished(); } catch (e) { console.log(`BT-MGMT: releasing finished turtles: ${e.message}`); }
     for (const run of s.runsLive.all()) { try { noteWaits(run); } catch (e) { console.log(`BT-MGMT: issue note for ${run.id}: ${e.message}`); } }
+    try { await reconcileOutside(); } catch (e) { console.log(`BT-MGMT: merges outside Box Turtle: ${e.message}`); }
+  }
+
+  // A GitLab merge request merged in GitLab's own pages while its run waits to merge it (#157; owner's decision,
+  // 2026-12-24). Merged at exactly the tested commit: recorded as merged outside Box Turtle's approval (never as yours),
+  // nothing is merged again, and when every change of the run is merged the run ends as done. Merged at another commit:
+  // nothing changes here; the gate shows it and you decide. Both kinds of gate: the final gate, and an approval step
+  // that ends the run (only when all its changes were merged in GitLab; otherwise Approve finds them merged later).
+  // GitHub runs are unchanged (Approve closes them).
+  const outsideSeen = new Map();
+  async function outsideMerged(c) {
+    if (c.merged || !R.isGitLab(c.repo)) return null;
+    let r;
+    try { r = await sup({ op: 'gitlab_mr', repo: c.repo, branch: c.branch }); } catch { return null; }
+    const pr = r && r.ok ? r.pr : null;
+    if (!pr || pr.state !== 'merged' || pr.head_sha !== c.commit || pr.merged_by_box_turtle) return null;
+    return { number: pr.number, url: pr.url, sha: c.commit, method: 'outside', outside: true, unapproved: true,
+      by: pr.merged_by || null, base: pr.base, time: Date.now() };
+  }
+  const outsideWords = (c) => `${chg(c.repo, c.merged.number)} was merged in GitLab${c.merged.by ? ` by @${c.merged.by}` : ''} at the tested commit`;
+  async function reconcileOutside() {
+    for (const run of s.runsLive.all()) {
+      if (run.state !== 'approval' || deciding.has(run.id)) continue;
+      const fin = finalGate(run), p = progressOf(run);
+      const stepKeys = fin ? [] : stepsOf(run).filter((st) => p[st.key].state === 'approval').map((st) => st.key);
+      const pending = fin ? fin.code : stepKeys.flatMap((k) => stepMergeCode(run, k, (p[k].gate || {}).inputs));
+      if (!pending.some((c) => !c.merged && R.isGitLab(c.repo))) continue;
+      if (Date.now() - (outsideSeen.get(run.id) || 0) < outsideEveryMs) continue;
+      outsideSeen.set(run.id, Date.now());
+      await withRun(run.id, async () => {
+        const fresh = s.runGet.get(run.id);
+        if (!fresh || fresh.state !== 'approval') return;
+        const note = (c) => ev('workflow', `${fresh.name}: ${outsideWords(c)}, outside Box Turtle's approval`,
+          { level: 'attention', url: c.merged.url, ref: `run:${run.id}` });
+        const end = async (gate) => {
+          const said = gate.code.map((c) => (c.merged.unapproved ? `${outsideWords(c)} (${c.commit.slice(0, 10)})`
+            : `${chg(c.repo, c.merged.number)} ${c.merged.outside ? 'was already merged' : 'merged'}`)).join('; ');
+          await finish(s.runGet.get(run.id), 'done', `Merged outside Box Turtle's approval: ${said}. Nothing was merged by Box Turtle`, gate.code[0].merged.url);
+        };
+        const gate = finalGate(fresh);
+        if (gate) {
+          let changed = false;
+          for (const c of gate.code) {
+            const m = await outsideMerged(c);
+            if (m) { c.merged = m; changed = true; note(c); }
+          }
+          if (!changed) return;
+          s.runGate.run('approval', JSON.stringify(gate), null, run.id);
+          prForget(fresh);
+          if (gate.code.every((c) => c.merged)) await end(gate);   // else the rest still waits for your Approve
+          return;
+        }
+        // An approval step that ends the run: only when every change it would merge was merged in GitLab
+        const pp = progressOf(fresh);
+        for (const st of stepsOf(fresh).filter((x) => pp[x.key].state === 'approval')) {
+          const g = pp[st.key].gate || {}, code = stepMergeCode(fresh, st.key, g.inputs);
+          if (!code.length || !code.every((c) => R.isGitLab(c.repo))) continue;
+          for (const c of code) c.merged = await outsideMerged(c);
+          if (!code.every((c) => c.merged)) continue;
+          code.forEach(note);
+          const ins = g.inputs || [];
+          mutate(fresh.id, (q) => { q[st.key] = { state: 'done', out: { key: st.key, from: 'GitLab', outside: true, inputs: ins,
+            report: "Merged in GitLab, outside Box Turtle's approval: nobody approved it here." } }; });
+          const fg = { kind: 'final', title: 'Approve and merge', from: ins.map((x) => x.from).join(', '), report: ins.map((x) => x.report).join(' · '),
+            code, opened: Date.now() };
+          s.runGate.run('approval', JSON.stringify(fg), null, fresh.id);
+          prForget(s.runGet.get(fresh.id));
+          await end(fg);
+          return;
+        }
+      });
+    }
   }
 
   // ---------- automatic runs (#25, ADR 0030) ----------
@@ -1623,12 +1698,19 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
   // the run page never waits for it: it shows what was last seen and the answer is renewed in the background, all pull
   // requests at once. Approve never trusts this: it asks GitHub again itself before merging (approve(), below).
   const prCache = new Map(), PR_FRESH_MS = 20000;
+  // The host requests and words for a repository's provider (#157). GitHub's are unchanged.
+  const PROV = (repo) => (R.isGitLab(repo) ? 'GitLab' : 'GitHub');
+  const prOp = (repo) => (R.isGitLab(repo) ? 'gitlab_mr' : 'github_pr');
+  const mergeOp = (repo) => (R.isGitLab(repo) ? 'gitlab_merge' : 'github_merge');
+  const cleanupOp = (repo) => (R.isGitLab(repo) ? 'gitlab_branches_cleanup' : 'github_branches_cleanup');
+  const chg = (repo, n) => `${R.changeName(repo)} ${R.changeRef(repo, n)}`;   // "pull request #4", "merge request !4"
+  const Chg = (repo, n) => { const t = chg(repo, n); return t[0].toUpperCase() + t.slice(1); };
   function prSeen(c) {
     const key = `${c.repo} ${c.branch}`;
     let e = prCache.get(key);
     if (!e) { e = { at: 0, value: null, pending: null }; prCache.set(key, e); }
     if (!e.pending && Date.now() - e.at > PR_FRESH_MS) {
-      e.pending = sup({ op: 'github_pr', repo: c.repo, branch: c.branch })
+      e.pending = sup({ op: prOp(c.repo), repo: c.repo, branch: c.branch })
         .then((pr) => { e.value = { pr: pr.ok ? pr.pr : null, pr_error: pr.ok ? null : pr.error }; })
         .catch((err) => { e.value = { pr: null, pr_error: String(err.message || err) }; })
         .finally(() => { e.at = Date.now(); e.pending = null; });
@@ -1661,6 +1743,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
         const vm = mem && mem.instance_id ? (l.vms || []).find((v) => v.instance === mem.instance_id) : null;
         const e = p[st.key] || { state: 'waiting' };
         return { ...st, state: e.state, why: e.why || null, rounds: rounds[st.key] || 0, vm: vm ? { id: vm.id, state: vm.state } : null,
+          merged_outside: !!(e.out && e.out.outside),
           gate: e.state === 'approval' && e.gate ? { ...e.gate, inputs: redactInputs(e.gate.inputs),
             code: stepMergeCode(r, st.key, e.gate.inputs).map((c) => ({ ...c, ...prSeen(c) })) } : null,
           task: last ? { id: last.id, state: last.state, report: redact(last.report || ''), wait_kind: last.wait_kind || null, started: last.started, finished: last.finished,

@@ -684,3 +684,5 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+/* The approval gate's decisions are primary actions: 44 px targets (#157 UX check; the design guide's rule) */
+.gate .dialog-actions button { min-height: 44px; }

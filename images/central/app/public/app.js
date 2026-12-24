@@ -868,6 +868,7 @@ function updateApproval() {
     box.hidden = false;
   }
   checkProtection(access === 'write' ? repos.filter((r) => !isGl(r)) : []);
+  checkGlProtection(access === 'write' ? repos.filter(isGl) : []);
 }
 let protectionReq = 0, protectionRepos = [];
 // Main-branch lock (ADR 0024): only merges you approve can update a locked main; turtles can't merge or push to it
@@ -896,6 +897,54 @@ async function checkProtection(repos) {
       : `<p class="hint">Main is locked for every repository with write access: only merges you approve can update it.</p>`;
   } catch (e) { if (mine === protectionReq) el.innerHTML = `<p class="hint">Couldn't check whether main is locked: ${esc(e.message)}</p>`; }
 }
+// GitLab (#157): Approve and merge needs main locked, read back from GitLab right before each merge. Locked means push
+// "No one", merge "Maintainers", force push off, across every rule covering main; the merger token a Maintainer and the
+// turtle token below. GitLab Free can't name one merger, so GitLab Maintainers and Owners can still merge in GitLab.
+let glProtectionReq = 0, glProtectionRepos = [];
+function glLockLine(x) {
+  const name = esc(String(x.repo).replace(/^gitlab:/, ''));
+  if (x.locked === true) return `<li>${name}: <span class="badge ok">Main locked</span> no one may push to ${esc(x.branch)} and only Maintainers may merge; Box Turtle merges only what you approve</li>`;
+  if (x.locked === null) return `<li>${name}: <span class="badge warn">Can't tell</span> ${esc(x.why || '')}. Approve and merge is refused until Box Turtle can check it.</li>`;
+  return `<li>${name}: not locked (${esc(x.why || '')}). <button type="button" class="small secondary gl-lock" data-repo="${esc(x.repo)}">Lock main</button></li>`;
+}
+async function checkGlProtection(repos) {
+  const el = $('#gl-protection'), mine = ++glProtectionReq;
+  glProtectionRepos = repos;
+  if (!repos.length) { el.innerHTML = ''; return; }
+  el.innerHTML = '<p class="hint">Checking whether main is locked on GitLab…</p>';
+  const always = '<p class="hint">GitLab Maintainers and Owners can still merge in GitLab\'s own pages; Box Turtle can\'t stop that. A run whose merge request they merge at the tested commit ends as done, recorded as merged outside your approval.</p>';
+  try {
+    const r = await api(`/api/gitlab/protection?repos=${encodeURIComponent(repos.join(','))}`);
+    if (mine !== glProtectionReq) return;
+    if (!r.ok) throw new Error(r.error || 'GitLab didn\'t answer');
+    const open = r.repos.filter((x) => x.locked !== true);
+    el.innerHTML = (open.length ? `<div class="note"><b>Main isn't locked on GitLab</b> for ${open.map((x) => esc(String(x.repo).replace(/^gitlab:/, ''))).join(', ')}.
+      Approve and merge on GitLab needs it: Box Turtle checks the lock again right before each merge and refuses if it doesn't hold.
+      Lock main sets push to "No one", merge to "Maintainers" and turns force push off.
+      <ul>${r.repos.map(glLockLine).join('')}</ul><span id="gl-lock-msg" class="msg" role="status"></span></div>`
+      : '<p class="hint">Main is locked on GitLab for every project with write access: only Maintainers may merge, and Box Turtle merges only what you approve.</p>') + always;
+  } catch (e) { if (mine === glProtectionReq) el.innerHTML = `<p class="hint">Couldn't check whether main is locked on GitLab: ${esc(e.message)}</p>${always}`; }
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button.gl-lock');
+  if (!b) return;
+  b.disabled = true; b.textContent = 'Locking…';
+  const repo = b.dataset.repo;
+  try {
+    await api('/api/gitlab/lock', { repo });
+    await checkGlProtection(glProtectionRepos);
+    // Said where you are, and focus goes to the next project to lock, or to what was said (the button is gone)
+    const said = `Locked main in ${repo.replace(/^gitlab:/, '')}.`;
+    let m = $('#gl-lock-msg');
+    if (!m) { m = document.createElement('p'); m.setAttribute('role', 'status'); $('#gl-protection').prepend(m); }
+    m.className = 'msg ok'; m.textContent = said; m.tabIndex = -1;
+    ($('#gl-protection button.gl-lock') || m).focus();
+  } catch (er) {
+    b.disabled = false; b.textContent = 'Lock main';
+    const m = $('#gl-lock-msg'); if (m) { m.className = 'msg bad'; m.textContent = er.message; }
+    b.focus();
+  }
+});
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button.gh-lock');
   if (!b) return;

@@ -54,7 +54,8 @@ before any provider code runs. A `launch` carries GitHub repositories in `profil
 `profile.gitlab` (`{"repos": ["gitlab:…"], "access": "read"|"write"}`, 1 to 20): the host checks GitLab is connected
 and each project has its tokens, seeds `gitlab-repos` (paths to clone) and the git settings (GitLab's address goes
 through the proxy; commits on each project are made as its turtle token bot), and opens port 1033. No token goes into
-the VM. A hand-off naming a GitLab project is refused until merge request approval is built.
+the VM. A hand-off naming a GitLab project needs it to be one of the turtle's GitLab projects with write access; its
+commit is checked on GitLab with the project's turtle token (the commit exists, the branch contains it).
 
 GitLab connection requests (ADR 0045, #155). No reply ever holds a token:
 
@@ -67,6 +68,22 @@ GitLab connection requests (ADR 0045, #155). No reply ever holds a token:
 
 The host rotates every token with 7 days or fewer left, soon after it starts and then twice a day; a failed rotation
 keeps the old token and sets `problem`.
+
+The approval gate on GitLab (#157). Each uses the project's merger token, never the setup token; a `github:` name is
+refused (`not a GitLab project`):
+
+| Request | Parameters | Reply |
+|---|---|---|
+| `gitlab_mr` | `repo`, `branch` | The newest merge request from that branch (open first), shaped like `github_pr`'s reply (`number` is the iid) plus `merge_status` (GitLab's `detailed_merge_status`), `pipeline` (`status`, `sha`, `url`), `merged_by`, `merged_by_box_turtle`, `lock` (as below, remembered 2 minutes) and `provider: "gitlab"`; null if none. Read only |
+| `gitlab_merge` | `repo`, `number`, `commit` (40 hex) | Only after the owner approved: merges an open merge request into the default branch from another branch of the same project, only if its head is exactly `commit` (also passed as `sha`, so GitLab refuses a moved head), GitLab says `mergeable` (waits up to 10 s while it is still checking), and main reads back as locked right then (`kind` `not_locked` or `unverified` otherwise). Squash when the project's squash option allows it. Shares `github_merge`'s one per 10 s; logged |
+| `gitlab_protection` | `repos`: 1 to 20 `gitlab:` projects | For each: `branch`, `locked` (`true`, `false`, or `null` when it can't be checked), `why`, `protected`. Read fresh |
+| `gitlab_lock` | `repo` | Only when the owner pressed **Lock main**: adds a temporary `<branch>*` rule (push No one, merge Maintainers) if no rule has that name, deletes and recreates the default branch's rule with push No one, merge Maintainers, force push off, removes the temporary rule, then reads the lock back (refused unless it holds). A covering rule Box Turtle didn't make that is too permissive is never changed: the error names it. At most one per 5 s; logged |
+| `gitlab_branches_cleanup` | `repo`, `merged` (40-character commit), `branches`: up to 20 names | After an approved merge: deletes each branch with no commit beyond `merged`, never the default branch or a protected one. Returns `deleted`, `kept` (each with why) and `gone` |
+
+*Locked* means: at least one protected-branch rule covers the default branch, and every covering rule (exact names
+and `*` wildcards; the most permissive wins on GitLab) lets no one push, lets only Maintainers (or admins) merge,
+names no user, group or deploy key, and allows no force push; the merger token's bot is a Maintainer or above and the
+turtle token's bot below Maintainer (`members/all`, inherited roles included).
 
 | Request | Parameters and limits | Reply |
 |---|---|---|

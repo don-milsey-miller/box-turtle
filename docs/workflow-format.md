@@ -23,9 +23,8 @@ its profile's. Export writes version 4 only when a profile or step in the file h
 
 Version 5 lets profiles name GitLab projects: its profiles follow [profile format](profile-format.md#repositories-on-github-and-gitlab-version-4)
 version 4 (`repositories` instead of `github`), and a step's `repos` may name a GitLab project of its profile. Export
-writes version 5 only when a profile in the file has a GitLab project. A step can't hand off a GitLab branch yet
-(hand-offs of GitLab work come with merge request approval), so a GitLab step's work ends in a merge request the
-person merges.
+writes version 5 only when a profile in the file has a GitLab project. A step hands off a GitLab branch like a GitHub one, and the
+run's approval merges its merge request (only while main is locked on GitLab).
 
 Triggers (a workflow starting on its own from a GitHub issue or label, or a connected service's event) are not part
 of this format: they belong to this installation's repositories and services and are set up on the dashboard, in the

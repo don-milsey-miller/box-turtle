@@ -32,6 +32,11 @@ TIMEOUT_S = 30
 TOKEN_FORMAT = r"\bgl(?:pat|dt|cbt|rtr|rt|ptt|ft|imt|agent|oas|soat|ffct|wt)-[A-Za-z0-9_.-]{16,}"
 
 
+def log(msg):
+    """The journal (the supervisor's stderr); the supervisor may replace this with its own."""
+    print(f"bt-gitlab: {msg}", file=sys.stderr, flush=True)
+
+
 class GitLabError(Exception):
     """A problem the person can act on. kind: unreachable, certificate, auth, refused, invalid, not_connected."""
     def __init__(self, msg, kind="invalid", status=None):
@@ -553,6 +558,334 @@ def role_token(repo, role):
     """The made token for a project and role, or None. Only the proxy (turtle) and #157/#159 callers use this."""
     p = (_load().get("projects") or {}).get(repo) or {}
     return (p.get(role) or {}).get("token")
+
+
+# ---------- merge requests, the approved merge and the locked main (#157) ----------
+# Everything here uses the project's merger token (Maintainer) or, for a turtle's hand-off, its turtle token. The
+# setup token is never used: it only makes, rotates and revokes tokens.
+LOCK_TTL = 120                        # the lock check is remembered this long for what the gate shows; merging asks fresh
+MERGE_WAIT_S = 10                     # how long a merge waits for GitLab to finish working out mergeability
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+BRANCHES_MAX = 20
+NO_ONE, DEVELOPER, MAINTAINER, ADMIN = 0, 30, 40, 60
+# detailed_merge_status -> the gate's words (the same keys the GitHub gate uses)
+MERGE_STATE = {"mergeable": "clean", "ci_must_pass": "unstable", "ci_still_running": "unstable", "conflict": "dirty",
+               "need_rebase": "behind", "discussions_not_resolved": "blocked", "draft_status": "blocked",
+               "blocked_status": "blocked", "not_approved": "blocked", "requested_changes": "blocked",
+               "jira_association_missing": "blocked", "external_status_checks": "blocked", "merge_request_blocked": "blocked",
+               "security_policy_violations": "blocked", "locked_paths": "blocked", "locked_lfs_files": "blocked",
+               "checking": "unknown", "unchecked": "unknown", "preparing": "unknown", "approvals_syncing": "unknown",
+               "not_open": "closed", "broken_status": "dirty", "commits_status": "behind"}
+MERGE_WHY = {"unstable": "its pipeline must pass first (it failed or is still running)",
+             "dirty": "it conflicts with the target branch", "behind": "it must be rebased onto the target branch first",
+             "blocked": "a GitLab rule blocks it (for example unresolved threads or draft)",
+             "unknown": "GitLab is still working out whether it can be merged", "closed": "it isn't open"}
+_lock_cache = {}
+
+
+def _project(repo, role):
+    """(conf, project entry, token) for a project's made token. Raises not_connected or no_tokens."""
+    path = _project_path(repo)
+    d = _load()
+    if not (d.get("setup") or {}).get("token"):
+        raise GitLabError("GitLab isn't connected on this Box Turtle", "not_connected")
+    p = (d.get("projects") or {}).get(repo) or {}
+    t = (p.get(role) or {}).get("token")
+    if not t or not p.get("project_id"):
+        raise GitLabError(f"Box Turtle has no {role} token for {path}: see Connections → GitLab", "no_tokens")
+    return d, p, t
+
+
+def _glob(pattern, name):
+    """A protected-branch name matches like GitLab's: * stands for any characters (slashes too)."""
+    return re.fullmatch(".*".join(re.escape(x) for x in str(pattern).split("*")), name) is not None
+
+
+def _levels(rule, key):
+    return [x for x in rule.get(key) or [] if isinstance(x, dict)]
+
+
+def _role_name(level):
+    return {NO_ONE: "No one", ADMIN: "Admins"}.get(level, ROLE_NAME.get(level, f"level {level}") + "s")
+
+
+def _rule_problem(rule):
+    """Why one protected-branch rule lets more than Maintainers merge into, or anyone push to, the branch; None if it
+    doesn't. Rules combine on GitLab: the most permissive one wins, so every matching rule must pass."""
+    name = rule.get("name")
+    for x in _levels(rule, "push_access_levels"):
+        if x.get("user_id") or x.get("group_id") or x.get("deploy_key_id"):
+            return f"the protected-branch rule {name!r} lets a named user, group or deploy key push"
+        if x.get("access_level") not in (NO_ONE, None):
+            return f"the protected-branch rule {name!r} lets {_role_name(x.get('access_level'))} push"
+    for x in _levels(rule, "merge_access_levels"):
+        if x.get("user_id") or x.get("group_id"):
+            return f"the protected-branch rule {name!r} lets a named user or group merge"
+        if x.get("access_level") not in (NO_ONE, MAINTAINER, ADMIN, None):
+            return f"the protected-branch rule {name!r} lets {_role_name(x.get('access_level'))} merge"
+    if rule.get("allow_force_push"):
+        return f"the protected-branch rule {name!r} allows force push"
+    return None
+
+
+def _member_level(d, pid, user_id, tok):
+    st, j, _ = request(d, "GET", f"/projects/{pid}/members/all/{int(user_id)}", tok)
+    if st == 404:
+        return None
+    if st >= 400 or not isinstance(j, dict):
+        raise GitLabError(f"reading the members of the project: GitLab answered {st}", "refused", st)
+    return j.get("access_level")
+
+
+def _read_lock(d, p, tok):
+    """{locked: True|False, why, branch}: read back from GitLab, never taken from a write's status (ADR 0045)."""
+    pid = p["project_id"]
+    info = _ok(d, "GET", f"/projects/{pid}", tok, what="Reading the project")
+    branch = info.get("default_branch") or "main"
+    rules = _ok(d, "GET", f"/projects/{pid}/protected_branches", tok, query={"per_page": 100}, what="Reading protected branches")
+    if not isinstance(rules, list):
+        raise GitLabError("Reading protected branches: GitLab's answer wasn't a list")
+    matching = [r for r in rules if isinstance(r, dict) and _glob(r.get("name", ""), branch)]
+    out = {"branch": branch, "rules": [r.get("name") for r in matching]}
+    if not matching:
+        return {**out, "locked": False, "why": f"{branch} isn't protected"}
+    for r in matching:
+        why = _rule_problem(r)
+        if why:
+            return {**out, "locked": False, "why": why}
+    merge = {x.get("access_level") for r in matching for x in _levels(r, "merge_access_levels")} - {NO_ONE, None}
+    if not merge:
+        return {**out, "locked": False, "why": f"no one may merge into {branch}, not even the merger token"}
+    m = (p.get("merger") or {}).get("bot")
+    t = (p.get("turtle") or {}).get("bot")
+    if not m:
+        return {**out, "locked": False, "why": "the merger token's bot user isn't known: make the project's tokens again"}
+    ml = _member_level(d, pid, m, tok)
+    if ml is None or ml < MAINTAINER:
+        return {**out, "locked": False, "why": f"the merger token is {_role_name(ml)[:-1] if ml else 'not a member'}, not a Maintainer"}
+    if t:
+        tl = _member_level(d, pid, t, tok)
+        if tl is not None and tl >= MAINTAINER:
+            return {**out, "locked": False, "why": f"the turtle token is a {_role_name(tl)[:-1]}: it could merge"}
+    return {**out, "locked": True, "why": f"only Maintainers may merge into {branch}, no one may push to it, and force push is off"}
+
+
+def lock_status(repo, fresh=False):
+    """The lock of a project's default branch: {locked: True|False|None, why, branch}. None when Box Turtle can't tell
+    (GitLab down, a token revoked, an answer it can't read): never remembered, and never taken as locked. Remembered
+    LOCK_TTL seconds for display unless fresh; merging always asks fresh."""
+    hit = _lock_cache.get(repo)
+    if hit and not fresh and time.monotonic() - hit[0] < LOCK_TTL:
+        return hit[1]
+    try:
+        d, p, tok = _project(repo, "merger")
+        v = _read_lock(d, p, tok)
+    except GitLabError as e:
+        _lock_cache.pop(repo, None)
+        return {"locked": None, "why": str(e), "branch": None}
+    _lock_cache[repo] = (time.monotonic(), v)
+    return v
+
+
+def _forget_lock(repo):
+    _lock_cache.pop(repo, None)
+
+
+def lock_main(repo):
+    """Lock the default branch (the owner pressed Lock main): push No one, merge Maintainers, force push off. GitLab
+    ignores some changes to an existing rule with a success status, so the rule is deleted and made again, with a
+    temporary "<branch>*" rule keeping the branch protected meanwhile; then the lock is read back. A rule Box Turtle
+    didn't make that is too permissive is never deleted: the answer names it."""
+    d, p, tok = _project(repo, "merger")
+    pid = p["project_id"]
+    _forget_lock(repo)
+    info = _ok(d, "GET", f"/projects/{pid}", tok, what="Reading the project")
+    branch = info.get("default_branch") or "main"
+    rules = _ok(d, "GET", f"/projects/{pid}/protected_branches", tok, query={"per_page": 100}, what="Reading protected branches") or []
+    names = {r.get("name") for r in rules if isinstance(r, dict)}
+    for r in rules:
+        if isinstance(r, dict) and r.get("name") != branch and _glob(r.get("name", ""), branch) and _rule_problem(r):
+            raise GitLabError(f"{_rule_problem(r)}, and it covers {branch}. Box Turtle doesn't change rules it didn't make: "
+                              "change or remove it in GitLab (Settings → Repository → Protected branches), then lock again", "refused")
+    lock = {"push_access_level": NO_ONE, "merge_access_level": MAINTAINER, "allow_force_push": "false"}
+    bridge = f"{branch}*"
+    made_bridge = False
+    if branch in names and bridge not in names:
+        _ok(d, "POST", f"/projects/{pid}/protected_branches", tok, query={"name": bridge, **lock}, what="Protecting main meanwhile")
+        made_bridge = True
+    elif branch in names:
+        log(f"lock of {repo}: a rule named {bridge!r} exists, so {branch} is briefly unprotected while it is recreated")
+    try:
+        if branch in names:
+            _ok(d, "DELETE", f"/projects/{pid}/protected_branches/{enc(branch)}", tok, what="Replacing the protection of main")
+        _ok(d, "POST", f"/projects/{pid}/protected_branches", tok, query={"name": branch, **lock}, what="Locking main")
+    except GitLabError as e:
+        if made_bridge:
+            raise GitLabError(f"{e}. Main stays protected by the temporary rule {bridge!r} (push No one); lock again "
+                              "to finish", e.kind, e.status)
+        raise
+    if made_bridge:
+        try:
+            _ok(d, "DELETE", f"/projects/{pid}/protected_branches/{enc(bridge)}", tok, what="Removing the temporary rule")
+        except GitLabError as e:
+            log(f"lock of {repo}: couldn't remove the temporary rule {bridge!r}: {e}")
+    v = lock_status(repo, fresh=True)
+    if v["locked"] is not True:
+        raise GitLabError(f"Locking main didn't hold: {v['why']}", "refused")
+    return {"repo": repo, "branch": v["branch"], "locked": True}
+
+
+def protection(repos):
+    """For the profile editor: each project's default branch and its lock, read fresh."""
+    out = []
+    for r in repos:
+        _project_path(r)
+        v = lock_status(r, fresh=True)
+        out.append({"repo": r, "branch": v.get("branch"), "locked": v["locked"], "why": v["why"],
+                    "protected": v["locked"] is True or bool(v.get("rules")), "protectable": True})
+    return out
+
+
+def _mr_view(repo, p, mr, info, lock):
+    det = mr.get("detailed_merge_status") or ""
+    state = {"opened": "open", "merged": "merged", "closed": "closed", "locked": "open"}.get(mr.get("state"), mr.get("state"))
+    ms = MERGE_STATE.get(det, det or "unknown")
+    if ms == "clean" and lock and lock.get("locked") is True:
+        ms = "locked"
+    pipe = mr.get("head_pipeline") or mr.get("pipeline") or None
+    by = mr.get("merged_by") or mr.get("merge_user") or None
+    return {"repo": repo, "number": mr["iid"], "url": mr.get("web_url"), "title": mr.get("title") or "",
+            "state": state, "draft": bool(mr.get("draft") or mr.get("work_in_progress")),
+            "head_branch": mr.get("source_branch"), "head_sha": mr.get("sha") or "", "base": mr.get("target_branch"),
+            "default_branch": info.get("default_branch") or "main", "mergeable_state": ms, "merge_status": det,
+            "pipeline": {"status": pipe.get("status"), "sha": pipe.get("sha"), "url": pipe.get("web_url")} if isinstance(pipe, dict) else None,
+            "merged_by": by.get("username") if isinstance(by, dict) else None,
+            "merged_by_box_turtle": bool(isinstance(by, dict) and by.get("id") and by.get("id") == (p.get("merger") or {}).get("bot")),
+            "lock": lock, "provider": "gitlab"}
+
+
+def merge_request(repo, branch):
+    """The newest merge request from this branch (open first), with what the approval gate shows; None if there is
+    none. Read with the merger token."""
+    if not isinstance(branch, str) or not branch or len(branch) > 255:
+        raise GitLabError("give the branch name")
+    d, p, tok = _project(repo, "merger")
+    pid = p["project_id"]
+    found = _ok(d, "GET", f"/projects/{pid}/merge_requests", tok,
+                query={"source_branch": branch, "state": "all", "per_page": 20}, what="Finding the merge request")
+    found = [m for m in found or [] if isinstance(m, dict) and m.get("source_branch") == branch
+             and m.get("source_project_id", pid) == pid and m.get("target_project_id", pid) == pid]
+    if not found:
+        return None
+    found.sort(key=lambda m: (m.get("state") != "opened", -int(m.get("iid") or 0)))
+    mr = _ok(d, "GET", f"/projects/{pid}/merge_requests/{int(found[0]['iid'])}", tok, what="Reading the merge request")
+    info = _ok(d, "GET", f"/projects/{pid}", tok, what="Reading the project")
+    return _mr_view(repo, p, mr, info, lock_status(repo))
+
+
+def merge(repo, iid, sha):
+    """Merge the merge request the owner approved: open, into the default branch, from another branch of the same
+    project, its head still exactly the tested commit (GitLab refuses a moved head: sha), and only when main is
+    verified locked right now (#157: fail closed). Done with the merger token."""
+    if not isinstance(sha, str) or not SHA40.match(sha):
+        raise GitLabError("give the full 40-character commit SHA")
+    d, p, tok = _project(repo, "merger")
+    pid, iid = p["project_id"], int(iid)
+    info = _ok(d, "GET", f"/projects/{pid}", tok, what="Reading the project")
+    deadline = time.monotonic() + MERGE_WAIT_S
+    while True:
+        mr = _ok(d, "GET", f"/projects/{pid}/merge_requests/{iid}", tok, what="Reading the merge request")
+        v = _mr_view(repo, p, mr, info, None)
+        if v["state"] != "open":
+            raise GitLabError(f"merge request !{iid} is {v['state']}", "refused")
+        if v["base"] != v["default_branch"] or v["head_branch"] == v["default_branch"] or mr.get("source_project_id", pid) != pid:
+            raise GitLabError(f"merge request !{iid} is not a change into {v['default_branch']} from another branch of this project", "refused")
+        if v["head_sha"] != sha:
+            raise GitLabError(f"merge request !{iid} changed after it was tested (now at {v['head_sha'][:12]}, tested {sha[:12]})", "moved", 409)
+        if v["mergeable_state"] != "unknown" or time.monotonic() > deadline:
+            break
+        time.sleep(1)
+    if v["merge_status"] != "mergeable":
+        raise GitLabError(f"GitLab won't merge !{iid} yet: {MERGE_WHY.get(v['mergeable_state'], v['merge_status'] or 'unknown status')}", "refused")
+    lock = lock_status(repo, fresh=True)
+    if lock["locked"] is None:
+        raise GitLabError(f"Box Turtle couldn't verify that main is locked ({lock['why']}), so it didn't merge", "unverified")
+    if lock["locked"] is not True:
+        raise GitLabError(f"main isn't locked on GitLab ({lock['why']}): lock it in the profile editor, then approve again", "not_locked")
+    squash = info.get("squash_option") in ("always", "default_on", "default_off")
+    st, j, _ = request(d, "PUT", f"/projects/{pid}/merge_requests/{iid}/merge", tok,
+                       {"sha": sha, "squash": squash, "should_remove_source_branch": False})
+    msg = (j or {}).get("message") if isinstance(j, dict) else None
+    if st == 409:
+        raise GitLabError(f"merge request !{iid} changed after it was tested ({msg or 'GitLab: the head moved'})", "moved", 409)
+    if st in (401, 403):
+        raise GitLabError(f"the merger token can't merge !{iid} (GitLab answered {st}): check it is a Maintainer and main lets Maintainers merge", "refused", st)
+    if st >= 400 or not isinstance(j, dict):
+        raise GitLabError(f"GitLab refused to merge !{iid} ({st}{': ' + str(msg)[:300] if msg else ''})", "refused", st)
+    return {"merged": j.get("state") == "merged", "sha": j.get("merge_commit_sha") or j.get("squash_commit_sha") or sha,
+            "method": "squash" if squash else "merge", "url": j.get("web_url") or v["url"], "number": iid}
+
+
+def commit_exists(repo, sha, branch=None):
+    """For a turtle's hand-off: whether this exact commit is in the project and the branch contains it. (ok, reason).
+    Read with the project's turtle token, as the turtle could itself."""
+    d, p, tok = _project(repo, "turtle")
+    pid, path = p["project_id"], _project_path(repo)
+    st, c, _ = request(d, "GET", f"/projects/{pid}/repository/commits/{sha}", tok)
+    if st == 404:
+        return False, f"commit {sha[:12]} is not in {path} (was it pushed?)"
+    if st >= 400 or not isinstance(c, dict):
+        raise GitLabError(f"checking the commit: GitLab answered {st}", "refused", st)
+    if c.get("id") != sha:
+        return False, "give the full 40-character commit SHA"
+    if branch:
+        st, b, _ = request(d, "GET", f"/projects/{pid}/repository/branches/{enc(branch)}", tok)
+        if st == 404:
+            return False, f"branch {branch} is not in {path} (was it pushed?)"
+        refs = _ok(d, "GET", f"/projects/{pid}/repository/commits/{sha}/refs", tok, query={"type": "branch", "per_page": 100},
+                   what="Checking the branch")
+        if branch not in {r.get("name") for r in refs or [] if isinstance(r, dict)}:
+            return False, f"branch {branch} does not contain commit {sha[:12]}"
+    return True, ""
+
+
+def branches_cleanup(repo, merged_sha, branches):
+    """After an approved merge (#120): delete the run's branches with nothing beyond the merged commit, never the
+    default branch or a protected one. {"deleted", "kept": [{"branch", "why"}], "gone"}."""
+    if not isinstance(merged_sha, str) or not SHA40.match(merged_sha):
+        raise GitLabError("give the full 40-character commit SHA that was merged")
+    if not isinstance(branches, list) or not all(isinstance(b, str) for b in branches) or len(branches) > BRANCHES_MAX:
+        raise GitLabError(f"give at most {BRANCHES_MAX} branch names")
+    d, p, tok = _project(repo, "merger")
+    pid = p["project_id"]
+    info = _ok(d, "GET", f"/projects/{pid}", tok, what="Reading the project")
+    rules = _ok(d, "GET", f"/projects/{pid}/protected_branches", tok, query={"per_page": 100}, what="Reading protected branches") or []
+    out = {"deleted": [], "kept": [], "gone": []}
+    for br in dict.fromkeys(branches):
+        if br == info.get("default_branch"):
+            continue
+        if any(isinstance(r, dict) and _glob(r.get("name", ""), br) for r in rules):
+            out["kept"].append({"branch": br, "why": "it is protected"})
+            continue
+        st, cmp, _ = request(d, "GET", f"/projects/{pid}/repository/compare", tok, query={"from": merged_sha, "to": br, "straight": "true"})
+        if st == 404:
+            out["gone"].append(br)
+            continue
+        if st >= 400 or not isinstance(cmp, dict):
+            out["kept"].append({"branch": br, "why": f"GitLab answered {st}"})
+            continue
+        extra = len(cmp.get("commits") or [])
+        if extra:
+            out["kept"].append({"branch": br, "why": f"has {extra} commit(s) that weren't merged"})
+            continue
+        st, j, _ = request(d, "DELETE", f"/projects/{pid}/repository/branches/{enc(br)}", tok)
+        if st in (200, 202, 204):
+            out["deleted"].append(br)
+        elif st == 404:
+            out["gone"].append(br)
+        else:
+            out["kept"].append({"branch": br, "why": f"GitLab refused ({st})"})
+    return out
 
 
 # ---------- the proxy ----------
