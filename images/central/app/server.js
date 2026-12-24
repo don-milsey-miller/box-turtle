@@ -668,6 +668,13 @@ const server = http.createServer(async (req, res) => {
         // Narrower capabilities reach running turtles at once; wider ones wait for their next start
         const narrowed = await T.narrowRunning(b.id);
         for (const n of narrowed.filter((x) => !x.ok)) E.ev('profile', `Couldn't narrow a running turtle of ${p.name} at once (${n.error}); stop it to be sure`);
+        // GitLab (ADR 0045): a narrower GitLab grant closes the running turtles' routes at once, too
+        if (P.reposOf(old).some(R.isGitLab)) {
+          const now2 = q.profGet.get(b.id);
+          const gl = P.gitlabSuspended(now2) ? [] : P.reposOf(now2).filter(R.isGitLab);
+          const g = await sup({ op: 'gitlab_narrow', profile: b.id, repos: gl, access: gl.length ? now2.github_access || 'write' : null }).catch((e) => ({ ok: false, error: e.message }));
+          if (!g.ok) E.ev('profile', `Couldn't narrow the GitLab access of ${p.name}'s running turtles at once (${g.error}); stop them to be sure`);
+        }
         return send(res, 200, { ok: true, id: b.id });
       }
       if (q.profByName.get(p.name)) return send(res, 400, { ok: false, field: 'name', error: `Another profile is already called "${p.name}". Choose a different name.` });

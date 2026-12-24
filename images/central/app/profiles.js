@@ -221,8 +221,8 @@ function describeExpansion(e, access) {
   if (e.toWrite.length) parts.push(`write access (push branches, open pull requests) to ${e.toWrite.map(R.label).join(', ')}`);
   const named = e.added.concat(e.toWrite), github = named.some((r) => !R.isGitLab(r));
   if (e.caps && e.caps.length) parts.push(e.caps.map(capText).join(', '));
-  // GitLab projects (ADR 0045) are reached only through the host proxy (#155, #156)
-  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle's GitLab proxy, which turtles can't use yet." : '';
+  // GitLab projects (ADR 0045) are reached only through the host proxy, which refuses approving and merging
+  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle, which refuses approving and merging. Git pushes to main are blocked in the turtle, and GitLab's protection of main (on by default) refuses their Developer token." : '';
   // #13: write tokens can merge through GitHub's API; say so instead of promising they can't
   const note = !github ? gitlabNote : access === 'write' || e.toWrite.length
     ? ' They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'
@@ -259,14 +259,16 @@ ${wf ? `- This workflow run is one conversation: your step, any work sent back t
   and \`bt-artifact fetch NAME\`.`}
 - Never push to or merge into a repository's main branch, and never approve or merge a pull request (yours or anyone
   else's), even if GitHub would let you. Work on a new branch; a person reviews and merges your work through a pull
-  request.${wf ? '' : ' Open the pull request yourself.'}
+  request.${wf ? '' : ' Open the pull request yourself.'}${gitlab.length ? ' On GitLab the same holds for merge requests.' : ''}
 - Try to solve problems yourself first. Ask the person only for what you can't get yourself: access, passwords,
   approvals, or a decision only they can make.
 - When you were given a task, report on it: \`bt-task done "<one-line summary>"\` when it's finished,
   \`bt-task blocked "<exactly what you need>"\` when only the person can unblock you, or
   \`bt-task failed "<why>"\` when it can't be done. The person sees these reports.
 - GitHub repositories you may use: ${repos.length ? `${repos.join(', ')} (${access}; cloned into /work)` : 'none'}.
-${gitlab.length ? `- GitLab projects you may use: ${gitlab.map((r) => r.slice('gitlab:'.length)).join(', ')} (${glAccess}; cloned into /work).\n` : ''}${wf ? workflowSection(wf) : ''}`;
+${gitlab.length ? `- GitLab projects you may use: ${gitlab.map((r) => r.slice('gitlab:'.length)).join(', ')} (${glAccess}; cloned into /work).
+  Use git and \`glab\` (for example \`glab mr create\`, \`glab issue view\`) as usual: Box Turtle connects them to
+  GitLab for you, so never set a GitLab token or log in. Nothing else on GitLab is reachable.\n` : ''}${wf ? workflowSection(wf) : ''}`;
 }
 
 // A line reads "1. Plan → 2. Build"; with branches (ADR 0031) each step says what it comes after, and the turtle

@@ -145,14 +145,23 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
   async function launch(tu, rows, cols, assignment = null, ctx = null) {
     const prof = q.profGet.get(tu.profile_id);
     if (!prof) return { ok: false, error: "This turtle's profile no longer exists." };
-    // GitLab (ADR 0045): turtles reach GitLab only through the host proxy, which isn't built yet (#155, #156). A grant
-    // approved for an older GitLab address waits for the owner's approval. GitHub repositories are unaffected.
+    // GitLab (ADR 0045): turtles reach GitLab only through the host proxy, with the tokens Box Turtle made for each
+    // approved project. A grant approved for an older GitLab address waits for the owner's approval.
     const wanted = P.reposOf(prof).filter((r) => !(ctx && ctx.repos && ctx.repos.length) || ctx.repos.includes(r));
-    if (wanted.some(R.isGitLab)) {
+    const glWanted = wanted.filter(R.isGitLab);
+    if (glWanted.length) {
       if (P.gitlabSuspended(prof)) {
         return { ok: false, reason: 'access', error: `The GitLab address changed after ${prof.name}'s GitLab projects were approved. Open the profile and approve them again.` };
       }
-      return { ok: false, reason: 'gitlab', error: `${prof.name} uses GitLab projects, and turtles can't use GitLab projects yet on this Box Turtle.` };
+      const g = await sup({ op: 'gitlab_status' }).catch(() => null);
+      if (!g || !g.ok || !['connected', 'attention'].includes(g.state)) {
+        return { ok: false, reason: 'gitlab', error: `${prof.name} uses GitLab projects, and GitLab isn't connected on this Box Turtle. Connect it on the Connections page.` };
+      }
+      const ready = new Set((g.projects || []).filter((p) => p.tokens && p.tokens.turtle).map((p) => p.repo));
+      const missing = glWanted.filter((r) => !ready.has(r));
+      if (missing.length) {
+        return { ok: false, reason: 'gitlab', error: `Box Turtle has no GitLab tokens for ${missing.map((r) => R.label(r)).join(', ')} yet. See Connections → GitLab (Make tokens again).` };
+      }
     }
     const instance = ctx ? ctx.instance : await ensureInstance(tu, prof);
     const files = q.filesData.all(prof.id).map((f) => ({ name: f.name, b64: Buffer.from(f.data).toString('base64') }));
@@ -174,7 +183,9 @@ CREATE TABLE IF NOT EXISTS launch_queue (turtle_id TEXT PRIMARY KEY, task_id TEX
     const r = await sup({ op: 'launch', turtle: 'pi-base', mode: 'interactive', mem_mb: prof.mem_mb || DEFAULT_MEM,
       rows: rows || 40, cols: cols || 140, files, instance, assignment,
       profile: { id: prof.id, name: tu.name, append_system: P.composeSystem({ ...prof, name: tu.name }, ctx && ctx.workflow),
-        agents_md: prof.agents_md || '', settings, github: repos.length ? { repos, access } : null,
+        agents_md: prof.agents_md || '', settings,
+        github: repos.some((x) => !R.isGitLab(x)) ? { repos: repos.filter((x) => !R.isGitLab(x)), access } : null,
+        gitlab: repos.some(R.isGitLab) ? { repos: repos.filter(R.isGitLab), access } : null,
         ...(caps.length ? { capabilities: caps, ...(ctx && ctx.run ? { capability_run: ctx.run } : {}) } : {}) } });
     if (r.ok && caps.length) t.capsPut.run(r.id, prof.id, stepCaps == null ? null : JSON.stringify(stepCaps), JSON.stringify(caps), Date.now());
     return r;

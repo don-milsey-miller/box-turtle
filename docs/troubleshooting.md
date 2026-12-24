@@ -32,7 +32,10 @@ Central command's own console: `~/.local/share/box-turtle/mgmt/console.log`.
 | `Box Turtle couldn't make the tokens for …` | The setup token's user must be Maintainer of that project, or Owner of its group. Fix the membership in GitLab, then **Connections** → **GitLab** → **Manage** → **Make tokens again** |
 | `GitLab needs attention: Couldn't rotate …` | A token couldn't be renewed. The old one keeps working until its date. Check the setup token still works (replace it in **Manage**), then wait for the next check or restart the service |
 | A profile's GitLab access needs approval again | The GitLab address changed. Open the profile and save it, approving its GitLab projects |
-| `Turtles can't use GitLab projects yet` | Expected for now: turtle access to GitLab comes in a later Box Turtle update |
+| `… uses GitLab projects, and GitLab isn't connected on this Box Turtle` | Connect GitLab (**Connections** → **GitLab**), then start the turtle again |
+| `Box Turtle has no GitLab tokens for … yet` | Approving the profile makes them; if that failed, **Connections** → **GitLab** → **Manage** shows why. Fix it, then **Make tokens again** |
+| A turtle's `git push` or `glab` says `Box Turtle: …` (403) | The proxy refused it: the project isn't in the turtle's profile, the profile is read only, or the action (approve, merge, main) is never allowed for turtles. Change the profile if the turtle should have it, then restart the turtle |
+| `Hand-offs of GitLab branches aren't supported yet` | Expected for now: a workflow step can't hand off GitLab work yet. Let the turtle open a merge request and merge it in GitLab |
 
 ## Dashboard
 | Problem | Fix |

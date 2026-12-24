@@ -115,6 +115,10 @@ input[type=checkbox], input[type=radio] { width: 18px; height: 18px; margin: 0; 
 .inline-group { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .repo-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 12px; max-height: 180px;
   overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin: 6px 0; background: var(--bg); }
+#gl-repos-box { margin-top: 6px; }
+#gl-repo-add-row { align-items: center; gap: 6px 10px; }
+#gl-repo-add { width: 260px; }
+#gl-repo-list label.inline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .approve { border: 1px solid var(--warn); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
 .approve p { margin: 6px 0; }
 .field-err { color: var(--bad); font-size: 13px; min-height: 0; }

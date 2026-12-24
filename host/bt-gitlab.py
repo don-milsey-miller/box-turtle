@@ -382,8 +382,17 @@ def _make_token(d, project_id, role, setup, path):
             pass
         raise GitLabError(f"Making the {role} token for {path}: GitLab made it with a different role, scopes or date "
                           "than asked, so Box Turtle revoked it")
-    return {"token": j["token"], "id": j["id"], "bot": j.get("user_id"), "access_level": level, "scopes": scopes,
-            "expires": exp, "made": int(time.time())}
+    return {"token": j["token"], "id": j["id"], "bot": j.get("user_id"), "username": _bot_username(d, j.get("user_id"), setup),
+            "access_level": level, "scopes": scopes, "expires": exp, "made": int(time.time())}
+
+
+def _bot_username(conf, user_id, setup):
+    """The token's bot user name (for the commit identity), or None if GitLab won't say."""
+    try:
+        u = _ok(conf, "GET", f"/users/{int(user_id)}", setup, what="Reading the token's bot user")
+        return str(u.get("username"))[:255] if isinstance(u, dict) and u.get("username") else None
+    except (GitLabError, TypeError, ValueError):
+        return None
 
 
 def sync(repos):
@@ -494,6 +503,52 @@ def rotate_due(now_date=None):
     return {"rotated": rotated, "failed": failed}
 
 
+def turtle_seed(repos, access, base=None):
+    """What a turtle with these GitLab projects gets (#156): its grant for the proxy, the list of project paths to
+    clone, and its git configuration: GitLab URLs go through the proxy, and each project's commits are made as that
+    project's turtle token bot. Raises GitLabError when GitLab isn't connected or a project has no tokens yet."""
+    base = base or f"http://127.0.0.1:{GUEST_PORT}"
+    if access not in ("read", "write"):
+        raise GitLabError("access: read or write")
+    if not isinstance(repos, list) or not 0 < len(repos) <= 20:
+        raise GitLabError("GitLab projects: 1 to 20")
+    with _Lock():
+        d = _load()
+        if not (d.get("setup") or {}).get("token"):
+            raise GitLabError("GitLab isn't connected on this Box Turtle", "not_connected")
+        host = urllib.parse.urlsplit(d["url"]).hostname
+        grant, paths, includes, idents, changed = {}, [], [], {}, False
+        for i, r in enumerate(repos):
+            path = _project_path(r)
+            p = (d.get("projects") or {}).get(r) or {}
+            t = p.get("turtle") or {}
+            if not t.get("token"):
+                raise GitLabError(f"Box Turtle has no tokens for {path} yet: see Connections → GitLab", "no_tokens")
+            if not t.get("username") and t.get("bot"):
+                t["username"] = _bot_username(d, t["bot"], d["setup"]["token"])
+                changed = changed or bool(t["username"])
+            user = t.get("username") or f"project_{p.get('project_id')}_bot"
+            grant[r] = access
+            paths.append(path)
+            idents[f"gitconfig-gitlab-{i}"] = f"[user]\n\tname = {user}\n\temail = {user}@noreply.{host}\n"
+            # git matches the remote URL as written, before insteadOf: both the proxy's and GitLab's own address
+            for u in (base, d["url"]):
+                for suffix in (".git", ""):
+                    includes.append(f'[includeIf "hasconfig:remote.*.url:{u}/{path}{suffix}"]\n\tpath = /agent/gitconfig-gitlab-{i}\n')
+        if changed:
+            _save(d)
+    gitconfig = f'[url "{base}/"]\n\tinsteadOf = {d["url"]}/\n' + "".join(includes)
+    return {"grant": grant, "repos": "\n".join(paths) + "\n", "gitconfig": gitconfig, "files": idents, "url": d["url"]}
+
+
+def narrow(grant, repos, access):
+    """A running turtle's grant after its profile changed: only projects still in the profile, and read if the profile
+    is now read only. Never wider than the grant it launched with (a workflow step may have narrowed that)."""
+    if not access:
+        return {}
+    return {k: ("read" if access == "read" else v) for k, v in (grant or {}).items() if k in repos}
+
+
 def role_token(repo, role):
     """The made token for a project and role, or None. Only the proxy (turtle) and #157/#159 callers use this."""
     p = (_load().get("projects") or {}).get(repo) or {}
@@ -515,6 +570,7 @@ API_PROJECT_RULES = [
     ("GET", r"/merge_requests/\d+/notes", False),
     ("POST", r"/merge_requests/\d+/notes", True),
     ("GET", r"/repository/branches", False),
+    ("GET", r"/repository/branches/[^/]+", False),
 ]
 API_PLAIN = {("GET", "/api/v4/user"), ("GET", "/api/v4/version")}
 MR_EDIT_KEYS = {"title", "description", "labels", "add_labels", "remove_labels"}
@@ -630,9 +686,28 @@ def decide(method, target, grant, d, body=None):
         if method == "PUT" and keys - MR_EDIT_KEYS:
             raise Refusal(403, "a turtle may change a merge request's title, description and labels only "
                                f"(not {', '.join(sorted(keys - MR_EDIT_KEYS))})")
-        if method == "POST" and {"target_project_id", "merge_when_pipeline_succeeds", "auto_merge"} & keys:
+        # glab always names the target project: allowed when it is the turtle's own project (#156), never another
+        own = str(((d.get("projects") or {}).get(repo) or {}).get("project_id"))
+        targets = _body_values(body, "target_project_id") + query.get("target_project_id", [])
+        if method == "POST" and ({"merge_when_pipeline_succeeds", "auto_merge"} & keys or any(t != own for t in targets)):
             raise Refusal(403, "a turtle opens merge requests in its own project, without automatic merging")
     return repo, "api"
+
+
+def _body_values(body, key):
+    """Every value a JSON or form body gives for key (a turtle could repeat it), as text."""
+    if not body:
+        return []
+    try:
+        j = json.loads(body)
+        if isinstance(j, dict):
+            return [str(j[key])] if key in j else []
+    except ValueError:
+        pass
+    try:
+        return urllib.parse.parse_qs(body.decode("latin-1"), keep_blank_values=True).get(key, [])
+    except Exception:
+        return ["?"]
 
 
 def _body_keys(body):

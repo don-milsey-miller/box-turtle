@@ -226,7 +226,13 @@ status in one line ("System: OK · 2 of 4 turtles running · Memory 1.2 of 5.0 G
 
 ### Profile editor
 - **Basic:** name, role in one line, responsibilities, instructions (added to Pi's own), connections (ChatGPT always;
-  GitHub repositories with read only or read and write).
+  GitHub repositories and GitLab projects, with one choice of read only or read and write for both).
+- **GitLab projects** (ADR 0045): shown once GitLab is connected, or when the profile already has one. A tick box per
+  project Box Turtle has tokens for and per project of the profile, named by the path's last part (the whole path on
+  hover); "(tokens made on approval)" for one without tokens yet, "(GitLab not connected)" when GitLab isn't. An
+  **Add project** field takes `group/project` (Enter adds it ticked; the editor stays open; a wrong form says what to
+  give). The approval text for a GitLab project says Box Turtle refuses approving and merging, and that pushes to main
+  are blocked in the turtle and by GitLab's protection of main; the GitHub merge warning appears only for GitHub.
 - **Extensions** (#82, ADR 0034): under Connections, a tick box per installed guest tool ("a tool that runs inside the
   turtle") and per permission of each connected service, in the extension's own words. A ticked permission that
   declares limits shows a field per limit (a list as comma-separated words, a number, yes/no/any; empty means not
