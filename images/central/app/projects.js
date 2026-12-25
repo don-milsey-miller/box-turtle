@@ -58,7 +58,7 @@ function readiness(repo, issues, { held = [], complete = true } = {}) {
     if (i.state !== 'open') return set(i.state_reason === 'completed' ? 'done' : 'closed', i.state_reason === 'completed' ? null : closedHow(i.state_reason));
     if (i.author_type !== 'User') return set('not_eligible', `opened by an app (${i.author || 'unknown'}), not a person`);
     if (!TRUSTED_AUTHORS.includes(i.author_association)) {
-      return set('not_eligible', `${i.author || 'its author'} ${R.isGitLab(repo) ? `isn't a member of ${R.label(repo)} with at least the Developer role` : `isn't the owner, a member or a collaborator of ${repo}`}`);
+      return set('not_eligible', `${i.author || 'its author'} ${R.isGitLab(repo) ? (i.author_role ? `is a ${i.author_role} on ${R.label(repo)}; only Developer or above start runs` : `isn't a member of ${R.label(repo)} with at least the Developer role`) : `isn't the owner, a member or a collaborator of ${repo}`}`);
     }
     if (i.sub_issues > 0) return set('tracking', `a tracking issue (${i.sub_issues} sub-issue${i.sub_issues === 1 ? '' : 's'})`);
     if (heldMap.has(i.number)) {

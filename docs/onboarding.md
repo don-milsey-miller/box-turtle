@@ -106,8 +106,8 @@ from a `Blocked by: #12, #15` line in each issue's description; see
 - GitLab's own Maintainers and Owners can still merge in GitLab, where GitHub lets Box Turtle's merging app be the
   only one allowed past the lock.
 - The Backups row on Connections sits in the GitHub card even when backups go to GitLab; its line names the project.
-- If a token Box Turtle made is revoked in GitLab, merging and **Lock main** stop with "GitLab refused the token", but
-  Connections doesn't show it yet and **Make tokens again** doesn't replace it.
+- A token Box Turtle made that is revoked in GitLab isn't replaced by itself (the revoke may be on purpose):
+  Connections marks the project within an hour, and **Make tokens again** makes a new one.
 
 Changing the GitLab address makes Box Turtle revoke the tokens it made on the old server and forget every token, and
 each profile's GitLab projects need your approval again. **Disconnect** revokes the tokens Box Turtle made.
