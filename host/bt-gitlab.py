@@ -1145,13 +1145,20 @@ def _issue_view(ctx, i, who=True):
             "sub_issues": 0, "blocked_by_total": 0}
 
 
-def _children(ctx, iids):
-    """{iid: number of child work items} for a project's issues (a tracking issue has children). GraphQL only."""
+TASKS_MAX = 50
+
+
+def _children(ctx, iids, tasks=None):
+    """{iid: number of child work items that aren't Tasks} for a project's issues: an issue with such children is a
+    tracking issue. Tasks (CE's only children of an issue, its sub-tasks) don't make a tracking issue: the issue runs
+    and Box Turtle closes its tasks with it (owner, 2026-12-24). tasks: a dict filled with {iid: [{number, title,
+    state}]} when given. GraphQL only."""
     d, _p, tok, path = ctx
     out = {}
     iids = sorted({int(x) for x in iids})
     q = ("query($p: ID!, $i: [String!]) { project(fullPath: $p) { workItems(iids: $i, first: 100) { nodes { iid "
-         "widgets { ... on WorkItemWidgetHierarchy { hasChildren children { count } } } } } } }")
+         "widgets { ... on WorkItemWidgetHierarchy { hasChildren children(first: %d) { count nodes { iid title state "
+         "workItemType { name } } } } } } } } }" % TASKS_MAX)
     for k in range(0, len(iids), 100):
         part = iids[k:k + 100]
         st, j, h = request(d, "POST", "/api/graphql", tok, {"query": q, "variables": {"p": path, "i": [str(x) for x in part]}})
@@ -1162,8 +1169,17 @@ def _children(ctx, iids):
         for n in ((j["data"]["project"].get("workItems") or {}).get("nodes") or []):
             for w in n.get("widgets") or []:
                 if isinstance(w, dict) and "hasChildren" in w:
-                    c = ((w.get("children") or {}).get("count"))
-                    out[int(n["iid"])] = int(c) if isinstance(c, int) else (1 if w.get("hasChildren") else 0)
+                    ch = w.get("children") or {}
+                    c = ch.get("count")
+                    c = int(c) if isinstance(c, int) else (1 if w.get("hasChildren") else 0)
+                    kids = [k for k in ch.get("nodes") or [] if isinstance(k, dict)]
+                    task = [k for k in kids if ((k.get("workItemType") or {}).get("name") or "").lower() == "task"]
+                    # every child not shown as a Task counts as a tracking child, so a partial answer fails closed
+                    out[int(n["iid"])] = max(0, c - len(task))
+                    if tasks is not None:
+                        tasks[int(n["iid"])] = [{"number": int(k["iid"]), "title": str(k.get("title") or "")[:300],
+                                                 "state": "open" if str(k.get("state") or "").upper() == "OPEN" else "closed"}
+                                                for k in task if str(k.get("iid") or "").isdigit()]
     return out
 
 
@@ -1326,8 +1342,10 @@ def issue(repo, number, blockers=False):
         view = _issue_view(ctx, j)
         if j.get("issue_type") not in (None, "issue"):
             view["is_pr"] = True   # a task or another work item type: never a run (central skips it like a pull request)
+        tasks = {}
+        view["sub_issues"] = _children(ctx, [number], tasks).get(number, 0)
+        view["tasks"] = tasks.get(number, [])
         if blockers:
-            view["sub_issues"] = _children(ctx, [number]).get(number, 0)
             _blockers(ctx, view, {}, j.get("description") or "")
         return {"status": "ok", "issue": view}
     except _Fail as e:
@@ -1478,9 +1496,11 @@ def project_read(repo, milestone=None, label=None, etags=None, full=False):
     return {"status": "ok", "etags": new_etags, "issues": issues, "complete": complete}
 
 
-def issue_update(repo, number, comment=None, close=False, remove_label=None):
+def issue_update(repo, number, comment=None, close=False, remove_label=None, close_tasks=None):
     """Keep the issue that started a run up to date: add a comment, remove the trigger's label, close it. Each part is
-    tried on its own; the answer says which worked. Never reopens or edits anything else. Turtle token."""
+    tried on its own; the answer says which worked. Never reopens or edits anything else. Turtle token.
+    close_tasks: task numbers the run's brief listed; with close, each one still an open Task child of this issue is
+    closed too. Nothing else is closed."""
     if not isinstance(number, int) or isinstance(number, bool) or number < 1:
         return {"status": "error", "error": "bad issue number"}
     if comment is not None and (not isinstance(comment, str) or not comment.strip()):
@@ -1489,6 +1509,9 @@ def issue_update(repo, number, comment=None, close=False, remove_label=None):
         return {"status": "error", "error": "bad label"}
     if not isinstance(close, bool):
         return {"status": "error", "error": "close: true or false"}
+    if close_tasks is not None and (not isinstance(close_tasks, list) or len(close_tasks) > TASKS_MAX or not all(
+            isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in close_tasks)):
+        return {"status": "error", "error": "close_tasks: a list of task numbers"}
     ctx, fail = _trig_project(repo)
     if fail:
         return fail
@@ -1512,9 +1535,31 @@ def issue_update(repo, number, comment=None, close=False, remove_label=None):
         call("comment", "POST", "/notes", {"body": comment[:ISSUE_NOTE_MAX]})
     if remove_label:
         call("label", "PUT", "", {"remove_labels": remove_label})
+    closed_tasks = []
     if close:
         call("close", "PUT", "", {"state_event": "close"})
-    return {"status": "error" if errors and not done else "ok", "done": done, **({"error": "; ".join(errors)[:600]} if errors else {})}
+        if "close" in done and close_tasks:
+            # its tasks (sub-tasks) are part of the issue's work: closed with it, after the merge (owner, 2026-12-24)
+            try:
+                tasks = {}
+                _children(ctx, [number], tasks)
+                for t in tasks.get(number, []):
+                    if t["state"] != "open" or t["number"] not in close_tasks:
+                        continue
+                    try:
+                        st, j, _h = request(d, "PUT", f"/projects/{p['project_id']}/issues/{t['number']}", tok, {"state_event": "close"})
+                    except GitLabError as e:
+                        errors.append(f"task #{t['number']}: {e}")
+                        continue
+                    if 200 <= st < 300:
+                        closed_tasks.append(t["number"])
+                    else:
+                        errors.append(f"task #{t['number']}: GitLab answered {st}")
+            except _Fail as e:
+                errors.append(f"tasks: {e.answer.get('error') or e.answer.get('status')}")
+    return {"status": "error" if errors and not done else "ok", "done": done,
+            **({"tasks_closed": closed_tasks} if closed_tasks else {}),
+            **({"error": "; ".join(errors)[:600]} if errors else {})}
 
 
 # ---------- backups to a private GitLab project (#159, ADR 0025 and 0045) ----------
