@@ -2226,7 +2226,8 @@ class Supervisor:
               "gitlab_project_read": lambda: btgitlab.project_read(repo, req.get("milestone"), req.get("label"),
                                                                    req.get("etags"), req.get("full") is True),
               "gitlab_issue_update": lambda: btgitlab.issue_update(repo, req.get("number"), req.get("comment"),
-                                                                   req.get("close", False), req.get("remove_label"))}[op]
+                                                                   req.get("close", False), req.get("remove_label"),
+                                                                   req.get("close_tasks"))}[op]
         try:
             return {"ok": True, **(await asyncio.to_thread(fn))}
         except btgitlab.GitLabError as e:

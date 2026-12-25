@@ -117,7 +117,11 @@ Triggers and projects work the same way on a GitLab project (`gitlab:group/proje
 - **Who counts:** issues opened by a member with at least the **Developer** role (inherited group memberships count);
   for a label trigger, the person who added the label must be a Developer or above. Bots never start a run,
   Box Turtle's own tokens included. Reporters and Guests can open issues and add labels, but they don't start runs.
-- **Tracking issues and tasks never run:** an issue with child items is a tracking issue, and tasks are left out.
+- **Sub-tasks:** an issue whose children are all GitLab tasks runs. The turtle gets the list of its tasks and is
+  told to do every one; when the merge request is merged and Box Turtle closes the issue, it closes those tasks too.
+  Turtles themselves can't close issues or tasks.
+- **Tracking issues and tasks never run:** an issue with a child that isn't a task (another issue) is a tracking
+  issue, and a task never runs on its own.
 - **The milestone's number** is the one in its address (…/-/milestones/3). Only a project milestone can be used, not a
   group milestone; a label works across both.
 - The notes on the issue are written by the project's turtle token (a bot in GitLab), and a merge request whose
