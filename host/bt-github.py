@@ -738,6 +738,26 @@ def label_exists(repo, label):
     return _failure(code, data, h)
 
 
+def milestone_find(repo, title):
+    """A milestone by its title, as people know it (#175): {status, milestone: {exists, number, title, state}}.
+    Exact title, case ignored, open or closed (the first 100 of each); read only."""
+    if not isinstance(title, str) or not title.strip() or len(title) > 255:
+        return {"status": "error", "error": "give the milestone's title"}
+    want = title.strip().casefold()
+    try:
+        tok = _poll_token(repo)
+        code, data, h = _get(f"/repos/{repo}/milestones?state=all&per_page=100", tok)
+    except GitHubError as e:
+        return _token_failure(e)
+    if code != 200 or not isinstance(data, list):
+        return _failure(code, data, h)
+    m = next((x for x in data if isinstance(x, dict) and str(x.get("title") or "").strip().casefold() == want), None)
+    if not m:
+        return {"status": "ok", "milestone": {"exists": False}}
+    return {"status": "ok", "milestone": {"exists": True, "number": m.get("number"), "title": str(m.get("title") or "")[:200],
+                                          "state": m.get("state")}}
+
+
 def project_check(repo, milestone=None, label=None):
     """Before a project trigger is turned on (ADR 0043): can the repository be read, does its scope exist (a milestone
     by number, or a label), and can Box Turtle update its issues (the closing note is how dependents learn an issue is

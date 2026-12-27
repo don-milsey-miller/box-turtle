@@ -300,7 +300,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       if (hasM === hasL) throw new TriggerError('Project: choose its issues by a milestone or by a label (one of them).');
       if (hasM) {
         milestone = Number(b.milestone);
-        if (!Number.isInteger(milestone) || milestone < 1 || milestone > MILESTONE_MAX) throw new TriggerError("Milestone: its number, as in the milestone's address on GitHub (…/milestone/3).");
+        if (!Number.isInteger(milestone) || milestone < 1 || milestone > MILESTONE_MAX) throw new TriggerError('Milestone: its title (such as v1.1) or its number.');
       } else lab = labelOf();
       // ADR 0043: the closing note is how dependents learn an issue is done
       if (b.issue_updates === false || b.issue_updates === 0) throw new TriggerError("A project trigger keeps its issues up to date: closing an issue when its merge is done is how the issues that wait for it can start. It can't be turned off.");
@@ -345,15 +345,43 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const labelsUrl = (repo) => (R.isGitLab(repo) ? (glBase() ? `${glBase()}/${repo.slice(7)}/-/labels` : null) : `https://github.com/${repo}/labels`);
 
   // GitHub's is checked at once (as before); a service's asks the host, so it returns a promise
-  function create(workflowId, b) {
-    if (wantsSvc(b)) return createSvc(workflowId, b);
+  // A project trigger's milestone as people know it (#175): its title ("v1.1", or GitLab's "%v1.1") is looked up on
+  // GitHub or GitLab and saved as its number; a number ("3" or "#3") is kept as it is
+  // null: nothing to look up (no milestone, or a number: "3", "#3"); else the title to look up
+  const milestoneTitle = (b) => {
+    if (String(b.kind || '') !== PROJECT || b.milestone == null || b.milestone === '' || typeof b.milestone === 'number') return null;
+    const raw = String(b.milestone).trim();
+    return /^#?\d+$/.test(raw) ? null : raw;
+  };
+  const milestoneNumber = (b) => (typeof b.milestone === 'string' && /^#?\d+$/.test(b.milestone.trim()) ? { ...b, milestone: Number(b.milestone.trim().replace(/^#/, '')) } : b);
+  async function milestoneOf(b) {
+    const raw = milestoneTitle(b);
+    if (raw == null) return { b: milestoneNumber(b), title: null };
+    const title = raw.replace(/^%/, '').replace(/^"(.*)"$/, '$1').trim();
+    const repo = String(b.repo || '').trim();
+    if (!title || title.length > 255) throw new TriggerError('Milestone: its title (such as v1.1) or its number.');
+    if (!R.valid(repo)) return { b, title: null };   // check() names the problem with the repository
+    let r;
+    try { r = await sup({ op: opFor('milestone_find', repo), repo, title }, 30000); } catch (e) { r = { ok: false, error: e.message }; }
+    if (!r.ok || r.status !== 'ok') throw new TriggerError(`Couldn't look up the milestone "${title}" on ${R.label(repo)}: ${r.error || 'no answer'}. Try again, or give its number.`);
+    if (!r.milestone || !r.milestone.exists) throw new TriggerError(`${R.label(repo)} has no milestone called "${title}". Check its title on ${R.isGitLab(repo) ? 'GitLab (Issues → Milestones; a group milestone can\'t be used)' : 'GitHub (Issues → Milestones)'}.`);
+    return { b: { ...b, milestone: r.milestone.number }, title: r.milestone.title };
+  }
+
+  // Synchronous unless a milestone title has to be looked up (then a promise)
+  function create(workflowId, b0) {
+    if (wantsSvc(b0)) return createSvc(workflowId, b0);
+    if (milestoneTitle(b0) != null) return milestoneOf(b0).then(({ b, title }) => createNow(workflowId, b, title));
+    return createNow(workflowId, milestoneNumber(b0), null);
+  }
+  function createNow(workflowId, b, title) {
     const c = check(b, workflowId);
     conflicts(c);
     room(workflowId);
     const id = rid(), now = Date.now();
     s.insert.run(id, workflowId, c.repo, c.kind, c.label, c.goal, now, now);
     s.setUpdates.run(c.updates ? 1 : 0, id);
-    if (c.milestone) s.setMilestone.run(c.milestone, null, id);
+    if (c.milestone) s.setMilestone.run(c.milestone, title, id);
     ev('workflow', `Added a trigger to ${wfName(workflowId)}: ${label(c)} (off until you turn it on)`);
     labelCheck(id).catch(() => {});   // in the background: saving never waits for GitHub
     return id;
@@ -385,12 +413,13 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       }
       return { ok: true };
     }
-    const c = check(b, t.workflow_id);
+    const { b: b1, title } = await milestoneOf({ ...b, repo: b.repo || t.repo, kind: b.kind || t.kind });
+    const c = check(b1, t.workflow_id);
     conflicts(c, id);
     const watchChanged = c.repo !== t.repo || c.kind !== t.kind || c.label !== t.label || (c.milestone || null) !== (t.milestone || null);
     s.update.run(c.repo, c.kind, c.label, c.goal, Date.now(), id);
     s.setUpdates.run(c.updates ? 1 : 0, id);
-    if ((c.milestone || null) !== (t.milestone || null)) s.setMilestone.run(c.milestone, null, id);
+    if ((c.milestone || null) !== (t.milestone || null)) s.setMilestone.run(c.milestone, title, id);
     if (watchChanged) s.setLabelMissing.run(0, null, id);
     await labelCheck(id);
     ev('workflow', `Changed a trigger of ${wfName(t.workflow_id)}: ${label(c)}`);

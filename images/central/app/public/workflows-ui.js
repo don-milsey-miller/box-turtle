@@ -468,7 +468,7 @@ function trigPreview() {
     : 'Box Turtle comments on the issue when a run starts, when it waits for your approval and when it ends. When the run ends it removes the label (add it again to run again), and a run that merged its pull request closes the issue as completed.';
   const repo = f.repo.value || 'owner/repository';
   trigProviderText(repo);
-  const scopeText = byLabel ? `label "${f.label.value.trim() || '…'}"` : `milestone "${f.milestone.value.trim() ? `#${f.milestone.value.trim()}` : '…'}"`;
+  const scopeText = byLabel ? `label "${f.label.value.trim() || '…'}"` : `milestone ${(() => { const v = f.milestone.value.trim(); return !v ? '"…"' : /^#?\d+$/.test(v) ? `#${v.replace(/^#/, '')}` : `"${v.replace(/^%/, '')}"`; })()}`;
   $('#trig-preview').textContent = [f.goal.value.trim() || '(your goal)', '',
     `${provOf(repo)} issue ${repo}#<number>: <the issue's title>`, issueHref(repo, '<number>') || `<the issue's address on ${provOf(repo)}>`,
     proj ? `It is the next ready issue of a project (${scopeText}): every issue it is blocked by is done.`
@@ -479,10 +479,10 @@ function trigPreview() {
 // The form's words for the chosen repository's provider (#158): GitLab has "Blocked by:" lines, project milestones and
 // a Developer minimum
 const TRIG_TEXT = {
-  GitHub: { order: 'GitHub\'s "blocked by" links', milestone: "From the milestone's address on GitHub: …/milestone/3.",
+  GitHub: { order: 'GitHub\'s "blocked by" links', milestone: 'Its title, as on GitHub (or its number, from …/milestone/3).',
     people: "Only people start runs: labels added by apps, and issues opened by people who aren't the owner, a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.",
     project: 'An issue runs when every issue it is blocked by is closed as completed, lowest number first, one at a time. Only issues opened by the owner, a member or a collaborator run; issues with sub-issues (tracking issues) never do. An issue whose run doesn\'t merge is held until you retry it. Issues already in the project count when you turn it on.' },
-  GitLab: { order: 'each issue\'s "Blocked by:" line', milestone: "From the project milestone's address on GitLab: …/-/milestones/3. A group milestone can't be used.",
+  GitLab: { order: 'each issue\'s "Blocked by:" line', milestone: "Its title, as on GitLab (or its number, from …/-/milestones/3). A group milestone can't be used.",
     people: 'Only people start runs: labels added by bots or by people below the Developer role, and issues opened by bots or by people below Developer, don\'t count. Box Turtle checks GitLab once a minute.',
     project: 'An issue runs when every issue its "Blocked by:" line names (for example Blocked by: #12, #15) is closed, lowest number first, one at a time. A closed issue counts as done unless GitLab moved it or marked it a duplicate. Only issues opened by a member with at least the Developer role run. An issue\'s tasks are part of its work and close with it after the merge; tracking issues (with child issues) and tasks on their own never run. A line Box Turtle can\'t read, or a number that doesn\'t exist, holds the issue with the reason. An issue whose run doesn\'t merge is held until you retry it. Issues already in the project count when you turn it on.' },
 };
@@ -517,7 +517,7 @@ function openTrigger(t) {
     f.goal.value = t.goal; f.replay.checked = !!t.replay;
   } else if (t) {
     f.source.value = 'github'; trigSourceChanged(); f.repo.value = t.repo; f.kind.value = t.kind; f.label.value = t.label || ''; f.goal.value = t.goal; f.issue_updates.checked = t.issue_updates !== false;
-    if (t.kind === 'project') { f.scope.value = t.milestone ? 'milestone' : 'label'; f.milestone.value = t.milestone || ''; }
+    if (t.kind === 'project') { f.scope.value = t.milestone ? 'milestone' : 'label'; f.milestone.value = t.milestone_title || t.milestone || ''; }
   }
   else { trigSourceChanged(); f.goal.value = isSvcSource() ? 'Handle the event below.' : defaultGoal(f.repo.value); }
   $('#trig-form-msg').textContent = '';
@@ -1400,7 +1400,7 @@ function glLockHtml(c) {
   const l = c.pr.lock || {};
   if (l.locked === true) return `<dt>Main locked?</dt><dd><span class="badge ok">Yes</span> Box Turtle merges only what you approve; GitLab Maintainers and Owners can still merge in GitLab</dd>`;
   if (l.locked === null || l.locked === undefined) return `<dt>Main locked?</dt><dd><span class="badge warn">Can't tell</span> ${esc(l.why || 'GitLab didn\'t answer')}. Approve and merge waits until Box Turtle can check it.</dd>`;
-  return `<dt>Main locked?</dt><dd><span class="badge bad">No</span> ${esc(l.why || '')}. Lock main in the profile editor (Profiles, this turtle's profile), then approve.</dd>`;
+  return `<dt>Main locked?</dt><dd><span class="badge bad">No</span> ${esc(l.why || '')}. Box Turtle merges on GitLab only once main is locked. <button type="button" class="small gate-gl-lock" data-repo="${esc(c.repo)}">Lock main</button> <span class="msg gate-gl-lock-msg" role="status"></span></dd>`;
 }
 function gateActions(step, { label = 'Approve', merge = false, can = true, backTo = '' } = {}) {
   const ids = step ? '' : ' id';   // the final gate keeps its ids
@@ -1773,6 +1773,29 @@ document.addEventListener('click', async (e) => {
     const n = prompt('Continue the run. Add a note for the turtle (optional):', '');
     if (n === null) return;
     await post('resume', { note: n }, null, { button: 'Continuing…', state: 'Continuing…' });
+  }
+  if (b.classList.contains('gate-gl-lock')) {   // #174: lock main from the gate itself, then check again
+    const lm = b.parentElement.querySelector('.gate-gl-lock-msg');
+    b.disabled = true; b.textContent = 'Locking…';
+    try {
+      await api('/api/gitlab/lock', { repo: b.dataset.repo });
+      if (lm) { lm.className = 'msg ok gate-gl-lock-msg'; lm.textContent = 'Locked. Checking again…'; }
+      // GitLab is asked again (the old answer is forgotten): wait for it, then focus where the person goes next
+      let g = null;
+      for (let i = 0; i < 20; i++) {
+        await refreshRun();
+        g = document.querySelector('#page-run .gate');   // drawn again by refreshRun
+        if (g && !g.textContent.includes('Checking GitLab')) break;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+      const next = g && g.querySelector('.gate-approve:not([disabled])');
+      (next || $('#h-run')).focus();
+    } catch (er) {
+      b.disabled = false; b.textContent = 'Lock main';
+      if (lm) { lm.className = 'msg bad gate-gl-lock-msg'; lm.textContent = er.message; }
+      b.focus();
+    }
+    return;
   }
   if (b.classList.contains('gate-approve')) {
     const kinds = [...gate.querySelectorAll('[data-merge-pr]')].map((x) => x.dataset.mergePr);

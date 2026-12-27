@@ -859,7 +859,7 @@ function updateApproval() {
     if (caps.length) parts.push(caps.map((c) => `<b>${esc(c)}</b>`).join(', '));
     const widened = [...added, ...toWrite];
     const ghNote = 'They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.';
-    const glNote = "On GitLab they reach only these projects, through Box Turtle, which refuses approving and merging. Git pushes to main are blocked in the turtle, and GitLab's protection of main (on by default) refuses their Developer token. Box Turtle makes the projects' tokens when you save.";
+    const glNote = "On GitLab they reach only these projects, through Box Turtle, which refuses approving and merging. Git pushes to main are blocked in the turtle, and GitLab's protection of main (on by default) refuses their Developer token. Box Turtle makes the projects' tokens when you save. Before your first Approve and merge, lock main on each project (the profile editor, or the button on the approval): Box Turtle merges on GitLab only once main is locked.";   // #174
     const note = !widened.length ? ''
       : access === 'write' || toWrite.length
       ? [widened.some((r) => !isGl(r)) ? ghNote : '', widened.some(isGl) ? glNote : ''].filter(Boolean).join(' ')

@@ -69,8 +69,8 @@ gh api repos/$R/issues/61/dependencies/blocked_by -F issue_id=$(id 64)
 
 ## Turning it on
 
-On the workflow's **Triggers** tab, **+ Trigger**, then **A project**: choose the repository, the milestone's number
-(from its address, …/milestone/3) or a label, and the goal every run gets ("Implement this issue as its acceptance
+On the workflow's **Triggers** tab, **+ Trigger**, then **A project**: choose the repository, the milestone (its title, such as
+`v1.1`, or its number from its address, …/milestone/3) or a label, and the goal every run gets ("Implement this issue as its acceptance
 criteria say."). Turn it on. Turning it on is your approval for the whole milestone: every issue in it that is
 ready, now or later, runs. A repository has one project at a time.
 
@@ -122,7 +122,7 @@ Triggers and projects work the same way on a GitLab project (`gitlab:group/proje
   Turtles themselves can't close issues or tasks.
 - **Tracking issues and tasks never run:** an issue with a child that isn't a task (another issue) is a tracking
   issue, and a task never runs on its own.
-- **The milestone's number** is the one in its address (…/-/milestones/3). Only a project milestone can be used, not a
-  group milestone; a label works across both.
+- **The milestone**: its title (`v1.1`, or GitLab's `%v1.1`) or its number from its address (…/-/milestones/3). Only a
+  project milestone can be used, not a group milestone; a label works across both.
 - The notes on the issue are written by the project's turtle token (a bot in GitLab), and a merge request whose
   description says `Closes #12` closes the issue on merge, as Box Turtle would.

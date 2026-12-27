@@ -2221,6 +2221,7 @@ class Supervisor:
               "gitlab_issue": lambda: btgitlab.issue(repo, req.get("number"), req.get("blockers") is True),
               "gitlab_label": lambda: btgitlab.label_exists(repo, req.get("label")),
               "gitlab_project_check": lambda: btgitlab.project_check(repo, req.get("milestone"), req.get("label")),
+              "gitlab_milestone_find": lambda: btgitlab.milestone_find(repo, req.get("title")),
               "gitlab_project_read": lambda: btgitlab.project_read(repo, req.get("milestone"), req.get("label"),
                                                                    req.get("etags"), req.get("full") is True),
               "gitlab_issue_update": lambda: btgitlab.issue_update(repo, req.get("number"), req.get("comment"),
@@ -2616,6 +2617,8 @@ class Supervisor:
             elif op == "github_project_check":   # before a project trigger turns on (ADR 0043); read only
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.project_check, req.get("repo"), req.get("milestone"),
                                                                req.get("label")))}
+            elif op == "github_milestone_find":   # a milestone by its title, for the trigger dialog (#175); read only
+                resp = {"ok": True, **(await asyncio.to_thread(btgithub.milestone_find, req.get("repo"), req.get("title")))}
             elif op == "github_project_read":   # a project trigger's issues and their blockers (ADR 0043, #129); read only
                 resp = {"ok": True, **(await asyncio.to_thread(btgithub.project_read, req.get("repo"), req.get("milestone"),
                                                                req.get("label"), req.get("etags"), req.get("full") is True))}
@@ -2668,7 +2671,7 @@ class Supervisor:
             elif op in ("gitlab_mr", "gitlab_protection", "gitlab_branches_cleanup"):   # the approval gate (#157)
                 resp = await self.gitlab_review(op, req)
             elif op in ("gitlab_poll", "gitlab_issue", "gitlab_label", "gitlab_project_check", "gitlab_project_read",
-                        "gitlab_issue_update"):   # workflow triggers and project triggers on GitLab (#158)
+                        "gitlab_issue_update", "gitlab_milestone_find"):   # workflow triggers and project triggers on GitLab (#158)
                 resp = await self.gitlab_triggers(op, req)
             elif op == "gitlab_merge":   # only after the owner pressed Approve in the dashboard (#157)
                 resp = await self.gitlab_merge(req)

@@ -83,7 +83,8 @@ merge**, which merges the exact tested commit with the merging token.
 protected-branch rule covering main (wildcards such as `*` included) lets no one push and only Maintainers merge, force
 push is off, the merging token is a Maintainer and the turtle token isn't. It checks this again right before each
 merge and refuses if it doesn't hold or can't be checked. Choosing read and write for a GitLab project in the profile
-editor shows whether main is locked, with **Lock main** to set it. A rule Box Turtle didn't make that lets more people
+editor shows whether main is locked, with **Lock main** to set it; the import review and the profile editor say so
+when they grant write access, and an approval waiting on an unlocked main has its own **Lock main** button. A rule Box Turtle didn't make that lets more people
 push or merge is named, and you change it in GitLab (Settings → Repository → Protected branches).
 
 GitLab's own Maintainers and Owners can still merge in GitLab's pages, which Box Turtle can't prevent on the Community
