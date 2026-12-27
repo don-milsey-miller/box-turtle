@@ -1392,8 +1392,14 @@ def milestone_find(repo, title):
         return fail
     d, p, tok, path = ctx
     want = title.strip().casefold()
-    _st, j, _h = _get(ctx, f"/projects/{p['project_id']}/milestones", [("title", title.strip())])
-    m = next((x for x in j or [] if isinstance(x, dict) and str(x.get("title") or "").strip().casefold() == want), None)
+    m = None
+    # GitLab's title filter is exact and keeps case; its search filter ignores case but matches part of a title or
+    # its description. Try the exact title, then search, and keep only a whole title (case ignored).
+    for q in (("title", title.strip()), ("search", title.strip())):
+        _st, j, _h = _get(ctx, f"/projects/{p['project_id']}/milestones", [q, ("per_page", "100")])
+        m = next((x for x in j or [] if isinstance(x, dict) and str(x.get("title") or "").strip().casefold() == want), None)
+        if m:
+            break
     if not m:
         return {"status": "ok", "milestone": {"exists": False}}
     return {"status": "ok", "milestone": {"exists": True, "number": m.get("iid"), "title": str(m.get("title") or "")[:200],
