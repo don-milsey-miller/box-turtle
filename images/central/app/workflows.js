@@ -1110,7 +1110,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
       remove_label: removeLabel && i.kind === 'label' && i.label ? i.label : undefined }, 60000)
       .then((r) => {
         if (r && Array.isArray(r.tasks_closed) && r.tasks_closed.length) {
-          ev('workflow', `${run.name}: closed the tasks of issue #${i.number} on ${R.label(i.repo)} with it: ${r.tasks_closed.map((n) => `#${n}`).join(', ')}.`, { ref: `run:${run.id}` });
+          ev('workflow', `${run.name}: closed the tasks of issue #${i.number} on ${R.label(i.repo)} with it: ${[...r.tasks_closed].sort((a, b) => a - b).map((n) => `#${n}`).join(', ')}.`, { ref: `run:${run.id}` });
         }
         if (!r || !r.ok || r.status !== 'ok' || r.error) {
           ev('workflow', `${run.name}: couldn't update issue #${i.number} on ${i.repo}: ${(r && (r.error || r.status)) || 'no answer'}`, { level: 'info', ref: `run:${run.id}` });
@@ -1730,6 +1730,8 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
     if (prCache.size > 200) for (const [k, v] of prCache) if (!v.pending && Date.now() - v.at > 600000) prCache.delete(k);
     return e.value ? { ...e.value, pr_checked: e.at } : { pr: null, pr_error: null, pr_checking: true };
   }
+  // Main was just locked on this repository (#174): what the gates saw about it is stale
+  const prForgetRepo = (repo) => { for (const k of [...prCache.keys()]) if (k.startsWith(`${repo} `)) prCache.delete(k); };
   const prForget = (run) => { try { for (const c of (finalGate(run) || {}).code || []) prCache.delete(`${c.repo} ${c.branch}`); } catch { /* nothing cached */ } };
   async function runView(id, redact) {
     const r = s.runGet.get(id);
@@ -1775,7 +1777,7 @@ CREATE INDEX IF NOT EXISTS wf_messages_run ON wf_messages (run_id, created);`);
 
   const needsYouById = (id) => { const r = s.runGet.get(id); return !!r && needsYou(r); };
   const runExists = (id) => !!s.runGet.get(id);
-  return { WorkflowError, attention, needsYouById, runExists, wasReleased, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
+  return { WorkflowError, prForgetRepo, attention, needsYouById, runExists, wasReleased, check, list, get, save, duplicate, remove, removeRun, addExample, templates, startRun, cancel, resume, runView, approve, sendBack, reject, pauseByOwner,
     enqueueAuto, advanceAuto, pauseAuto, automation, AUTO_MAX, enqueueProject, setProjectCheck, setProjectEnded, runMerged: (run) => ((finalGate(run) || {}).code || []).some((c) => c.merged),
     reservedBy, instancesOf, turtleByInstance, usedBy, startMember, deliverStep, onReport, onVmEnded, onStepInterrupted,
     collectMessages, tick, cleanup, stepsOf, LIVE, MAX_STEPS, MAX_ROUNDS, DEFAULT_ROUNDS, MAX_PARALLEL: G.MAX_PARALLEL };

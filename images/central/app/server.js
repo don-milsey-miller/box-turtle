@@ -504,6 +504,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/gitlab/lock') {   // Lock main on GitLab (#157): the owner pressed it
       const b = await readJson(req);
       const r = await sup({ op: 'gitlab_lock', repo: String(b.repo || '') }, 60000);
+      if (r.ok) W.prForgetRepo(String(b.repo || ''));   // a gate waiting on the lock sees it at once (#174)
       const name = String(b.repo || '').replace(/^gitlab:/, '').slice(0, 140);
       E.ev('connection', r.ok ? `Locked ${r.branch} in GitLab ${name}: only merges you approve here (and GitLab Maintainers in GitLab) can update it`
         : `Couldn't lock main in GitLab ${name}: ${r.error}`, { level: r.ok ? 'info' : 'problem' });

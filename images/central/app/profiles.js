@@ -222,7 +222,8 @@ function describeExpansion(e, access) {
   const named = e.added.concat(e.toWrite), github = named.some((r) => !R.isGitLab(r));
   if (e.caps && e.caps.length) parts.push(e.caps.map(capText).join(', '));
   // GitLab projects (ADR 0045) are reached only through the host proxy, which refuses approving and merging
-  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle, which refuses approving and merging. Git pushes to main are blocked in the turtle, and GitLab's protection of main (on by default) refuses their Developer token." : '';
+  const gitlabNote = named.length && !github ? " Turtles reach GitLab projects only through Box Turtle, which refuses approving and merging. Git pushes to main are blocked in the turtle, and GitLab's protection of main (on by default) refuses their Developer token."
+    + (access === 'write' || e.toWrite.length ? " Before your first Approve and merge, lock main on each project (the profile editor, or the button on the approval): Box Turtle merges on GitLab only once main is locked." : '') : '';   // #174: said where write access is granted, not first at the gate
   // #13: write tokens can merge through GitHub's API; say so instead of promising they can't
   const note = !github ? gitlabNote : access === 'write' || e.toWrite.length
     ? ' They are told never to push to or merge into main, and git pushes to main are blocked, but this is a guard: GitHub would still let their token merge pull requests. Requiring a review on main on GitHub stops them merging their own.'

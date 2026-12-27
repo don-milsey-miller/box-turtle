@@ -387,7 +387,8 @@ Three faces, so that designing a workflow feels like drawing a process, not conf
 - **Project triggers** (#127, ADR 0043): in the list a project reads "Project: issues in
   milestone **Download queue v2** on owner/app, in dependency order" (or "in label **…**"), with the On/Off switch,
   **Issues**, **Edit** and **Remove**. The trigger dialog's **What starts a run** has a third choice, **A project**:
-  then **The project's issues** asks for a milestone (its number, from …/milestone/3) or a label, a note says how
+  then **The project's issues** asks for a milestone (its title, such as v1.1, or its number from …/milestone/3; a title is looked up and saved as
+  the number) or a label, a note says how
   issues are ordered and who can start work, **Keep the issue up to date** is on and can't be turned off (it says
   why), "Turning a trigger on starts from that moment" is hidden (issues already in a project count), and the preview
   says "It is the next ready issue of a project". Bad settings are refused in the dialog with what to do (neither a

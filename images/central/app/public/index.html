@@ -498,8 +498,8 @@
       <fieldset class="wide" id="trig-scope-wrap" hidden><legend>The project's issues</legend>
         <label class="inline"><input type="radio" name="scope" value="milestone" checked> In a milestone</label>
         <label class="inline"><input type="radio" name="scope" value="label"> With a label</label>
-        <label id="trig-milestone-wrap">Milestone number <input name="milestone" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 3">
-          <span class="hint" id="trig-milestone-hint">From the milestone's address on GitHub: …/milestone/3.</span></label></fieldset>
+        <label id="trig-milestone-wrap">Milestone <input name="milestone" type="text" autocomplete="off" spellcheck="false" maxlength="255" placeholder="e.g. v1.1">
+          <span class="hint" id="trig-milestone-hint">Its title, as on GitHub (or its number, from …/milestone/3).</span></label></fieldset>
       <label class="wide" id="trig-label-wrap">Label <input name="label" maxlength="50" placeholder="e.g. box-turtle"></label>
       <p class="wide hint" id="trig-people-hint">Only people start runs: labels added by apps, and issues opened by people who aren't the owner,
         a member or a collaborator of the repository, don't count. Box Turtle checks GitHub once a minute.</p>

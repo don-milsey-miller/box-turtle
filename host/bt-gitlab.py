@@ -1382,6 +1382,24 @@ def _milestone(ctx, iid):
     return {"exists": True, "title": str(m.get("title") or "")[:200], "state": "open" if m.get("state") == "active" else "closed"}
 
 
+def milestone_find(repo, title):
+    """A project milestone by its title, as people know it (#175): {status, milestone: {exists, number, title, state}}.
+    Exact title, case ignored; read only, with the project's turtle token."""
+    if not isinstance(title, str) or not title.strip() or len(title) > 255:
+        return {"status": "error", "error": "give the milestone's title"}
+    ctx, fail = _trig_project(repo)
+    if fail:
+        return fail
+    d, p, tok, path = ctx
+    want = title.strip().casefold()
+    _st, j, _h = _get(ctx, f"/projects/{p['project_id']}/milestones", [("title", title.strip())])
+    m = next((x for x in j or [] if isinstance(x, dict) and str(x.get("title") or "").strip().casefold() == want), None)
+    if not m:
+        return {"status": "ok", "milestone": {"exists": False}}
+    return {"status": "ok", "milestone": {"exists": True, "number": m.get("iid"), "title": str(m.get("title") or "")[:200],
+                                          "state": "open" if m.get("state") == "active" else "closed"}}
+
+
 def project_check(repo, milestone=None, label=None):
     """Before a project trigger is turned on: can the project be read, does its scope exist (a project milestone by its
     number, or a label), and can Box Turtle update its issues (its turtle bot is Developer or above)."""
