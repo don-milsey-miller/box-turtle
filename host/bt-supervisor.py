@@ -108,6 +108,7 @@ MSG_ID_RE = re.compile(r"^m-[0-9a-f]{12}$")
 CALL_RE = re.compile(r"^[0-9a-f]{12}$")
 # Capability calls (port 1032, ADR 0034 §6): the fixed set of error codes a turtle can get back
 CAP_ERRORS = ("not_granted", "disabled", "invalid_args", "approval_denied", "unavailable", "failed")
+CAP_CALL_WAIT = 60       # seconds the host waits for a worker's answer, as for a recheck (#182)
 CAP_LINE_MAX = 64 * MB   # the socket's read buffer: sized never to get in the way of a real request or answer, not a policy limit
 
 
@@ -2397,7 +2398,9 @@ class Supervisor:
         try:
             w.write(json.dumps(msg).encode() + b"\n")
             await w.drain()
-            line = await r.readline()
+            line = await asyncio.wait_for(r.readline(), CAP_CALL_WAIT)   # a hung worker can't hold the call (#182)
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": "failed", "message": f"{title} didn't answer within {CAP_CALL_WAIT} seconds."}, 0
         except (OSError, ValueError, asyncio.LimitOverrunError):
             line = b""
         finally:

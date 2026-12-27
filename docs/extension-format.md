@@ -150,9 +150,14 @@ Box Turtle runs the worker as `bt-ext-<id>.service` (`systemd --user`): started 
 | `BT_EXT_DATA` | Its data folder, `~/.local/share/box-turtle/<id>/`, made when the extension is first enabled. Kept on remove unless the owner chooses to forget it, which deletes it: never make it the only copy of the person's own files |
 | `BT_EXT_CREDENTIALS` | Its credentials folder, `~/.config/box-turtle/credentials/<id>/` |
 
+**Limits (#182).** The worker gets at most 512 MB of memory (no swap; over it, the worker is stopped and started
+again), one CPU and 64 tasks. It sees your files read-only and can write only `BT_EXT_DATA`, `BT_EXT_CREDENTIALS`,
+its socket's folder and its own private `/tmp`. Network is open. Each call must be answered within 60 seconds, or the
+turtle is told the extension didn't answer in time.
+
 Nothing else is passed in yet: `config` values reach a worker later (planned). Until then, a worker that reads the
-person's own files reads them from its data folder (they copy the file there, or put a symbolic link there), and its
-README says so.
+person's own files reads them from its data folder (they copy the file there, or put a symbolic link there; through a
+link it can read but not write), and its README says so.
 
 **Calls.** One request per connection, one JSON line each way. Box Turtle has already checked the turtle, its grant,
 that the extension is on, and the arguments. It sends:

@@ -645,9 +645,17 @@ def unit_text(eid):
             f"[Unit]\nDescription=Box Turtle extension: {m['title']}\n\n"
             f"[Service]\nType=simple\nWorkingDirectory={snap.replace('%', '%%')}\n"   # a path as-is: systemd refuses quotes here
             + "".join(f"Environment={_sd_quote(f'{k}={v}')}\n" for k, v in env.items())
-            + f"ExecStartPre=/usr/bin/mkdir -p -m 700 {_sd_quote(SOCK_DIR)}\n"
+            + f"ExecStartPre=+/usr/bin/mkdir -p -m 700 {_sd_quote(SOCK_DIR)} {_sd_quote(env['BT_EXT_DATA'])} {_sd_quote(env['BT_EXT_CREDENTIALS'])}\n"
             + "ExecStart=" + " ".join(_sd_quote(x) for x in cmd) + "\n"
-            "Restart=on-failure\nRestartSec=5\n")
+            "Restart=on-failure\nRestartSec=5\n"
+            # Limits and sandbox (#182): a worker runs on the host as the owner, so it gets a memory, CPU and task cap
+            # (no swap, or the memory cap means little) and writes only its own data, credentials and socket folders.
+            + WORKER_LIMITS
+            + f"ReadWritePaths={_sd_quote(env['BT_EXT_DATA'])} {_sd_quote(env['BT_EXT_CREDENTIALS'])} {_sd_quote(SOCK_DIR)}\n")
+
+
+WORKER_LIMITS = ("MemoryMax=512M\nMemorySwapMax=0\nCPUQuota=100%\nTasksMax=64\n"
+                 "NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectHome=read-only\n")
 
 
 def write_unit(eid):
