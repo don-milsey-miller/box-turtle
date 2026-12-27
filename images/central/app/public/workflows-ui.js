@@ -650,7 +650,7 @@ function importPlanHtml(p) {
   const tag = (x) => `<span class="badge ${x.action === 'create' ? 'warn' : ''}">${x.action === 'create' ? 'New' : 'Uses yours'}</span>`;
   const list = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li>${tag(x)} ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
   const prof = (x) => (x.renamed_from ? ` <span class="hint">(you already have a different "${esc(x.renamed_from)}")</span>` : '')
-    + (x.action === 'create' ? `<br><span class="hint">Tools: ${esc(x.tools.join(', '))}. GitHub: ${esc(ghText(x.repos, x.access))}</span>` : '')
+    + (x.action === 'create' ? `<br><span class="hint">Tools: ${esc(x.tools.join(', '))}. ${esc(codeAccessText(x.repos, x.access))}</span>` : '')
     + (x.model_missing ? `<br><span class="hint">Model: ${esc(x.model_missing)}, a model server that isn't set up here. Its turtles won't start until you add that server (Connections) or choose another model.</span>` : '');
   const w = p.workflow;
   // #100: when the steps aren't a plain line, every step says when it starts and which steps work at the same time
@@ -664,7 +664,7 @@ function importPlanHtml(p) {
   };
   const steps = w.steps.map((st) => st.kind === 'approval'
     ? `<li><b>Step ${st.n}: ${esc(st.title)}</b>${afterText(st)}: you approve</li>`
-    : `<li><b>Step ${st.n}: ${esc(st.title)}</b>${afterText(st)}: ${esc(st.turtle)} (profile ${esc(st.profile)})<br><span class="hint">GitHub: ${esc(ghText(st.repos, st.access))}. Tools: ${esc(st.tools.join(', '))}.${st.rework_to ? ` Can send work back to step ${st.rework_to}, up to ${st.max_rounds} rounds.` : ''}</span></li>`).join('');
+    : `<li><b>Step ${st.n}: ${esc(st.title)}</b>${afterText(st)}: ${esc(st.turtle)} (profile ${esc(st.profile)})<br><span class="hint">${esc(codeAccessText(st.repos, st.access))}. Tools: ${esc(st.tools.join(', '))}.${st.rework_to ? ` Can send work back to step ${st.rework_to}, up to ${st.max_rounds} rounds.` : ''}</span></li>`).join('');
   return `<h3>Workflow</h3><p><b>${esc(w.name)}</b>${w.renamed_from ? ` <span class="hint">(renamed: you already have "${esc(w.renamed_from)}")</span>` : ''}</p>
     ${w.description ? `<p class="hint">${esc(w.description)}</p>` : ''}
     <h3>Steps</h3><ul>${steps}</ul>
@@ -690,7 +690,7 @@ $('#wf-import-file').addEventListener('change', async (e) => {
       $('#import-approve-text').innerHTML = `<ul>${r.access.map((a) => `<li><b>${esc(a.profile)}</b>: ${esc(a.text)}</li>`).join('')}</ul>`;
       $('#import-approve').hidden = false;
     }
-    msg.textContent = r.needs_approval ? 'The file is valid. It asks for GitHub access: approve it below to import.' : 'The file is valid.';
+    msg.textContent = r.needs_approval ? 'The file is valid. It asks for access to code (GitHub or GitLab): approve it below to import.' : 'The file is valid.';
     importData = { data, needs: r.needs_approval };
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; }
   importReady();
@@ -709,6 +709,8 @@ $('#import-go').addEventListener('click', async () => {
   } catch (er) { msg.className = 'msg bad'; msg.textContent = er.message; importReady(); }
 });
 $('#import-cancel').addEventListener('click', () => $('#import-dialog').close());
+// The menu item that opened it is hidden again by then: focus goes back to the More button, not the page (#176 check)
+$('#import-dialog').addEventListener('close', () => { if (document.activeElement === document.body || !document.activeElement) $('#wf-more').focus(); });
 
 // ----- draft with a coding agent (#12): a request the person gives their own agent; Box Turtle runs no AI -----
 let draftProfiles = [], draftVersion = 4, draftServers = [], draftExts = [];
@@ -725,7 +727,7 @@ function draftCaps(p) {
 function draftText() {
   const objective = $('#draft-objective').value.trim() || '(describe the objective here)';
   const v = draftVersion;
-  const mine = draftProfiles.map((p) => `- ${p.name}: ${p.role || 'no role given'} Tools: ${profileTools(p).join(', ')}. GitHub: ${ghText(profileRepos(p), p.github_access)}. Model: ${draftModel(p)}.${draftCaps(p)}`).join('\n') || '- (none yet)';
+  const mine = draftProfiles.map((p) => `- ${p.name}: ${p.role || 'no role given'} Tools: ${profileTools(p).join(', ')}. ${codeAccessText(profileRepos(p), p.github_access)}. Model: ${draftModel(p)}.${draftCaps(p)}`).join('\n') || '- (none yet)';
   const servers = draftServers.map((c) => `- "${c.name}": ${(c.models || []).map((m) => m.id || m).slice(0, 12).join(', ') || 'no models listed'}`).join('\n');
   const exts = draftExts.filter((e) => e.enabled && !e.error && (e.permissions || []).length)
     .map((e) => `- "${e.id}" (${e.title || e.id}): ${e.permissions.map((x) => `${x.id}: ${x.text}`).join('; ')}`).join('\n');
@@ -806,6 +808,12 @@ function effective(st) {
   return { profile: p, repos, access, tools };
 }
 const ghText = (repos, access) => (repos.length ? `${repos.join(', ')} (${access === 'read' ? 'read only' : 'read and write'})` : 'no repositories');
+// Code access by service: "GitHub: o/r (read only)", "GitLab: group/project (read and write)", or both (#176)
+const codeAccessText = (repos, access) => {
+  const gl = repos.filter(isGlRepo), gh = repos.filter((r) => !isGlRepo(r));
+  if (!repos.length) return 'GitHub: no repositories';
+  return [gh.length ? `GitHub: ${ghText(gh, access)}` : '', gl.length ? `GitLab: ${ghText(gl.map((r) => r.slice(7)), access)}` : ''].filter(Boolean).join('. ');
+};
 
 // ----- run dialog: checks before a run starts -----
 const rdialog = $('#run-dialog');
@@ -1061,7 +1069,7 @@ function renderPanel() {
     </details>
     <details id="sp-can" ${canOpen ? 'open' : ''}><summary>What this step can do</summary>
     <div class="boundary"><b>Always (Box Turtle)</b>Told never to push to or merge into main; git pushes to main are blocked. A guard, not a lock: with write access GitHub would still let it merge. Works in a fresh workspace for each run. Reports with bt-task; messages only turtles in its run.</div>
-    <div class="boundary"><b>From the profile${p ? ` ${esc(p.name)}` : ''}</b>${p ? `Tools: ${esc(profileTools(p).join(', '))}. GitHub: ${esc(ghText(profileRepos(p), p.github_access))}. Change it on the Turtles page (profiles); a step can't add to it.` : 'Choose a turtle.'}</div>
+    <div class="boundary"><b>From the profile${p ? ` ${esc(p.name)}` : ''}</b>${p ? `Tools: ${esc(profileTools(p).join(', '))}. ${esc(codeAccessText(profileRepos(p), p.github_access))}. Change it on the Turtles page (profiles); a step can't add to it.` : 'Choose a turtle.'}</div>
     <div class="boundary"><b>This step only</b>${narrowed.length ? esc(narrowed.join('; ')) : 'Nothing narrowed.'}</div>
     ${eff ? `<dl><dt>Tools</dt><dd>${esc(eff.tools.join(', ') || 'none')}${eff.tools.includes('bash') ? '' : ' (without bash it can\'t report or message)'}</dd>
       <dt>GitHub</dt><dd>${esc(ghText(eff.repos, eff.access))}</dd></dl>` : ''}

@@ -1622,7 +1622,11 @@ $('#bk-undo').addEventListener('click', async () => {
 const CHANGE = { added: 'Added', replaced: 'Replaced', unchanged: 'Unchanged' };
 function planHtml(p) {
   const rows = (xs, extra = () => '') => xs.length ? `<ul>${xs.map((x) => `<li><span class="badge ${x.change === 'unchanged' ? '' : 'warn'}">${CHANGE[x.change]}</span> ${esc(x.name)}${extra(x)}</li>`).join('')}</ul>` : '<p class="hint">None.</p>';
-  const gh = (x) => x.github.repos.length ? `<br><span class="hint">GitHub: ${esc(x.github.access)} access to ${esc(x.github.repos.join(', '))}</span>` : '';
+  const gh = (x) => {   // GitLab projects (gitlab:…) named as GitLab (#176)
+    const gl = x.github.repos.filter((r) => String(r).startsWith('gitlab:')), hub = x.github.repos.filter((r) => !String(r).startsWith('gitlab:'));
+    const part = (name, rs) => (rs.length ? `${name}: ${esc(x.github.access)} access to ${esc(rs.join(', '))}` : '');
+    return x.github.repos.length ? `<br><span class="hint">${[part('GitHub', hub), part('GitLab', gl.map((r) => r.slice(7)))].filter(Boolean).join('. ')}</span>` : '';
+  };
   const servers = p.servers || [];   // model servers (#44); older answers have none
   const changed = [...p.profiles, ...p.turtles, ...p.workflows, ...servers].filter((x) => x.change !== 'unchanged').length + p.settings.length + p.removed.length;
   const srv = (x) => (x.change === 'unchanged' ? '' : `<br><span class="hint">${x.change === 'added' ? `Added with ${plural(x.models, 'model')}, without a key` : `${plural(x.models, 'model')} added or changed`}${x.key_needed ? '. It had an API key: enter it again on the Connections page (backups never hold keys)' : ''}</span>`);

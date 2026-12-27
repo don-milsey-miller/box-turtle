@@ -215,10 +215,15 @@ module.exports = function backup({ db, sup, P, q, T, W, TR, M, ev, setting, data
   async function status(cached = false) {
     let app = lastApp;
     if (!cached) {
-      app = lastApp = await sup({ op: 'backup_status', provider: provider() }, 60000).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      // The destination asked about, fixed before the wait: if it changes meanwhile (#173), the answer is about the
+      // old one, so it is neither kept nor stored, and the new destination is asked about instead
+      const asked = provider();
+      app = await sup({ op: 'backup_status', provider: asked }, 60000).catch((e) => ({ ok: false, error: String(e.message || e) }));
+      if (asked !== provider()) return status();
+      lastApp = app;
       if (app.ok && app.state === 'ready' && app.repo) {   // profiles can't name it
         q.metaSet.run('backup_repo', app.repo);
-        q.metaSet.run(`backup_repo_${provider()}`, app.repo);
+        q.metaSet.run(`backup_repo_${asked}`, app.repo);
       }
       autoEnable(app);
     }

@@ -54,8 +54,8 @@ before any provider code runs. A `launch` carries GitHub repositories in `profil
 `profile.gitlab` (`{"repos": ["gitlab:…"], "access": "read"|"write"}`, 1 to 20): the host checks GitLab is connected
 and each project has its tokens, seeds `gitlab-repos` (paths to clone) and the git settings (GitLab's address goes
 through the proxy; commits on each project are made as its turtle token bot), and opens port 1033. No token goes into
-the VM. A hand-off naming a GitLab project needs it to be one of the turtle's GitLab projects with write access; its
-commit is checked on GitLab with the project's turtle token (the commit exists, the branch contains it).
+the VM. A hand-off naming a GitLab project needs it to be one of the turtle's GitLab projects, read or write (a read-only
+reviewer hands on the commit it was given, as on GitHub); its commit is checked on GitLab with the project's turtle token (the commit exists, the branch contains it).
 
 GitLab connection requests (ADR 0045, #155). No reply ever holds a token:
 

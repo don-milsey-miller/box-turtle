@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
   const label = (t) => (isSvc(t) ? `"${t.label || t.type}" from ${extTitle(t.source || t.repo)}`
     : t.kind === PROJECT ? `project: ${scopeText(t)} on ${t.repo}`
       : t.kind === 'label' ? `label "${t.label}" on ${t.repo}` : `new issue on ${t.repo}`);
+  const projectOf = (t) => `${scopeText(t)} on ${t.repo}`;   // a project trigger's issues, for sentences about one of them
   const filtersOf = (t) => { try { return JSON.parse(t.filters || '{}') || {}; } catch { return {}; } };
   const wfName = (id) => { try { return W.get(id).name; } catch { return 'a deleted workflow'; } };
 
@@ -521,7 +522,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
       const why = out.full ? `${out.limit} automatic runs are already waiting in line` : out.wait;
       if (waitSaid.get(t.id) !== why) {
         waitSaid.set(t.id, why);
-        ev('workflow', `The project ${label(t)} can't put issue #${n} in line yet: ${why}. It tries again in a moment.`, { level: out.full ? 'info' : 'attention', ref: `trigger:${t.id}` });
+        ev('workflow', `The trigger ${label(t)} can't put issue #${n} in line yet: ${why}. It tries again in a moment.`, { level: out.full ? 'info' : 'attention', ref: `trigger:${t.id}` });
       }
       return { waiting: why };
     }
@@ -543,7 +544,7 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     PJ.retry(t.id, n);
     const nn = notNow.get(t.id); if (nn) nn.delete(n);
     waitSaid.delete(t.id);
-    ev('workflow', `Retried issue #${n} of the project ${label(t)}: it runs again when it is ready and nothing else of the project is in line.`, { ref: `trigger:${t.id}` });
+    ev('workflow', `Retried issue #${n} of ${projectOf(t)}: it runs again when it is ready and nothing else of the project is in line.`, { ref: `trigger:${t.id}` });
     if (t.enabled) PJ.read(t, true).catch(() => {});
     return { ok: true };
   }
@@ -554,12 +555,12 @@ CREATE TABLE IF NOT EXISTS wf_trigger_polls (repo TEXT NOT NULL, what TEXT NOT N
     if (!isProject(t)) return;
     const n = numOf(run.event_key);
     if (merged) {
-      ev('workflow', `Issue #${n} of the project ${label(t)} is merged: Box Turtle closes it as completed, and issues waiting for it can start.`, { ref: `trigger:${t.id}` });
+      ev('workflow', `Issue #${n} of ${projectOf(t)} is merged: Box Turtle closes it as completed, and issues waiting for it can start.`, { ref: `trigger:${t.id}` });
       if (t.enabled) setTimeout(() => { const f = s.get.get(t.id); if (f && f.enabled) PJ.read(f, true).catch(() => {}); }, 15000);
       return;
     }
     const h = held(t).find((x) => x.number === n);
-    ev('workflow', `Issue #${n} of the project ${label(t)} is held: ${h ? h.why : `its run ended (${state})`}. Nothing waiting for it starts until it is done.`,
+    ev('workflow', `Issue #${n} of ${projectOf(t)} is held: ${h ? h.why : `its run ended (${state})`}. Nothing waiting for it starts until it is done.`,
       { level: 'attention', ref: `trigger:${t.id}` });
   }
   W.setProjectEnded(projectRunEnded);
