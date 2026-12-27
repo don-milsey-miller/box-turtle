@@ -1604,8 +1604,6 @@ class Supervisor:
                 raise ValueError("this turtle has no GitLab projects")
             if gl and repo not in t.gitlab:
                 raise ValueError(f"{repo!r} is not one of this turtle's GitLab projects ({', '.join(t.gitlab)})")
-            if gl and t.gitlab[repo] != "write":
-                raise ValueError(f"this turtle can only read {repo}: a hand-off of code needs write access")
             if not gl and not t.github:
                 raise ValueError("this turtle has no GitHub repositories")
             if not gl and repo not in t.github["repos"]:
